@@ -665,45 +665,6 @@ assert not module.managed_build_dir_allowed(
     ROOT / "examples" / "01_core_runtime",
 )
 
-neutral_config = module.neutral_firmware_config(
-    {
-        "target": "rp2040",
-        "board": "pico",
-        "buildDir": str(ROOT / ".build" / "neutral-test"),
-        "identity": {
-            "enabled": True,
-            "usbManufacturer": "Fixture",
-            "usbProduct": "Named module",
-        },
-        "cmake": {
-            "sourceDir": str(ROOT / "cmake" / "jh_firmware_project"),
-            "targets": {"build": "project_specific_target"},
-            "cache": {
-                "JH_TARGET": "rp2040",
-                "PICO_BOARD": "pico",
-                "JH_VARIANT": "FREERTOS",
-                "JH_USB_PRODUCT": "Named module",
-            },
-        },
-    },
-    ROOT / "examples" / "01_core_runtime",
-)
-neutral_cache = neutral_config["cmake"]["cache"]
-assert neutral_config["identity"] == {"enabled": False}
-assert neutral_config["root"] == str(ROOT)
-assert neutral_config["cmake"]["sourceDir"] == str(
-    ROOT / "cmake" / "jh_firmware_project"
-)
-assert "targets" not in neutral_config["cmake"]
-assert neutral_cache["JH_TARGET"] == "rp2040"
-assert neutral_cache["PICO_BOARD"] == "pico"
-assert neutral_cache["JH_PROJECT_DIR"] == str(module.neutral_firmware_source_dir())
-assert neutral_cache["JH_MODULE_NAME"] == "neutral_identity"
-assert "JH_VARIANT" not in neutral_cache
-assert "JH_USB_PRODUCT" not in neutral_cache
-assert Path(neutral_config["artifacts"]["uf2"]).name == "firmware.uf2"
-
-
 class FakeSerialException(Exception):
     pass
 

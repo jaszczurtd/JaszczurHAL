@@ -13,6 +13,9 @@ extern "C" {
  * variable from an empty one. name is an ASCII environment key. */
 hal_status_t jh_process_environment(const char *name, jb_string_t *out,
                                     bool *found);
+/** Apply the host's Python os.path.normcase rules to a UTF-8 path.
+ * out must be initialized. POSIX copies the path unchanged. */
+hal_status_t jh_process_path_normcase(const char *path, jb_string_t *out);
 /** Resolve the home used by Python expanduser. Empty user means the current
  * user; unknown users leave found false. The output uses UTF-8. */
 hal_status_t jh_process_user_home(const char *user, jb_string_t *out,

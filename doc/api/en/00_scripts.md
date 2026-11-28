@@ -25,11 +25,11 @@ Run commands from the repository root unless a section states otherwise. Use `--
 | Operate a firmware project | `vscode/entry/jh-vscode <action> --project <dir>` on Unix or `vscode/entry/jh-vscode.cmd ...` on Windows | Provides the stable build, upload, monitor, board-selection, IntelliSense, and clean CLI used by VS Code projects. |
 | Plan a firmware build | `scripts/jh compile --root . --project <dir> --dry-run` (`--json` for the full result) | Prints the configure and build commands `jh-vscode build` would run; `--json` adds the project model (the `config-dump` members), the CMake trees and the cache keys. The command runs nothing and changes no file. |
 | Configure a firmware build | `scripts/jh compile --root . --project <dir> --configure-only` | Runs the CMake configure that `jh-vscode build` starts and stops before the build: resets a stale cache inside the project or the checkout's `.build`, passes the planned environment and records the configured cache keys for the next configure. |
-| Build a firmware | `scripts/jh compile --root . --project <dir>` (`--debug` for the debug build) | Builds the firmware as `jh-vscode build` does. A second `jh compile` of the same artifact directory waits for the first. The command removes the old artifacts, configures and builds with CMake, explains a memory overflow of a failed link, publishes `firmware.elf`, `.bin`, `.hex` and `.map` with the UF2 and OTA images, then prints the memory map overview. |
+| Build a firmware | `scripts/jh compile --root . --project <dir>` (`--debug` for the debug build) | Builds the firmware for the selected project, as used by `jh-vscode build`. A second `jh compile` of the same artifact directory waits for the first. The command removes the old artifacts, configures and builds with CMake, explains a memory overflow of a failed link, publishes `firmware.elf`, `.bin`, `.hex` and `.map` with the UF2 and OTA images, then prints the memory map overview. |
 | Build a linkable library for any target | `scripts/build_link_library.sh --target <id>` | Selects the family runner under `link_libraries/` from the target's build provider and forwards the remaining options. |
 | Build or validate an ESP-IDF project | `scripts/jh esp build --root . --project <dir>` (or `artifacts`) | Resolves the ESP target/board metadata, prepares the pinned SDK on demand, builds or revalidates the project and writes the relocatable multi-image manifest. |
 | Flash an ESP-IDF project | `python3 scripts/build_esp_idf.py flash --project <dir> --port <port>` | Revalidates the existing build and flashes its images at the manifest offsets. |
-| Build checked-in examples | `scripts/examples_dispatcher.py build --target <target>` | Builds example manifests through the same `jh-vscode` and CMake dispatcher used by firmware projects. |
+| Build checked-in examples | `scripts/examples_dispatcher.py build --target <target>` | Builds example manifests through `jh compile`. |
 | Build native RP parity fixtures manually | `scripts/build_rp_pico_parity_fixtures.sh` | Builds USB multicore and SDLogger probes for all supported native target/runtime combinations. |
 
 <a id="artifact-policy"></a>
@@ -758,7 +758,7 @@ The script exposes four subcommands:
 | `generate` | Writes `settings.json`, `tasks.json`, `launch.json`, `keybindings.reference.json`, and `extensions.json` of every example and of `vscode/examples`. It never writes the manifest. |
 | `check` | Fails when any of those files differs from what `generate` would write, or when a manifest carries project configuration. |
 | `list` | Prints every example with the targets and variants it builds. |
-| `build` | Builds every configuration of the selected examples for one target through `vscode/entry/jh-vscode`. |
+| `build` | Builds every configuration of the selected examples for one target through `jh compile`. |
 
 `build` requires `--target` with one of `rp2040`, `rp2350-arm`,
 `rp2350-riscv`, `stm32g474`, or `esp32s3`. Repeatable `--example` limits the
@@ -767,8 +767,9 @@ invoked commands in the per-example logs. A configuration is a declared target
 with the base build or one variant; pairs the header stops with `#error` are
 skipped. Each example builds with the board its manifest selects for the
 target. An example with `device_tree.json` builds every assembly of the target
-with each variant through `jh-vscode build --assembly`; `list` shows those as
-`<target>/<assembly>`. The local selection never narrows either list.
+with each variant through `jh compile --assembly`. The `list` command shows
+those as `<target>/<assembly>`. The local selection never narrows either list.
+After each ESP-IDF build the dispatcher validates the artifact manifest.
 
 The `examples-<target>` stages of `runalltests.sh` run `build` for `rp2040`,
 `stm32g474`, and `esp32s3`. `list` reports the current matrix, so this page does not keep

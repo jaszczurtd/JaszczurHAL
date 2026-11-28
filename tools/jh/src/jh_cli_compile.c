@@ -81,11 +81,19 @@ int jh_cli_compile(jh_cli_t *ctx) {
   const jh_arguments_t *a = &ctx->args;
   const bool dry_run = a->present[opt_dry_run];
   const bool configure = a->present[opt_configure_only];
+  const bool compile_db = a->present[opt_compile_db];
+  const bool neutral_identity = a->present[opt_neutral_identity];
+  const bool debug = a->present[opt_debug];
+  const bool incompatible =
+      (compile_db && (configure || debug || neutral_identity)) ||
+      (neutral_identity && debug);
   if (!jh_cli_value(ctx, opt_root, "compile requires --root") ||
       !jh_cli_value(ctx, opt_project, "compile requires --project") ||
       !jh_cli_require(
           ctx, dry_run && configure ? HAL_EINVAL : HAL_OK, 2,
           "compile takes --dry-run or --configure-only, not both") ||
+      !jh_cli_require(ctx, incompatible ? HAL_EINVAL : HAL_OK, 2,
+                      "incompatible compile options") ||
       (!dry_run && !jh_cli_install_cancellation(ctx)))
     return 0;
   const char *root = jh_cli_checkout(ctx);
@@ -104,7 +112,9 @@ int jh_cli_compile(jh_cli_t *ctx) {
   options.python = a->values[opt_python];
   options.jh = jh_executable(ctx, root);
   options.verbose = a->present[opt_verbose];
-  options.debug = a->present[opt_debug];
+  options.debug = debug;
+  options.compile_db = compile_db;
+  options.neutral_identity = neutral_identity;
   /* With --json stdout carries the result, so CMake writes to stderr. */
   options.log = ctx->json ? stderr : stdout;
   options.canceled = dry_run ? NULL : jh_cli_canceled;

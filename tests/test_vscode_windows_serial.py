@@ -9,7 +9,6 @@ import io
 import json
 import os
 from pathlib import Path
-import subprocess
 import sys
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -100,26 +99,8 @@ assert [record.device for record in adapter.list_serial_ports()] == [
 if sys.platform == "win32":
     assert adapter.process_start_identity(os.getpid()).startswith("windows:")
     assert "python" in adapter.process_cmdline(os.getpid()).lower()
-    with TemporaryDirectory(prefix="jh windows lock ") as lock_directory:
-        lock_path = Path(lock_directory) / "build.lock"
-        with adapter.build_lock(lock_path):
-            assert lock_path.is_file()
-        crash_probe = """
-import os
-from pathlib import Path
-import sys
-sys.path.insert(0, sys.argv[1])
-from vscode.windows.runtime.adapter import PLATFORM
-with PLATFORM.build_lock(Path(sys.argv[2])):
-    os._exit(0)
-"""
-        subprocess.run(
-            [sys.executable, "-c", crash_probe, str(ROOT), str(lock_path)],
-            check=True,
-        )
-        with adapter.build_lock(lock_path):
-            pass
-        native_project = Path(lock_directory) / "native ownership"
+    with TemporaryDirectory(prefix="jh windows ownership ") as directory:
+        native_project = Path(directory) / "native ownership"
         native_project.mkdir()
         native_owner = register_monitor_ownership(
             adapter,

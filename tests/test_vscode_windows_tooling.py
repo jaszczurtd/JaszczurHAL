@@ -320,13 +320,6 @@ for path in upstream_files:
 
 registry = tooling_target_registry(ROOT)
 expected_tasks = project_tasks_document(registry, "rp2040", "pico")
-require(
-    examples_dispatcher.JH_VSCODE.name
-    == ("jh-vscode.cmd" if os.name == "nt" else "jh-vscode"),
-    "example dispatcher selected the wrong host launcher",
-)
-# A path of this checkout, never a fixed /tmp: the gate's clean start removes
-# the logs with the example builds, on every host.
 dispatcher_log = examples_dispatcher.dispatcher_log_path(
     "rp2350-arm",
     "01_core_runtime",
@@ -361,6 +354,7 @@ with tempfile.TemporaryDirectory(prefix="jh dispatcher runner ") as temp_dir:
         return_value=subprocess.CompletedProcess([], 0),
     ) as dispatcher_run:
         runner_result = examples_dispatcher.run_one_example(
+            "fixture-jh",
             ROOT / "examples" / "05_serial_gps",
             "rp2040",
             ["--board", "pico"],
@@ -376,6 +370,9 @@ with tempfile.TemporaryDirectory(prefix="jh dispatcher runner ") as temp_dir:
     commands = [call.args[0] for call in dispatcher_run.call_args_list]
     require(
         len(commands) == 2
+        and all(command[:4] == ["fixture-jh", "compile", "--root", str(ROOT)]
+                and command[command.index("--python") + 1] == sys.executable
+                for command in commands)
         and "--variant" not in commands[0]
         and commands[1][-2:] == ["--variant", "SWSERIAL"]
         and all(command[command.index("--board") + 1] == "pico" for command in commands),
@@ -512,6 +509,7 @@ with mock.patch.object(
 scheduled_runner.assert_has_calls(
     [
         mock.call(
+            mock.ANY,
             ROOT / "examples" / "01_core_runtime",
             "rp2040",
             ["--assembly", "pico"],
@@ -520,6 +518,7 @@ scheduled_runner.assert_has_calls(
             False,
         ),
         mock.call(
+            mock.ANY,
             ROOT / "examples" / "05_serial_gps",
             "rp2040",
             ["--assembly", "pico"],

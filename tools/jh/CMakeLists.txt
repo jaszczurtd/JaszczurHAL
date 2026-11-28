@@ -293,7 +293,8 @@ if(BUILD_TESTING)
   add_test(NAME jh_compile COMMAND "${CMAKE_COMMAND}" "-DJH=$<TARGET_FILE:jh>"
     "-DJH_HAL_SOURCE=${CMAKE_CURRENT_SOURCE_DIR}/../.."
     "-DJH_GENERATOR=${CMAKE_GENERATOR}"
-    "-DJH_WORK=${CMAKE_CURRENT_BINARY_DIR}/compile check ż"
+    "-DJH_TEST_PYTHON=${Python3_EXECUTABLE}"
+    "-DJH_WORK=${CMAKE_CURRENT_BINARY_DIR}/compile check Ł"
     -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_compile.cmake")
   set_tests_properties(jh_compile PROPERTIES TIMEOUT 300)
   # The launcher bootstrap: builds this tool from an exported tree with the

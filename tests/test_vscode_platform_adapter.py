@@ -3,14 +3,14 @@
 
 from __future__ import annotations
 
-from contextlib import contextmanager, redirect_stderr
+from contextlib import redirect_stderr
 import io
 from pathlib import Path
 import struct
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
-from typing import Any, Callable, Iterator
+from typing import Any, Callable
 from unittest.mock import patch
 
 
@@ -173,7 +173,6 @@ class FakePlatformAdapter:
     def __init__(self, root: Path):
         self.root = root
         self.mixed_port = Path("C:\\JH builds/moduł testowy/COM17")
-        self.lock_paths: list[Path] = []
         self.copy_calls: list[tuple[Path, Path]] = []
 
     @property
@@ -257,11 +256,6 @@ class FakePlatformAdapter:
     def durable_copy(self, source: Path, destination: Path) -> None:
         self.copy_calls.append((source, destination))
 
-    @contextmanager
-    def build_lock(self, lock_path: Path) -> Iterator[None]:
-        self.lock_paths.append(lock_path)
-        yield
-
     def temporary_directory(self) -> Path:
         return self.root / "temp dir modułu"
 
@@ -302,10 +296,6 @@ with TemporaryDirectory(prefix="jh platform modułu ") as temp_dir:
         assert runtime.bootsel_mountpoint(blocks[0]) is None
         assert runtime.mount_bootsel_block(blocks[0]) == mounts[0]
 
-        build_dir = root / "build dir modułu"
-        with runtime.build_lock({"buildDir": str(build_dir)}, root):
-            pass
-        assert fake.lock_paths == [build_dir / ".jh-build.lock"]
         assert runtime.temporary_directory().name == "temp dir modułu"
 
         uf2 = root / "firmware modułu.uf2"

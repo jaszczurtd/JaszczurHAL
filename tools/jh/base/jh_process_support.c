@@ -27,6 +27,43 @@ static hal_status_t wide_text(const wchar_t *wide, jb_string_t *out) {
 }
 #endif
 
+hal_status_t jh_process_path_normcase(const char *path, jb_string_t *out) {
+  if (path == NULL || out == NULL)
+    return HAL_EINVAL;
+#ifdef _WIN32
+  const int count =
+      MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, NULL, 0);
+  if (count == 0)
+    return HAL_EPROTO;
+  wchar_t *wide = malloc((size_t)count * sizeof *wide);
+  if (wide == NULL)
+    return HAL_ENOMEM;
+  hal_status_t status = HAL_EPROTO;
+  if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, wide,
+                          count) == count) {
+    for (wchar_t *ch = wide; *ch != L'\0'; ++ch)
+      if (*ch == L'/')
+        *ch = L'\\';
+    /* CPython's ntpath.normcase uses the same invariant Windows mapping. */
+    const int mapped = LCMapStringEx(LOCALE_NAME_INVARIANT, LCMAP_LOWERCASE,
+                                     wide, -1, NULL, 0, NULL, NULL, 0);
+    if (mapped > 0) {
+      wchar_t *lower = malloc((size_t)mapped * sizeof *lower);
+      if (lower == NULL)
+        status = HAL_ENOMEM;
+      else if (LCMapStringEx(LOCALE_NAME_INVARIANT, LCMAP_LOWERCASE, wide, -1,
+                             lower, mapped, NULL, NULL, 0) == mapped)
+        status = wide_text(lower, out);
+      free(lower);
+    }
+  }
+  free(wide);
+  return status;
+#else
+  return jb_string_assign(out, path, strlen(path));
+#endif
+}
+
 hal_status_t jh_process_environment(const char *name, jb_string_t *out,
                                     bool *found) {
   if (name == NULL || out == NULL || found == NULL)

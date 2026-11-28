@@ -16,7 +16,7 @@ urządzenia z ich połączeniami, diodę statusu i drzewo zegara. Plik
 Pisany ręcznie `.vscode/jaszczurhal.project.json` zawiera ustawienia narzędzi,
 np. domyślny montaż (`assembly`). Skrypt `scripts/examples_dispatcher.py`
 generuje na ich podstawie pozostałe pliki VS Code i kompiluje każdy montaż
-z każdym wariantem przez `vscode/entry/jh-vscode`. Zasady opisują część
+z każdym wariantem przez `jh compile`. Zasady opisują część
 [platformy i warianty](../doc/pl/FwProjectWorkflow.md#platformy-i-warianty)
 oraz [format device tree](../doc/pl/device_tree_format.md).
 
@@ -99,8 +99,8 @@ potwierdzenia działania na sprzęcie.
 | `stm32g474` | `nucleo-g474re` | GNU Arm | ELF, BIN, HEX, MAP |
 | `esp32s3` | `waveshare-esp32-s3-zero` | ESP-IDF w ustalonej wersji | ELF, BIN, MAP, bootloader, tabela partycji, `jh_esp_idf_artifacts.json` |
 
-Dla `esp32s3` `jh-vscode` uruchamia `jh esp build` z nagłówkiem projektu
-i wybranym wariantem zamiast dispatchera CMake. Przykład ma montaż
+Dla `esp32s3` `jh compile` przekazuje wybrany build i sprawdzenie artefaktów
+do `jh esp`. Przykład ma montaż
 `esp32s3` tylko wtedy, gdy każda żądana przez niego funkcja jest na liście
 `supportedFeatures` targetu; lista obejmuje backendy ESP-IDF oraz przenośne
 sterowniki magistral, czujników, wyświetlaczy, kodeków i komend, a poza nią

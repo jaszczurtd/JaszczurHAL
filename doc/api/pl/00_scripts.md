@@ -29,7 +29,7 @@ Uruchamiaj polecenia z katalogu głównego repozytorium, chyba że instrukcja ws
 | Kompilacja biblioteki linkowalnej dla dowolnego targetu | `scripts/build_link_library.sh --target <id>` | Wybiera runner rodziny z `link_libraries/` na podstawie providera builda targetu i przekazuje pozostałe opcje. |
 | Kompilacja lub sprawdzenie projektu ESP-IDF | `scripts/jh esp build --root . --project <dir>` (albo `artifacts`) | Ustala metadane targetu i płytki ESP, w razie potrzeby przygotowuje SDK w wersji wskazanej przez repozytorium, kompiluje albo ponownie sprawdza projekt i zapisuje przenośny manifest zawierający wiele obrazów. |
 | Wgrywanie projektu ESP-IDF | `python3 scripts/build_esp_idf.py flash --project <dir> --port <port>` | Ponownie sprawdza istniejący build i wgrywa jego obrazy pod adresy z manifestu. |
-| Kompilacja przykładów z repozytorium | `scripts/examples_dispatcher.py build --target <target>` | Kompiluje manifesty przykładów za pomocą tego samego mechanizmu `jh-vscode` i CMake, którego używają projekty firmware. |
+| Kompilacja przykładów z repozytorium | `scripts/examples_dispatcher.py build --target <target>` | Kompiluje manifesty przykładów przez `jh compile`. |
 | Ręczna kompilacja testów działania na RP | `scripts/build_rp_pico_parity_fixtures.sh` | Kompiluje testy USB wielordzeniowego i SDLogger dla wszystkich obsługiwanych natywnych kombinacji target/runtime. |
 
 <a id="polityka-artefaktów"></a>
@@ -802,7 +802,7 @@ Skrypt udostępnia cztery subpolecenia:
 | `generate` | Zapisuje `settings.json`, `tasks.json`, `launch.json`, `keybindings.reference.json` i `extensions.json` każdego przykładu oraz `vscode/examples`. Nigdy nie zapisuje manifestu. |
 | `check` | Kończy się niepowodzeniem, gdy któryś z tych plików różni się od wyniku `generate` albo gdy manifest zawiera konfigurację projektu. |
 | `list` | Wypisuje każdy przykład z platformami i wariantami, dla których się kompiluje. |
-| `build` | Kompiluje przez `vscode/entry/jh-vscode` wszystkie konfiguracje wybranych przykładów dla jednej platformy. |
+| `build` | Kompiluje przez `jh compile` wszystkie konfiguracje wybranych przykładów dla jednej platformy. |
 
 `build` wymaga `--target` z jedną z wartości `rp2040`, `rp2350-arm`,
 `rp2350-riscv`, `stm32g474` lub `esp32s3`. Powtarzalne `--example` ogranicza
@@ -812,8 +812,9 @@ Konfiguracja to zadeklarowana platforma z kompilacją bazową albo jednym
 wariantem; pary zatrzymane w nagłówku przez `#error` są pomijane. Każdy
 przykład kompiluje się dla płytki, którą jego manifest wybiera dla danej
 platformy. Przykład z `device_tree.json` kompiluje każdy montaż tej platformy
-z każdym wariantem przez `jh-vscode build --assembly`, a `list` pokazuje je
+z każdym wariantem przez `jh compile --assembly`. Polecenie `list` pokazuje je
 jako `<target>/<assembly>`. Lokalny wybór nie zawęża żadnej z tych list.
+Po każdym buildzie ESP-IDF dispatcher sprawdza manifest artefaktów.
 
 Etapy `examples-<target>` skryptu `runalltests.sh` uruchamiają `build` dla
 `rp2040`, `stm32g474` i `esp32s3`. Aktualną macierz pokazuje `list`, dlatego ta strona nie podaje

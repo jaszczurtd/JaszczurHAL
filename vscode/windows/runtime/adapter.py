@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from contextlib import contextmanager
 from dataclasses import replace
 import os
 from pathlib import Path
@@ -10,7 +9,7 @@ import re
 import signal
 import sys
 import tempfile
-from typing import Any, Callable, Iterator
+from typing import Any, Callable
 
 from vscode.runtime.platform_api import (
     PlatformOperationUnsupported,
@@ -475,25 +474,6 @@ class WindowsPlatformAdapter:
             except OSError:
                 pass
             raise
-
-    @contextmanager
-    def build_lock(self, lock_path: Path) -> Iterator[None]:
-        if sys.platform != "win32":
-            raise PlatformOperationUnsupported("Windows build locks require a Windows host")
-        import msvcrt
-
-        lock_path.parent.mkdir(parents=True, exist_ok=True)
-        with lock_path.open("a+b") as lock_file:
-            if lock_file.tell() == 0:
-                lock_file.write(b"\0")
-                lock_file.flush()
-            lock_file.seek(0)
-            msvcrt.locking(lock_file.fileno(), msvcrt.LK_LOCK, 1)
-            try:
-                yield
-            finally:
-                lock_file.seek(0)
-                msvcrt.locking(lock_file.fileno(), msvcrt.LK_UNLCK, 1)
 
     def temporary_directory(self) -> Path:
         return Path(tempfile.gettempdir())

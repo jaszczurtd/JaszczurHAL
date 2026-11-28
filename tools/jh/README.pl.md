@@ -975,8 +975,14 @@ nie miał nic do zrobienia. Na koniec wypisuje podgląd mapy pamięci
 `firmware.elf`: sekcje każdego regionu z adresami i rozmiarami oraz sumy dla
 flash i SRAM. `JH_VSCODE_MEMORY_OVERVIEW` ustawione na `0`, `false`, `no` albo
 `off` wyłącza podgląd; brak albo błąd objdump daje tylko ostrzeżenie. Każdy
-nieudany krok kończy się kodem 5. Projekty ESP-IDF kompiluje `jh esp build`,
-a tutaj kończą się kodem 2.
+nieudany krok kończy się kodem 5. W projektach ESP-IDF polecenie uruchamia
+`jh esp build` i `jh esp artifacts` pod blokadą katalogu artefaktów.
+
+`--neutral-identity` kompiluje firmware z `vscode/neutral_fw/rp_pico` dla
+wybranej płytki RP. Korzysta z blokady projektu i zapisuje obraz w
+`neutral_identity/` w katalogu artefaktów. `--compile-db` uruchamia
+target CMake `firmware_compile_db` albo target `compileDb` z manifestu
+i zachowuje opublikowane pliki firmware.
 
 SIGINT, SIGTERM lub SIGHUP anuluje konfigurację albo build z kodem 130;
 SIGTERM i SIGHUP ignorowane przez wywołującego pozostają ignorowane.

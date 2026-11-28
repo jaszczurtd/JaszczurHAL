@@ -68,6 +68,7 @@ set(manifest [=[{
   "cmakeBuildDir": "${buildDir}/cmake",
   "cmake": {
     "sourceDir": "${jhRoot}/cmake/jh_firmware_project",
+    "targets": {"build": "project_firmware"},
     "cache": {
       "JH_PROJECT_DIR": "${project}",
       "JH_MODULE_NAME": "app",
@@ -177,7 +178,7 @@ if(NOT keys STREQUAL expected_keys)
 endif()
 plan_list(build build)
 slashed(build "${build}")
-if(NOT build STREQUAL "cmake;--build;${project}/.build/cmake/rp2040/pico;--target;firmware")
+if(NOT build STREQUAL "cmake;--build;${project}/.build/cmake/rp2040/pico;--target;project_firmware")
   message(FATAL_ERROR "build: ${build}")
 endif()
 plan_list(artifacts artifacts)
@@ -241,6 +242,23 @@ foreach(item "-DJH_VARIANT=EXTRA" "-DJH_MODULE_NAME=app_EXTRA"
              "-DJH_ARTIFACT_DIR=${project}/.build/variants/EXTRA")
   has("${item}" "${configure}" "variant configure")
 endforeach()
+invoke(0 ${base_args} --variant EXTRA --neutral-identity --dry-run --json)
+set(neutral "${project}/.build/variants/EXTRA/neutral_identity")
+text_at("${neutral}" "neutral artifact directory" plan artifactDir)
+text_at("${project}/.build/variants/EXTRA/.jh-build.lock" "neutral lock" plan lockFile)
+text_at("${root}/cmake/jh_firmware_project" "neutral source" plan sourceDir)
+text_at("${neutral}/firmware.uf2" "neutral UF2" config artifacts uf2)
+text_at("firmware" "neutral build ignores the project's target" plan build 4)
+plan_list(configure configure)
+foreach(item "-DJH_BOARD=pico" "-DJH_TARGET=rp2040"
+             "-DJH_ASSEMBLY="
+             "-DJH_PROJECT_DIR=${root}/vscode/neutral_fw/rp_pico"
+             "-DJH_MODULE_NAME=neutral_identity")
+  has("${item}" "${configure}" "neutral configure")
+endforeach()
+foreach(item "-DJH_VARIANT=" "-DJH_USB_PRODUCT=" "-DJH_USB_VID=")
+  lacks("${configure}" "${item}" "neutral configure")
+endforeach()
 invoke(2 ${base_args} --variant NOPE --dry-run --json)
 text_at("unknown variant 'NOPE'; known variants: EXTRA" "unknown variant" message)
 
@@ -264,8 +282,11 @@ set(ENV{JH_WINDOWS_HOST_ENVIRONMENT} "${work}/host-environment.json")
 set(normalized "${project}")
 set(separator ":")
 if(CMAKE_HOST_WIN32)
-  string(REPLACE "/" "\\" normalized "${normalized}")
-  string(TOLOWER "${normalized}" normalized)
+  execute_process(
+    COMMAND "${JH_TEST_PYTHON}" -X utf8 -c
+      "import os, sys; print(os.path.normcase(sys.argv[1]))" "${project}"
+    OUTPUT_VARIABLE normalized OUTPUT_STRIP_TRAILING_WHITESPACE
+    ENCODING UTF-8 COMMAND_ERROR_IS_FATAL ANY)
   set(separator ";")
 endif()
 string(SHA256 digest "${normalized}")
@@ -274,6 +295,10 @@ set(key "proj-${digest}")
 invoke(0 ${base_args} --dry-run --json)
 text_at("${work}/winroot/${key}/cmake/rp2040/pico" "buildRoot tree" plan cmakeBuildDir)
 text_at("${work}/winroot" "managed root" plan configureEnvironment JH_MANAGED_BUILD_ROOT)
+invoke(0 ${base_args} --variant EXTRA --neutral-identity --dry-run --json)
+text_at("${work}/winroot/${key}/cmake/neutral_identity/variants/EXTRA/rp2040/pico"
+  "neutral managed tree" plan cmakeBuildDir)
+invoke(0 ${base_args} --dry-run --json)
 string(JSON path GET "${stdout}" plan configureEnvironment PATH)
 slashed(path "${path}")
 string(FIND "${path}" "${work}/tools/cmake/bin${separator}${work}/tools/ninja${separator}" at)
@@ -388,6 +413,21 @@ set(expected esp build --root "${root}" --project "${example}" --target esp32s3 
 if(NOT esp STREQUAL expected)
   message(FATAL_ERROR "jh esp build: ${esp}\nexpected: ${expected}")
 endif()
+# The Windows launcher can supply its interpreter without python on PATH.
+# A variant must be passed by name exactly once, with its expansion left to jh esp.
+invoke(0 compile --root "${root}" --project "${example}" --assembly esp32s3-zero
+  --variant CAPTURE --python "${python_given}" --dry-run --json)
+text_at("${python_given}" "ESP host interpreter" plan buildEnvironment JH_COMPONENT_PYTHON)
+foreach(step build artifacts)
+  plan_list(esp ${step})
+  list(SUBLIST esp 1 -1 esp)
+  set(expected esp ${step} --root "${root}" --project "${example}" --target esp32s3
+    --assembly esp32s3-zero --output "${example_build}/esp32s3/esp32s3-zero/variants/CAPTURE"
+    --variant CAPTURE)
+  if(NOT esp STREQUAL expected)
+    message(FATAL_ERROR "jh esp ${step}: ${esp}\nexpected: ${expected}")
+  endif()
+endforeach()
 # EXIT_UNSUPPORTED of jh-vscode, which its adapter passes on.
 invoke(8 compile --root "${root}" --project "${example}" --assembly esp32s3-zero --debug --dry-run
   --json)
@@ -397,15 +437,28 @@ invoke(2 compile --root "${root}" --project "${example}" --assembly esp32s3-zero
 string(JSON message GET "${stdout}" message)
 contains("${message}" "--configure-only applies to CMake projects" "ESP configure")
 
+invoke(0 compile --root "${root}" --project "${example}" --assembly pico --python
+  "${python_given}" --neutral-identity --dry-run --json)
+plan_list(configure configure)
+has("-DJH_ASSEMBLY=" "${configure}" "neutral firmware disables the assembly")
+has("-DJH_BOARD=pico" "${configure}" "neutral firmware keeps the selected board")
+lacks("${configure}" "-DJH_ASSEMBLY=pico" "neutral firmware uses the board profile")
+
 # --- Configure ---
 # The configure runs this CMake; the source tree records what it receives.
 set(source "${work}/cfgsrc")
 file(MAKE_DIRECTORY "${source}")
+# The model switches between RP and STM32 below, but the fixture has no
+# languages. Its toolchain keeps the test independent of installed compilers.
+file(WRITE "${source}/toolchain.cmake" "# No languages in this fixture.\n")
 file(WRITE "${source}/CMakeLists.txt" [=[
 cmake_minimum_required(VERSION 3.22)
 project(compile_fixture NONE)
 if(DEFINED ENV{FIXTURE_FAIL})
   message(FATAL_ERROR "fixture configure failure")
+endif()
+if(DEFINED ENV{FIXTURE_WITHDRAWN} AND EXISTS "$ENV{FIXTURE_WITHDRAWN}")
+  message(FATAL_ERROR "configure saw an abandoned withdrawn artifact")
 endif()
 if(DEFINED ENV{FIXTURE_INTERLEAVE})
   foreach(i RANGE 1 200)
@@ -425,6 +478,8 @@ add_custom_command(OUTPUT ${outputs}
     -P "${CMAKE_CURRENT_LIST_DIR}/firmware.cmake"
   VERBATIM)
 add_custom_target(firmware DEPENDS ${outputs})
+add_custom_target(fixture_db
+  COMMAND "${CMAKE_COMMAND}" -E touch "${CMAKE_BINARY_DIR}/db-target-ran")
 ]=])
 file(WRITE "${source}/firmware.cmake" [=[
 if(DEFINED ENV{FIXTURE_LOG})
@@ -455,7 +510,9 @@ function(write_configure_project executable build_dir)
   \"buildDir\": \"\${project}/.build\", \"cmakeBuildDir\": \"${build_dir}\",
   \"cmake\": {\"executable\": \"${executable}\", \"generator\": \"${JH_GENERATOR}\",
             \"sourceDir\": \"${source}\",
-            \"cache\": {\"JH_PROJECT_DIR\": \"\${project}\", \"FLAG_ON\": true}}
+            \"targets\": {\"compileDb\": \"fixture_db\"},
+            \"cache\": {\"JH_PROJECT_DIR\": \"\${project}\", \"FLAG_ON\": true,
+                        \"CMAKE_TOOLCHAIN_FILE\": \"${source}/toolchain.cmake\"}}
 }
 ")
 endfunction()
@@ -593,16 +650,31 @@ function(require_published what)
 endfunction()
 # A stale OTA image goes; every planned artifact comes from the tree.
 file(WRITE "${cfg_out}/firmware.ota" "stale\n")
+file(WRITE "${cfg_out}/compile_commands_patched.json" "[]\n")
 invoke(0 ${cfg_args})
 require_published("build")
 if(EXISTS "${cfg_out}/firmware.ota")
   message(FATAL_ERROR "a stale OTA image survived the build")
 endif()
-# A build without work publishes the files of the tree again.
+# A killed build can leave withdrawn files behind. The next build clears
+# them and publishes the files of the CMake tree even without build work.
+file(WRITE "${cfg_out}/.jh-withdrawn/firmware.bin" "abandoned\n")
 file(REMOVE "${cfg_out}/firmware.bin" "${cfg_out}/firmware.uf2")
+set(ENV{FIXTURE_WITHDRAWN} "${cfg_out}/.jh-withdrawn/firmware.bin")
 invoke(0 ${cfg_args} --json)
+unset(ENV{FIXTURE_WITHDRAWN})
 status(HAL_OK)
 require_published("build without work")
+if(EXISTS "${cfg_out}/.jh-withdrawn")
+  message(FATAL_ERROR "a successful build kept withdrawn artifacts")
+endif()
+
+invoke(0 ${cfg_args} --compile-db --json)
+status(HAL_OK)
+if(NOT EXISTS "${cfg_tree}/db-target-ran")
+  message(FATAL_ERROR "The compile database target override did not run")
+endif()
+require_published("compile database target")
 
 # A failed link leaves no uploadable file and explains the overflow once,
 # then the section of a region that did not overflow.
@@ -619,6 +691,22 @@ foreach(name elf bin hex uf2 map)
     message(FATAL_ERROR "a failed build kept firmware.${name}")
   endif()
 endforeach()
+if(EXISTS "${cfg_out}/.jh-withdrawn")
+  message(FATAL_ERROR "a failed build kept withdrawn artifacts")
+endif()
+if(NOT EXISTS "${cfg_out}/compile_commands_patched.json")
+  message(FATAL_ERROR "A failed build removed the published compile database")
+endif()
+
+# RP and STM32 share the publication directory in this fixture. Changing
+# the target must replace its ELF and remove the RP-only UF2.
+invoke(0 ${cfg_args} --target stm32g474 --board nucleo-g474re)
+if(EXISTS "${cfg_out}/firmware.uf2" OR NOT EXISTS "${cfg_out}/firmware.elf")
+  message(FATAL_ERROR "The STM32 build did not replace the RP artifacts")
+endif()
+invoke(0 ${cfg_args})
+require_published("switch back to RP")
+file(REMOVE "${cfg_tree}/firmware.elf")
 
 # Two builds of one artifact directory at once: the second waits for the
 # lock, so the firmware step never overlaps, and plans again, so a stale cache

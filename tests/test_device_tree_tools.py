@@ -287,7 +287,7 @@ class Workflow(unittest.TestCase):
                                                use_local_state=False)
         self.assertEqual(("esp32s3", "esp32s3-zero"), Path(config["buildDir"]).parts[-2:])
         self.assertTrue(config["espIdf"]["artifactManifest"].startswith(config["buildDir"]))
-        command = jh_vscode.esp_idf_runner_command(config, directory, "build")
+        command = jh_vscode.esp_idf_runner_command(config, directory, "flash")
         self.assertEqual("esp32s3-zero", command[command.index("--assembly") + 1])
         self.assertNotIn("--board", command)
 
@@ -304,7 +304,7 @@ class Workflow(unittest.TestCase):
                     "targetProfiles": {"esp32s3": {"cmake": {"cache": cache}}}})
         config = jh_vscode.load_project_config(directory, assembly_override="esp32s3-zero",
                                                use_local_state=False)
-        command = jh_vscode.esp_idf_runner_command(config, directory, "build")
+        command = jh_vscode.esp_idf_runner_command(config, directory, "flash")
         pairs = list(zip(command, command[1:]))
         self.assertIn(("--include-dir", f"{directory}/inc"), pairs)
         self.assertIn(("--include-dir", f"{directory}/more inc"), pairs)
@@ -317,7 +317,7 @@ class Workflow(unittest.TestCase):
         config = jh_vscode.load_project_config(directory, assembly_override="esp32s3-zero",
                                                use_local_state=False)
         with self.assertRaisesRegex(ValueError, "JH_EXTRA_SOURCES is not supported by ESP-IDF"):
-            jh_vscode.esp_idf_runner_command(config, directory, "build")
+            jh_vscode.esp_idf_runner_command(config, directory, "flash")
 
     def test_a_target_overlay_build_dir_is_the_base(self) -> None:
         directory = WORK / "esp overlay project"
@@ -513,7 +513,7 @@ class VsCodeFiles(unittest.TestCase):
              redirect_stdout(io.StringIO()) as output:
             self.assertEqual(0, examples_dispatcher.build(arguments))
             self.assertEqual(0, examples_dispatcher.list_examples())
-        calls = sorted((call.args[2], call.args[3]) for call in runner.call_args_list)
+        calls = sorted((call.args[3], call.args[4]) for call in runner.call_args_list)
         self.assertEqual([(["--assembly", "canhat"], [None, "SERIAL"]),
                           (["--assembly", "canhat-b"], [None])], calls)
         self.assertIn("stm32g474/canhat (base, SERIAL); stm32g474/canhat-b (base)", output.getvalue())

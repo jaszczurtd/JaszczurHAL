@@ -953,8 +953,14 @@ the build had nothing to do. It then prints the memory map overview of
 `firmware.elf`: the sections of each memory region with their addresses and
 sizes, and the flash and SRAM totals. `JH_VSCODE_MEMORY_OVERVIEW` set to `0`,
 `false`, `no` or `off` turns the overview off; a missing or failing objdump
-only prints a warning. Every failed step exits with 5. ESP-IDF projects build
-with `jh esp build` and exit with 2 here.
+only prints a warning. Every failed step exits with 5. For ESP-IDF, the
+build runs `jh esp build` and `jh esp artifacts` under the artifact lock.
+
+`--neutral-identity` builds the selected native RP board with the neutral
+firmware under `vscode/neutral_fw/rp_pico`. It uses the project's build lock and
+places the neutral image in `neutral_identity/` in the artifact directory.
+`--compile-db` runs the CMake target `firmware_compile_db`, or the manifest's
+`compileDb` target, while keeping the published firmware files.
 
 SIGINT, SIGTERM or SIGHUP cancels the configure or the build with 130; a
 SIGTERM or SIGHUP the caller ignores stays ignored.

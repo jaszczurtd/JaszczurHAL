@@ -9,10 +9,12 @@
 #include "jh_process_support.h"
 #include "jh_python_repr.h"
 #include "jh_usb_identifier.h"
+#include <jb/array.h>
 #include <jb/sha256.h>
 #include <string.h>
 
 #define CACHE_KEYS_FILE ".jh-vscode-cache-keys.json"
+#define NEUTRAL_IDENTITY "neutral_identity"
 
 /* Keys a tree configured before the key record existed may still hold. */
 static const char *const transient_keys[] = {
@@ -130,17 +132,10 @@ static const char *project_build_key(jh_compile_ctx_t *c) {
   const char *resolved = esp_resolve(&c->e, c->project_dir, c->base);
   jb_string_t normalized = {0};
   if (!cc_storage(c, jb_string_init(&normalized, jb_heap_allocator())) ||
-      !cc_storage(c, jh_append(&normalized, resolved)))
+      !cc_storage(c, jh_process_path_normcase(resolved, &normalized))) {
+    jb_string_destroy(&normalized);
     return "";
-#ifdef _WIN32
-  /* ntpath.normcase: / becomes \ and letters lower case. */
-  char *data = jb_string_mutable_data(&normalized);
-  for (size_t i = 0; i < jb_string_size(&normalized); ++i)
-    if (data[i] == '/')
-      data[i] = '\\';
-    else if (jh_ascii_is_upper(data[i]))
-      data[i] = (char)(data[i] - 'A' + 'a');
-#endif
+  }
   uint8_t digest[32];
   char hex[65];
   jb_sha256_context_t sha = {0};
@@ -194,6 +189,55 @@ static const char *artifact_dir(jh_compile_ctx_t *c,
       c, build != NULL ? build : cc_path_join(c, c->project_dir, ".build"));
 }
 
+static bool neutral_config(jh_compile_ctx_t *c, jb_json_tree_t *config) {
+  const jb_json_tree_view_t view = cc_root(config);
+  const char *toolchain = config_text(c, view, "toolchain");
+  if (toolchain == NULL || strcmp(toolchain, "cmake") != 0 ||
+      !native_rp(config_text(c, view, "target")))
+    return CC_UNSUPPORTED(
+        c, jh_span("neutral firmware requires a native RP target"));
+  const char *source = cc_path_join(c, c->root, "vscode/neutral_fw/rp_pico");
+  if (!esp_is_file(cc_path_join(c, source, "app.c")))
+    return CC_FAIL(c, jh_span("neutral firmware source not found: "),
+                   jh_span(source));
+
+  const char *build = cc_path_join(c, artifact_dir(c, view), NEUTRAL_IDENTITY);
+  jb_json_tree_t *cmake = cc_section(c, view, "cmake");
+  jb_json_tree_t *cache = cc_section(c, cc_root(cmake), "cache");
+  jb_json_tree_t *identity = cc_object(c);
+  jb_json_tree_t *artifacts = cc_object(c);
+  for (size_t i = 0; i < COUNTOF(transient_keys); ++i)
+    cc_erase(c, cache, transient_keys[i]);
+  /* Neutral firmware uses the selected board's profile and has no device
+   * tree. Reset a cached assembly if an earlier configure recorded it. */
+  cc_set_text(c, cache, "JH_ASSEMBLY", "");
+  cc_set(c, cache, "JH_BOARD", cc_get(view, "board"));
+  cc_set_text(c, cache, "JH_ARTIFACT_DIR", build);
+  cc_set_text(c, cache, "JH_MODULE_NAME", NEUTRAL_IDENTITY);
+  cc_set_text(c, cache, "JH_PROJECT_DIR", source);
+  cc_set_text(c, cmake, "sourceDir",
+              cc_path_join(c, c->root, "cmake/jh_firmware_project"));
+  cc_erase(c, cmake, "targets");
+  cc_set(c, cmake, "cache", cc_root(cache));
+  jb_json_tree_t *disabled = cc_bool(c, false);
+  cc_set(c, identity, "enabled", cc_root(disabled));
+  cc_set_text(c, artifacts, "elf", cc_path_join(c, build, "firmware.elf"));
+  cc_set_text(c, artifacts, "uf2", cc_path_join(c, build, "firmware.uf2"));
+  cc_set_text(c, config, "module", NEUTRAL_IDENTITY);
+  cc_set_text(c, config, "root", c->root);
+  cc_set_text(c, config, "buildDir", build);
+  cc_set_text(c, config, "cmakeBuildDir", cc_path_join(c, build, "cmake"));
+  cc_set(c, config, "cmake", cc_root(cmake));
+  cc_set(c, config, "identity", cc_root(identity));
+  cc_set(c, config, "artifacts", cc_root(artifacts));
+  jb_json_tree_destroy(disabled);
+  jb_json_tree_destroy(artifacts);
+  jb_json_tree_destroy(identity);
+  jb_json_tree_destroy(cache);
+  jb_json_tree_destroy(cmake);
+  return cc_ok(c);
+}
+
 static const char *source_dir(jh_compile_ctx_t *c, jb_json_tree_view_t config) {
   const jb_json_tree_view_t cmake = cc_get(config, "cmake");
   const jb_json_tree_view_t source = cc_is(cmake, JB_JSON_OBJECT)
@@ -213,6 +257,8 @@ static const char *cmake_build_dir(jh_compile_ctx_t *c,
         c,
         cc_path_join(c, esp_expand_user(&c->e, managed), project_build_key(c)),
         "cmake");
+    if (c->options->neutral_identity)
+      dir = cc_path_join(c, dir, NEUTRAL_IDENTITY);
     const char *variant = config_text(c, config, "variant");
     if (variant != NULL)
       dir = cc_path_join(c, cc_path_join(c, dir, "variants"), variant);
@@ -760,8 +806,10 @@ static bool cmake_plan(jh_compile_ctx_t *c, jb_json_tree_view_t config,
   set_text_member(c, plan, "sourceDir", source);
   set_text_member(c, plan, "cmakeBuildDir", build);
   set_text_member(c, plan, "artifactDir", artifacts);
+  const char *lock_dir =
+      c->options->neutral_identity ? esp_parent(&c->e, artifacts) : artifacts;
   set_text_member(c, plan, "lockFile",
-                  esp_join(&c->e, artifacts, ".jh-build.lock"));
+                  esp_join(&c->e, lock_dir, ".jh-build.lock"));
   reset_decision(c, plan, source, build, generator);
   configured_keys(c, view, &current);
   recorded_keys(c, build, &recorded);
@@ -787,10 +835,15 @@ static bool cmake_plan(jh_compile_ctx_t *c, jb_json_tree_view_t config,
   set_list(c, plan, "cacheKeys", &current);
   /* cmake_targets: the defaults, then the manifest's targets. */
   const char *target_name = debug ? "firmware_debug" : "firmware";
+  const char *target_key = debug ? "buildDebug" : "build";
+  if (c->options->compile_db) {
+    target_key = "compileDb";
+    target_name = "firmware_compile_db";
+  }
   const jb_json_tree_view_t targets = cc_get(cmake, "targets");
   if (has_cmake && cc_is(targets, JB_JSON_OBJECT) &&
-      cc_has(targets, debug ? "buildDebug" : "build"))
-    target_name = cc_pystr(c, cc_get(targets, debug ? "buildDebug" : "build"));
+      cc_has(targets, target_key))
+    target_name = cc_pystr(c, cc_get(targets, target_key));
   cc_append_text(c, build_argv, program);
   cc_append_text(c, build_argv, "--build");
   cc_append_text(c, build_argv, build);
@@ -808,7 +861,8 @@ static bool cmake_plan(jh_compile_ctx_t *c, jb_json_tree_view_t config,
     const char *target = config_text(c, config, "target");
     if (native_rp(target)) {
       (void)esp_push(&c->e, &published, jh_span("firmware.uf2"));
-      if (jh_list_contains(&c->resolved_features, jh_span("HAL_ENABLE_OTA")))
+      if (!c->options->neutral_identity &&
+          jh_list_contains(&c->resolved_features, jh_span("HAL_ENABLE_OTA")))
         (void)esp_push(&c->e, &published, jh_span("firmware.ota"));
     }
     set_list(c, plan, "artifacts", &published);
@@ -831,6 +885,8 @@ done:
 /* The ESP-IDF build: esp_idf_runner_command of the build and artifacts. */
 static bool esp_plan(jh_compile_ctx_t *c, jb_json_tree_view_t config,
                      jb_json_tree_t *plan) {
+  if (c->options->compile_db)
+    return CC_UNSUPPORTED(c, jh_span("--compile-db requires a CMake project"));
   if (c->options->debug)
     return CC_UNSUPPORTED(c, jh_span("ESP-IDF debug builds are not "
                                      "implemented by jh-vscode"));
@@ -908,6 +964,14 @@ static bool esp_plan(jh_compile_ctx_t *c, jb_json_tree_view_t config,
     jb_json_tree_destroy(argv);
   }
   cc_set_text(c, plan, "artifactDir", output);
+  cc_set_text(c, plan, "lockFile", esp_join(&c->e, output, ".jh-build.lock"));
+  const char *python = cc_environment(c, "JH_COMPONENT_PYTHON");
+  if ((python == NULL || python[0] == '\0') && c->options->python[0] != '\0') {
+    jb_json_tree_t *env = cc_object(c);
+    cc_set_text(c, env, "JH_COMPONENT_PYTHON", c->options->python);
+    cc_set(c, plan, "buildEnvironment", cc_root(env));
+    jb_json_tree_destroy(env);
+  }
   const char *manifest = cc_str(c, cc_get(esp, "artifactManifest"));
   if (manifest == NULL || manifest[0] == '\0')
     return CC_FAIL(c, jh_span("ESP-IDF target is missing its artifact "
@@ -1006,7 +1070,9 @@ hal_status_t jh_compile_plan(const jh_compile_options_t *options,
                   jh_span(c.project_dir));
     goto done;
   }
-  if (cc_model(&c, &config) && cc_plan(&c, config, &plan)) {
+  if (cc_model(&c, &config) &&
+      (!options->neutral_identity || neutral_config(&c, config)) &&
+      cc_plan(&c, config, &plan)) {
     compile->config = config;
     compile->plan = plan;
     config = plan = NULL;

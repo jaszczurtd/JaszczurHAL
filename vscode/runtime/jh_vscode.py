@@ -5,8 +5,6 @@ from __future__ import annotations
 
 import argparse
 import binascii
-import copy
-from contextlib import contextmanager
 import errno
 import hashlib
 import hmac
@@ -15,6 +13,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import socket
 import struct
 import subprocess
@@ -109,14 +108,6 @@ NATIVE_RP_TARGETS = {
 UF2_TARGETS = {
     *NATIVE_RP_TARGETS,
 }
-STABLE_FIRMWARE_ARTIFACTS = (
-    "firmware.elf",
-    "firmware.bin",
-    "firmware.hex",
-    "firmware.map",
-    "firmware.uf2",
-    "firmware.ota",
-)
 CMAKE_CACHE_KEYS_FILE = ".jh-vscode-cache-keys.json"
 WINDOWS_HOST_ENVIRONMENT_FILE = "host-environment.json"
 DEFAULT_OTA_PORT = 8266
@@ -2944,24 +2935,6 @@ def esp_idf_manifest_path(config: dict[str, Any], project_dir: Path) -> Path:
     return path.resolve()
 
 
-# The actions the native ESP-IDF backend (`jh esp`) runs; flash stays with
-# the registry's Python runner.
-ESP_IDF_NATIVE_ACTIONS = ("build", "artifacts")
-
-
-def esp_idf_builder(config: dict[str, Any]) -> list[str]:
-    """`<jh> esp` of the HAL checkout for the build and artifacts actions."""
-    builder = esp_idf_configuration(config).get("builder")
-    if builder != "jh":
-        raise ValueError(f"ESP-IDF target names an unsupported builder: {builder!r}")
-    project_config = hal_script("project_config")
-    try:
-        jh = project_config.jh_executable(cmake_program(config))
-    except project_config.ProjectConfigError as exc:
-        raise ValueError(str(exc)) from exc
-    return [jh, "esp"]
-
-
 def esp_idf_runner_command(
     config: dict[str, Any],
     project_dir: Path,
@@ -2975,12 +2948,10 @@ def esp_idf_runner_command(
         raise ValueError("ESP-IDF runner requires a resolved target and board")
     # A device tree build names its assembly; the runner resolves the board.
     selector = ["--assembly", str(config["assembly"])] if config.get("assembly") else ["--board", board]
-    if action in ESP_IDF_NATIVE_ACTIONS:
-        program = [*esp_idf_builder(config), action, "--root", str(jaszczurhal_root())]
-    else:
-        program = [sys.executable, str(esp_idf_runner(config, project_dir)), action]
     command = [
-        *program,
+        sys.executable,
+        str(esp_idf_runner(config, project_dir)),
+        action,
         "--project",
         str(project_dir),
         "--target",
@@ -3051,14 +3022,7 @@ def run_esp_idf_action(
     except ValueError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return EXIT_CONFIG
-    environment = None
-    if action in ESP_IDF_NATIVE_ACTIONS and not os.environ.get("JH_COMPONENT_PYTHON"):
-        # jh esp runs the component manager and the ESP-IDF environment export
-        # with the interpreter of this runtime, as the Python runner did.
-        environment = {**os.environ, "JH_COMPONENT_PYTHON": sys.executable}
-    return run_command(
-        command, verbose=as_bool(config.get("verbose")), environment=environment
-    )
+    return run_command(command, verbose=as_bool(config.get("verbose")))
 
 
 def _esp_idf_artifact_path(
@@ -3308,12 +3272,15 @@ def memory_section_note(section: dict[str, Any]) -> str:
     return "data"
 
 
-def print_memory_map_overview(config: dict[str, Any], project_dir: Path) -> None:
+def print_memory_map_overview(
+    config: dict[str, Any], project_dir: Path, *, elf: Path | None = None
+) -> None:
     if not memory_overview_enabled():
         return
 
-    elf = resolve_elf_artifact(config, project_dir)
     if elf is None:
+        elf = resolve_elf_artifact(config, project_dir)
+    if elf is None or not elf.is_file():
         return
 
     objdump = objdump_program(config)
@@ -3415,7 +3382,12 @@ def load_config_for_action(args: argparse.Namespace) -> tuple[Path, dict[str, An
     return project_dir, config, 0
 
 
-def get_cmake_build_dir(config: dict[str, Any], project_dir: Path) -> Path:
+def get_cmake_build_dir(
+    config: dict[str, Any],
+    project_dir: Path,
+    *,
+    neutral_identity: bool = False,
+) -> Path:
     host_environment = load_windows_host_environment()
     managed_root = host_environment.get("buildRoot")
     if isinstance(managed_root, str) and managed_root:
@@ -3424,6 +3396,10 @@ def get_cmake_build_dir(config: dict[str, Any], project_dir: Path) -> Path:
             / windows_project_build_key(project_dir)
             / "cmake"
         )
+        if neutral_identity:
+            build_dir = build_dir / "neutral_identity"
+        if config.get("variant"):
+            build_dir = build_dir / "variants" / str(config["variant"])
     else:
         build_dir = Path(
             str(config.get("cmakeBuildDir") or project_dir / ".build" / "cmake")
@@ -3599,19 +3575,6 @@ def cmake_targets(config: dict[str, Any]) -> dict[str, str]:
     return defaults
 
 
-def cmake_build_config(config: dict[str, Any], *, debug: bool) -> dict[str, Any]:
-    if not debug:
-        return config
-    configured = copy.deepcopy(config)
-    configured["_cmakeBuildConfiguration"] = "debug"
-    cmake = dict(configured.get("cmake") or {})
-    cache = dict(cmake.get("cache") or {})
-    cache["CMAKE_BUILD_TYPE"] = "Debug"
-    cmake["cache"] = cache
-    configured["cmake"] = cmake
-    return configured
-
-
 def normalize_cmake_cli_value(value: str) -> str:
     if re.search(r"(?:^|;)[A-Za-z]:[\\/]", value) or value.startswith("\\\\"):
         return value.replace("\\", "/")
@@ -3772,133 +3735,133 @@ def run_cmake_target(config: dict[str, Any], project_dir: Path, target: str) -> 
     return rc
 
 
-def synchronize_cmake_firmware_artifacts(
-    config: dict[str, Any], project_dir: Path
-) -> int:
-    """Refresh stable artifacts even when the selected CMake tree is a no-op."""
-    target = str(config.get("target") or "")
-    cmake_build_dir = get_cmake_build_dir(config, project_dir)
-    artifact_dir = get_build_dir(config, project_dir)
-    sources: dict[str, tuple[str, ...]] = {
-        "firmware.elf": ("firmware.elf",),
-        "firmware.bin": ("firmware.bin",),
-        "firmware.hex": ("firmware.hex",),
-        "firmware.map": ("firmware.map", "firmware.elf.map"),
-    }
-    if target in UF2_TARGETS:
-        sources["firmware.uf2"] = ("firmware.uf2",)
-        if "HAL_ENABLE_OTA" in resolved_hal_feature_names(config, project_dir):
-            sources["firmware.ota"] = ("firmware.ota",)
-
-    resolved: dict[str, Path] = {}
-    for artifact, candidates in sources.items():
-        source = next(
-            (
-                cmake_build_dir / candidate
-                for candidate in candidates
-                if (cmake_build_dir / candidate).is_file()
-            ),
-            None,
+def compile_firmware(
+    args: argparse.Namespace,
+    project_dir: Path,
+    config: dict[str, Any],
+    *,
+    mode: str | None = None,
+    show_memory_overview: bool = True,
+    read_plan: bool = False,
+) -> tuple[int, dict[str, Any]]:
+    """Run the native build and forward task cancellation to its lock owner."""
+    project_config = hal_script("project_config")
+    try:
+        executable = project_config.jh_executable(
+            cmake_program(config), cmake_process_environment()
         )
-        if source is None:
-            print(
-                f"error: successful {target} build omitted {artifact} in "
-                f"{cmake_build_dir}",
-                file=sys.stderr,
-            )
-            return EXIT_BUILD
-        resolved[artifact] = source
+    except project_config.ProjectConfigError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return EXIT_CONFIG, {}
 
+    command = [
+        executable, "compile", "--root", str(jaszczurhal_root()),
+        "--project", str(project_dir), "--python", sys.executable,
+    ]
+    for key in ("target", "board", "assembly", "variant", "port", "bootsel_volume"):
+        value = getattr(args, key, None)
+        if value:
+            command.extend(["--" + key.replace("_", "-"), str(value)])
+    if getattr(args, "verbose", False):
+        command.append("--verbose")
+    if mode:
+        command.append(mode)
+    if read_plan:
+        command.append("--json")
+
+    environment = os.environ.copy()
+    if not show_memory_overview:
+        environment["JH_VSCODE_MEMORY_OVERVIEW"] = "0"
+    process = None
+    pending_signal = None
+
+    def forward(signum: int, _frame: Any) -> None:
+        nonlocal pending_signal
+        pending_signal = signum
+        if process is not None:
+            try:
+                process.send_signal(signum)
+            except ProcessLookupError:
+                pass
+
+    previous = {}
     try:
-        artifact_dir.mkdir(parents=True, exist_ok=True)
-        for artifact, source in resolved.items():
-            destination = artifact_dir / artifact
-            if source.resolve() != destination.resolve():
-                shutil.copy2(source, destination)
-        for stale in {"firmware.uf2", "firmware.ota"} - set(resolved):
-            stale_path = artifact_dir / stale
-            if stale_path.is_file():
-                stale_path.unlink()
+        if os.name != "nt":
+            for signum in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+                handler = signal.getsignal(signum)
+                if handler != signal.SIG_IGN or signum == signal.SIGINT:
+                    previous[signum] = signal.signal(signum, forward)
+        with subprocess.Popen(
+            command,
+            env=environment,
+            stdout=subprocess.PIPE if read_plan else None,
+            text=True,
+            encoding="utf-8",
+        ) as child:
+            process = child
+            if pending_signal is not None:
+                forward(pending_signal, None)
+            try:
+                output, _ = child.communicate()
+            except KeyboardInterrupt:
+                # Console cancellation also reaches the native Windows child.
+                output, _ = child.communicate()
     except OSError as exc:
-        print(f"error: failed to synchronize firmware artifacts: {exc}", file=sys.stderr)
-        return EXIT_BUILD
-    return 0
+        print(f"error: failed to run jh compile: {exc}", file=sys.stderr)
+        return EXIT_CONFIG, {}
+    finally:
+        for signum, handler in previous.items():
+            signal.signal(signum, handler)
 
-
-def invalidate_stable_firmware_artifacts(
-    config: dict[str, Any], project_dir: Path
-) -> int:
-    """Remove uploadable output before attempting the selected target build."""
-    artifact_dir = get_build_dir(config, project_dir)
+    rc = child.returncode
+    if pending_signal is not None and rc == -pending_signal:
+        rc = 130
+    if rc != 0:
+        if read_plan:
+            # The machine-readable failure contains the diagnostic on stdout.
+            try:
+                message = json.loads(output).get("message")
+            except (ValueError, AttributeError):
+                message = None
+            if message:
+                print(f"error: {message}", file=sys.stderr)
+        # The adapter reports CMake plan errors as configuration errors.
+        # ESP runner setup errors have always counted as failed builds.
+        if rc == 2 and config.get("toolchain") != "esp-idf":
+            return EXIT_CONFIG, {}
+        return (rc if rc in {EXIT_UNSUPPORTED, 130} else EXIT_BUILD), {}
+    if not read_plan:
+        return 0, {}
     try:
-        for artifact in STABLE_FIRMWARE_ARTIFACTS:
-            path = artifact_dir / artifact
-            if path.is_file():
-                path.unlink()
-    except OSError as exc:
-        print(f"error: failed to invalidate firmware artifacts: {exc}", file=sys.stderr)
-        return EXIT_BUILD
-    return 0
+        plan = json.loads(output)["plan"]
+        if not isinstance(plan, dict) or not all(
+            isinstance(plan.get(key), str) for key in ("artifactDir", "cmakeBuildDir")
+        ):
+            raise ValueError("build plan must name the artifact and CMake directories")
+        return 0, plan
+    except (KeyError, TypeError, ValueError) as exc:
+        print(f"error: invalid jh compile result: {exc}", file=sys.stderr)
+        return EXIT_BUILD, {}
 
 
 def command_build(args: argparse.Namespace, *, debug: bool = False, show_memory_overview: bool = True) -> int:
     project_dir, config, status = load_config_for_action(args)
     if status != 0:
         return status
-    if config.get("toolchain") == "esp-idf":
-        if debug:
-            print(
-                "error: ESP-IDF debug builds are not implemented by jh-vscode",
-                file=sys.stderr,
-            )
-            return EXIT_UNSUPPORTED
-        diagnostics = build_preflight_diagnostics(config, project_dir)
-        if diagnostics:
-            print_build_diagnostics(diagnostics)
-            return EXIT_BUILD
-        rc = run_esp_idf_action(config, project_dir, "build")
-        if rc != 0:
-            return EXIT_BUILD
-        rc = run_esp_idf_action(config, project_dir, "artifacts")
-        if rc != 0:
-            return EXIT_BUILD
-        try:
-            _, _, flash_images = validate_esp_idf_artifact_manifest(
-                config, project_dir
-            )
-            manifest_path = esp_idf_manifest_path(config, project_dir)
-        except ValueError as exc:
-            print(f"error: {exc}", file=sys.stderr)
-            return EXIT_BUILD
-        print(
-            f"ESP-IDF artifacts: {manifest_path} "
-            f"({len(flash_images)} flash images)"
-        )
-        return 0
-    if config.get("toolchain") == "cmake":
-        invalidate_status = invalidate_stable_firmware_artifacts(config, project_dir)
-        if invalidate_status != 0:
-            return invalidate_status
-        diagnostics = build_preflight_diagnostics(config, project_dir)
-        if diagnostics:
-            print_build_diagnostics(diagnostics)
-            return EXIT_BUILD
-        build_config = cmake_build_config(config, debug=debug)
-        target = cmake_targets(build_config)["buildDebug" if debug else "build"]
-        rc = run_cmake_target(build_config, project_dir, target)
-        if rc == 0:
-            sync_status = synchronize_cmake_firmware_artifacts(build_config, project_dir)
-            if sync_status != 0:
-                return sync_status
-            if show_memory_overview:
-                print_memory_map_overview(build_config, project_dir)
-            return 0
-        return EXIT_BUILD
-    print(
-        f"error: build for toolchain '{config.get('toolchain')}' is not implemented",
-        file=sys.stderr,
+    status, _ = compile_firmware(
+        args, project_dir, config, mode="--debug" if debug else None,
+        show_memory_overview=show_memory_overview,
     )
-    return EXIT_UNSUPPORTED
+    if status != 0 or config.get("toolchain") != "esp-idf":
+        return status
+    try:
+        _, _, flash_images = validate_esp_idf_artifact_manifest(config, project_dir)
+        manifest_path = esp_idf_manifest_path(config, project_dir)
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return EXIT_BUILD
+    print(f"ESP-IDF artifacts: {manifest_path} ({len(flash_images)} flash images)")
+    return 0
 
 
 def native_rp_upload_uses_serial_bootsel(
@@ -4473,6 +4436,7 @@ def upload_uf2_artifact(
     bootsel_wait_s: float = 0.0,
     excluded_bootsel_ids: set[str] | None = None,
     selected_bootsel_id: str | None = None,
+    memory_overview_elf: Path | None = None,
 ) -> int:
     validation_error = validate_uf2_artifact(uf2)
     if validation_error:
@@ -4519,7 +4483,7 @@ def upload_uf2_artifact(
     except OSError as exc:
         print(f"error: UF2 copy failed: {exc}", file=sys.stderr)
         return EXIT_UPLOAD
-    print_memory_map_overview(config, project_dir)
+    print_memory_map_overview(config, project_dir, elf=memory_overview_elf)
     time.sleep(0.2)
     return 0
 
@@ -5044,47 +5008,6 @@ def command_upload_ota(args: argparse.Namespace) -> int:
     return 0
 
 
-def neutral_firmware_source_dir() -> Path:
-    return jaszczurhal_root() / "vscode" / "neutral_fw" / "rp_pico"
-
-
-def neutral_firmware_config(
-    config: dict[str, Any], project_dir: Path
-) -> dict[str, Any]:
-    neutral = copy.deepcopy(config)
-    source_dir = neutral_firmware_source_dir()
-    build_dir = get_build_dir(config, project_dir) / "neutral_identity"
-
-    neutral["module"] = "neutral_identity"
-    neutral["root"] = str(jaszczurhal_root())
-    neutral["buildDir"] = str(build_dir)
-    neutral["cmakeBuildDir"] = str(build_dir / "cmake")
-    neutral["identity"] = {"enabled": False}
-    neutral["artifacts"] = {
-        "elf": str(build_dir / "firmware.elf"),
-        "uf2": str(build_dir / "firmware.uf2"),
-    }
-
-    cmake = dict(neutral.get("cmake") or {})
-    cmake["sourceDir"] = str(
-        jaszczurhal_root() / "cmake" / "jh_firmware_project"
-    )
-    cmake.pop("targets", None)
-    cache = dict(cmake.get("cache") or {})
-    for key in CMAKE_TRANSIENT_CACHE_KEYS:
-        cache.pop(key, None)
-    cache.update(
-        {
-            "JH_ARTIFACT_DIR": str(build_dir),
-            "JH_MODULE_NAME": "neutral_identity",
-            "JH_PROJECT_DIR": str(source_dir),
-        }
-    )
-    cmake["cache"] = cache
-    neutral["cmake"] = cmake
-    return neutral
-
-
 def command_clear_identity(args: argparse.Namespace) -> int:
     project_dir, config, status = load_config_for_action(args)
     if status != 0:
@@ -5100,14 +5023,6 @@ def command_clear_identity(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return EXIT_UNSUPPORTED
-
-    source_dir = neutral_firmware_source_dir()
-    if not (source_dir / "app.c").is_file():
-        print(
-            f"error: neutral firmware source not found: {source_dir}",
-            file=sys.stderr,
-        )
-        return EXIT_CONFIG
 
     port = args.port or config.get("uploadPort") or upload.get("port")
     bootsel_volume = configured_bootsel_volume(config)
@@ -5143,21 +5058,20 @@ def command_clear_identity(args: argparse.Namespace) -> int:
             return release_status
         port_released = True
 
-    neutral = neutral_firmware_config(config, project_dir)
-    uf2 = Path(neutral["artifacts"]["uf2"])
     try:
-        with build_lock(neutral, project_dir):
-            rc = run_cmake_target(
-                neutral,
-                project_dir,
-                cmake_targets(neutral)["build"],
-            )
-        if rc != 0:
-            return EXIT_BUILD
+        status, plan = compile_firmware(
+            args, project_dir, config, mode="--neutral-identity",
+            show_memory_overview=False, read_plan=True,
+        )
+        if status != 0:
+            return status
+        output = Path(plan["artifactDir"])
+        uf2 = output / "firmware.uf2"
         if not uf2.is_file():
             print(f"error: neutral UF2 artifact not found: {uf2}", file=sys.stderr)
             return EXIT_BUILD
 
+        neutral_elf = Path(plan["cmakeBuildDir"]) / "firmware.elf"
         if upload_port:
             existing_bootsel_ids = bootsel_candidate_ids()
             touch_status = touch_rp_bootloader_port(upload_port)
@@ -5165,17 +5079,19 @@ def command_clear_identity(args: argparse.Namespace) -> int:
                 return touch_status
             return upload_uf2_artifact(
                 uf2,
-                neutral,
+                config,
                 project_dir,
                 bootsel_wait_s=8.0,
                 excluded_bootsel_ids=existing_bootsel_ids,
                 selected_bootsel_id=bootsel_volume,
+                memory_overview_elf=neutral_elf,
             )
         return upload_uf2_artifact(
             uf2,
-            neutral,
+            config,
             project_dir,
             selected_bootsel_id=bootsel_volume,
+            memory_overview_elf=neutral_elf,
         )
     finally:
         if port_released:
@@ -5268,15 +5184,6 @@ def find_compile_database(*base_dirs: Path) -> Path | None:
     return None
 
 
-@contextmanager
-def build_lock(config: dict[str, Any], project_dir: Path):
-    build_dir = get_build_dir(config, project_dir)
-    build_dir.mkdir(parents=True, exist_ok=True)
-    lock_path = build_dir / ".jh-build.lock"
-    with get_platform_adapter().build_lock(lock_path):
-        yield
-
-
 def write_intellisense_configuration(
     config: dict[str, Any],
     project_dir: Path,
@@ -5358,13 +5265,14 @@ def command_refresh_intellisense(args: argparse.Namespace) -> int:
             intellisense_mode=None,
         )
     if config.get("toolchain") == "cmake":
-        target = cmake_targets(config)["compileDb"]
-        rc = run_cmake_target(config, project_dir, target)
-        if rc != 0:
-            return EXIT_BUILD
+        status, plan = compile_firmware(
+            args, project_dir, config, mode="--compile-db", read_plan=True
+        )
+        if status != 0:
+            return status
 
-        build_dir = get_build_dir(config, project_dir)
-        cmake_build_dir = get_cmake_build_dir(config, project_dir)
+        build_dir = Path(plan["artifactDir"])
+        cmake_build_dir = Path(plan["cmakeBuildDir"])
         raw_compile_db = find_compile_database(cmake_build_dir, build_dir)
         if raw_compile_db is None:
             print(
@@ -5395,7 +5303,15 @@ def command_clean(args: argparse.Namespace) -> int:
         return status
     build_dir = get_build_dir(config, project_dir)
     cmake_build_dir = get_cmake_build_dir(config, project_dir)
-    candidates = [path for path in (build_dir, cmake_build_dir) if path.exists()]
+    roots = [build_dir, cmake_build_dir]
+    managed_root = load_windows_host_environment().get("buildRoot")
+    if (
+        isinstance(managed_root, str) and managed_root
+        and config.get("toolchain") == "cmake"
+        and config.get("target") in NATIVE_RP_TARGETS
+    ):
+        roots.append(get_cmake_build_dir(config, project_dir, neutral_identity=True))
+    candidates = [path for path in dict.fromkeys(roots) if path.exists()]
     existing = [
         path
         for path in candidates

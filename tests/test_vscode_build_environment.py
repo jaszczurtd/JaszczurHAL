@@ -240,22 +240,6 @@ with tempfile.TemporaryDirectory(prefix="jh build env spacje ") as temporary_tex
             "RP2040 OpenOCD target config changed",
         )
 
-        debug_config = runtime.cmake_build_config(config, debug=True)
-        require(
-            runtime.get_cmake_build_dir(debug_config, project)
-            == build_dir / "debug",
-            "debug and optimized builds share one CMake cache",
-        )
-        require(
-            "-DCMAKE_BUILD_TYPE=Debug"
-            in runtime.cmake_cache_args(debug_config, project),
-            "debug build did not select the CMake Debug configuration",
-        )
-        require(
-            runtime.cmake_build_config(config, debug=False) is config,
-            "optimized build configuration was needlessly replaced",
-        )
-
     command, environment = captured[0]
     require(command[0] == tools["cmake"], "verified CMake executable was ignored")
     require(command[command.index("-G") + 1] == "Ninja", "Ninja was not selected")
@@ -313,76 +297,6 @@ with tempfile.TemporaryDirectory(prefix="jh build env spacje ") as temporary_tex
             for item in runtime.platform_cmake_cache_args(stm_config)
         ),
         "RP-only picotool cache value leaked into the STM32 recipe",
-    )
-
-    rp_cmake_dir = runtime.get_cmake_build_dir(config, project)
-    rp_cmake_dir.mkdir(parents=True)
-    rp_outputs = {
-        "firmware.elf": "rp elf",
-        "firmware.bin": "rp bin",
-        "firmware.hex": "rp hex",
-        "firmware.uf2": "rp uf2",
-        "firmware.elf.map": "rp map",
-    }
-    for name, value in rp_outputs.items():
-        (rp_cmake_dir / name).write_text(value, encoding="utf-8")
-    require(
-        runtime.synchronize_cmake_firmware_artifacts(config, project) == 0,
-        "RP artifacts were not synchronized",
-    )
-
-    stm_sync_config = dict(stm_config)
-    stm_sync_config.update(
-        {
-            "toolchain": "cmake",
-            "board": "nucleo-g474re",
-            "buildDir": str(project / ".build"),
-        }
-    )
-    stm_cmake_dir = runtime.get_cmake_build_dir(stm_sync_config, project)
-    stm_cmake_dir.mkdir(parents=True)
-    for name in ("firmware.elf", "firmware.bin", "firmware.hex", "firmware.map"):
-        (stm_cmake_dir / name).write_text(f"stm {name}", encoding="utf-8")
-    require(
-        runtime.synchronize_cmake_firmware_artifacts(stm_sync_config, project) == 0,
-        "STM32 artifacts were not synchronized",
-    )
-    require(
-        not (project / ".build" / "firmware.uf2").exists(),
-        "STM32 artifact switch retained an RP-only UF2",
-    )
-    require(
-        (project / ".build" / "firmware.elf").read_text(encoding="utf-8")
-        == "stm firmware.elf",
-        "STM32 artifact switch retained an RP firmware image",
-    )
-    require(
-        runtime.synchronize_cmake_firmware_artifacts(config, project) == 0,
-        "RP artifacts were not restored after switching back",
-    )
-    require(
-        (project / ".build" / "firmware.uf2").read_text(encoding="utf-8")
-        == "rp uf2",
-        "RP artifact switch did not restore the UF2",
-    )
-    stable_build_dir = project / ".build"
-    (stable_build_dir / "compile_commands_patched.json").write_text(
-        "[]\n", encoding="utf-8"
-    )
-    require(
-        runtime.invalidate_stable_firmware_artifacts(config, project) == 0,
-        "stable firmware artifacts could not be invalidated",
-    )
-    require(
-        not any(
-            (stable_build_dir / name).exists()
-            for name in runtime.STABLE_FIRMWARE_ARTIFACTS
-        ),
-        "failed-build guard retained an uploadable firmware artifact",
-    )
-    require(
-        (stable_build_dir / "compile_commands_patched.json").is_file(),
-        "failed-build guard removed the IntelliSense database",
     )
 
 with tempfile.TemporaryDirectory(prefix="jh Linux debug tools ") as temporary_text:
@@ -575,66 +489,21 @@ with tempfile.TemporaryDirectory(prefix="jh ESP-IDF VS Code ") as temporary_text
         platform="linux",
     )
     matching_adapter = serial_adapter([matching_record])
-    runner_commands: list[list[str]] = []
-    runner_environments: list[dict[str, str] | None] = []
-
-    def fake_esp_runner(command, *, verbose=False, environment=None):
-        del verbose
-        runner_commands.append(list(command))
-        runner_environments.append(environment)
-        if command[2] == "build":
-            write_esp_idf_artifacts(build_dir)
-        return 0
+    def compile_esp(args, directory, config, **options):
+        require(directory == project and config == esp_config, "ESP build lost its selection")
+        require(args.project == str(project), "ESP build did not forward --project")
+        require(options["show_memory_overview"], "ESP build disabled its normal overview")
+        write_esp_idf_artifacts(build_dir)
+        return 0, {}
 
     build_args = runtime.build_parser().parse_args(
         ["build", "--project", str(project)]
     )
     with mock.patch.object(
-        runtime,
-        "load_config_for_action",
-        return_value=(project, esp_config, 0),
-    ), mock.patch.object(runtime, "run_command", side_effect=fake_esp_runner), \
-            mock.patch.dict(os.environ, clear=False) as patched_environment:
-        patched_environment.pop("JH_COMPONENT_PYTHON", None)
+        runtime, "load_config_for_action", return_value=(project, esp_config, 0)
+    ), mock.patch.object(runtime, "compile_firmware", side_effect=compile_esp) as compile:
         require(runtime.command_build(build_args) == 0, "ESP-IDF build failed")
-
-    # jh esp prepares components and exports the ESP-IDF environment with a
-    # host Python; without JH_COMPONENT_PYTHON it would look for python on
-    # PATH, which the Windows launcher environment lacks.
-    require(
-        all(environment is not None
-            and environment.get("JH_COMPONENT_PYTHON") == sys.executable
-            for environment in runner_environments),
-        "ESP-IDF build did not hand jh esp the interpreter of the runtime",
-    )
-
-    require(
-        [command[2] for command in runner_commands] == ["build", "artifacts"],
-        "ESP-IDF build did not materialize and validate its artifact contract",
-    )
-    require(
-        all(command[1] == "esp"
-            and command[command.index("--root") + 1] == str(runtime.jaszczurhal_root())
-            for command in runner_commands),
-        "ESP-IDF build and artifacts did not run the native jh esp backend",
-    )
-    build_command = runner_commands[0]
-    for option, value in (
-        ("--project", str(project)),
-        ("--target", "esp32s3"),
-        ("--board", "waveshare-esp32-s3-zero"),
-        ("--output", str(build_dir)),
-    ):
-        require(
-            build_command[build_command.index(option) + 1] == value,
-            f"ESP-IDF build runner lost {option}",
-        )
-    require(
-        build_command.count("--variant") == 1
-        and build_command[build_command.index("--variant") + 1] == "BENCH"
-        and not {"--feature", "--define", "--source"}.intersection(build_command),
-        "ESP-IDF build did not hand the runner exactly the selected variant",
-    )
+    require(compile.call_count == 1, "ESP build bypassed jh compile")
 
     manifest, artifacts, flash_images = (
         runtime.validate_esp_idf_artifact_manifest(esp_config, project)
@@ -671,7 +540,11 @@ with tempfile.TemporaryDirectory(prefix="jh ESP-IDF VS Code ") as temporary_text
         raise AssertionError("ESP-IDF artifact manifest accepted an escaped path")
     write_esp_idf_artifacts(build_dir)
 
-    runner_commands.clear()
+    runner_commands = []
+
+    def fake_esp_runner(command, **_options):
+        runner_commands.append(command)
+        return 0
     upload_args = runtime.build_parser().parse_args(
         [
             "upload",
@@ -692,17 +565,20 @@ with tempfile.TemporaryDirectory(prefix="jh ESP-IDF VS Code ") as temporary_text
     ) as release_port, mock.patch.object(
         runtime, "end_upload_release"
     ) as end_release, mock.patch.object(
+        runtime, "compile_firmware", return_value=(0, {})
+    ) as upload_compile, mock.patch.object(
         runtime, "run_command", side_effect=fake_esp_runner
     ):
         require(runtime.command_upload(upload_args) == 0, "ESP-IDF upload failed")
     require(
         [command[2] for command in runner_commands]
-        == ["build", "artifacts", "flash"]
-        and Path(runner_commands[2][1]).name == "build_esp_idf.py"
-        and runner_commands[2][runner_commands[2].index("--port") + 1]
+        == ["flash"]
+        and Path(runner_commands[0][1]).name == "build_esp_idf.py"
+        and runner_commands[0][runner_commands[0].index("--port") + 1]
         == "/dev/ttyACM7",
         "ESP-IDF upload did not rebuild or hand the resolved port to the runner",
     )
+    upload_compile.assert_called_once()
     release_port.assert_called_once_with("/dev/ttyACM7", project)
     end_release.assert_called_once_with(project)
 
@@ -1061,7 +937,6 @@ with tempfile.TemporaryDirectory(prefix="jh ESP-IDF VS Code ") as temporary_text
         "ESP-IDF monitor did not follow the registry USB identity",
     )
 
-    runner_commands.clear()
     refresh_args = runtime.build_parser().parse_args(
         ["refresh-intellisense", "--project", str(project)]
     )
@@ -1069,11 +944,12 @@ with tempfile.TemporaryDirectory(prefix="jh ESP-IDF VS Code ") as temporary_text
         runtime,
         "load_config_for_action",
         return_value=(project, esp_config, 0),
-    ), mock.patch.object(runtime, "run_command", side_effect=fake_esp_runner):
+    ), mock.patch.object(runtime, "compile_firmware", return_value=(0, {})) as refresh_compile:
         require(
             runtime.command_refresh_intellisense(refresh_args) == 0,
             "ESP-IDF IntelliSense refresh failed",
         )
+    refresh_compile.assert_called_once()
     patched_database = json.loads(
         (build_dir / "compile_commands_patched.json").read_text(
             encoding="utf-8"

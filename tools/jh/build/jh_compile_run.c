@@ -275,6 +275,26 @@ static bool step_code(jh_compile_ctx_t *c, const char *what, int code) {
                                 jh_span(esp_decimal(&c->e, (uint64_t)code)));
 }
 
+/* Keep the ESP build and artifact checks on the stage 4.3 entry point until
+ * the backend is called directly by the firmware builder. */
+static bool run_esp(jh_compile_ctx_t *c, jb_json_tree_view_t plan) {
+  static const char *const steps[] = {"build", "artifacts"};
+  for (size_t i = 0; i < COUNTOF(steps); ++i) {
+    int code = -1;
+    if (!run_step(c, plan, steps[i], "buildEnvironment", NULL, &code))
+      return false;
+    if (code == 130) {
+      (void)jh_fail_text(c->e.failure, HAL_ECANCELED, 130, "canceled");
+      return false;
+    }
+    if (code != 0)
+      return STEP_FAIL(c, jh_span("ESP-IDF "), jh_span(steps[i]),
+                       jh_span(" failed with exit code "),
+                       jh_span(esp_decimal(&c->e, (uint64_t)code)));
+  }
+  return true;
+}
+
 /* record_cmake_cache_keys: json.dumps(sorted keys, indent=2) and a newline,
  * written in text mode. */
 static bool record_keys(jh_compile_ctx_t *c, jb_json_tree_view_t plan,
@@ -384,6 +404,7 @@ static bool lock_build(jh_compile_ctx_t *c, jb_json_tree_view_t plan,
 static bool replan(jh_compile_ctx_t *c, jh_compile_t *compile,
                    jb_json_tree_view_t *config, jb_json_tree_view_t *plan) {
   const char *locked = plan_text(c, *plan, "lockFile");
+  const char *toolchain = plan_text(c, *plan, "toolchain");
   jh_compile_t fresh;
   jh_compile_init(&fresh);
   if (cc_ok(c) && jh_compile_plan(c->options, &fresh, c->e.failure) == HAL_OK) {
@@ -396,27 +417,60 @@ static bool replan(jh_compile_ctx_t *c, jh_compile_t *compile,
                       jh_span("the build directory changed while waiting "
                               "for the build lock "),
                       jh_span(locked));
+    if (strcmp(plan_text(c, *plan, "toolchain"), toolchain) != 0)
+      (void)STEP_FAIL(c,
+                      jh_span("the toolchain changed while waiting "
+                              "for the build lock "),
+                      jh_span(locked));
   } else {
     jh_compile_destroy(&fresh);
   }
   return cc_ok(c);
 }
 
-/* invalidate_stable_firmware_artifacts: no stale upload survives a build that
- * fails. */
-static bool invalidate(jh_compile_ctx_t *c, jb_json_tree_view_t plan) {
+/* Withdraw uploadable artifacts until the build succeeds. Keeping regular
+ * files under private names lets a no-op build retain their timestamps. */
+static bool invalidate(jh_compile_ctx_t *c, jb_json_tree_view_t plan,
+                       const char **saved) {
   const char *artifacts = plan_text(c, plan, "artifactDir");
+  /* The build lock protects this directory, including recovery after a kill. */
+  const char *withdrawn = esp_join(&c->e, artifacts, ".jh-withdrawn");
+  if (!cc_ok(c))
+    return false;
+  const hal_status_t cleaned = jb_fs_remove(withdrawn, true);
+  if (cleaned != HAL_OK && cleaned != HAL_ENOENT)
+    return STEP_FAIL(c, jh_span("cannot remove withdrawn artifacts: "),
+                     jh_span(withdrawn), jh_span(": "),
+                     jh_span(hal_status_to_string(cleaned)));
+
   for (size_t i = 0; i < COUNTOF(stable_artifacts) && cc_ok(c); ++i) {
-    const char *path = esp_join(&c->e, artifacts, stable_artifacts[i]);
+    const char *name = stable_artifacts[i];
+    const char *path = esp_join(&c->e, artifacts, name);
     if (!cc_ok(c) || !esp_is_file(path))
       continue;
-    const hal_status_t status = jb_fs_remove(path, false);
+    jb_fs_info_t info = {0};
+    hal_status_t status = jb_fs_status(path, false, &info);
+    if (status == HAL_OK && info.kind == JB_FS_REGULAR) {
+      if (*saved == NULL) {
+        status = jb_fs_mkdir(withdrawn, false);
+        if (status == HAL_OK)
+          *saved = withdrawn;
+      }
+      if (status == HAL_OK) {
+        const char *previous = esp_join(&c->e, *saved, name);
+        if (!cc_ok(c))
+          return false;
+        status = jb_fs_rename(path, previous);
+      }
+    } else if (status == HAL_OK) {
+      status = jb_fs_remove(path, false);
+    }
     if (status != HAL_OK)
       return status == HAL_ENOMEM
                  ? cc_storage(c, status)
                  : STEP_FAIL(c,
                              jh_span("failed to invalidate firmware artifacts: "
-                                     "cannot remove "),
+                                     "cannot withdraw "),
                              jh_span(path), jh_span(": "),
                              jh_span(hal_status_to_string(status)));
   }
@@ -593,10 +647,11 @@ static bool sync_fail(jh_compile_ctx_t *c, const char *what, const char *path,
                          jh_span(hal_status_to_string(status)));
 }
 
-/* shutil.copy2 of the content: the destination gets the bytes of source,
- * published atomically with the permissions a new file gets. */
+/* Use the compare-and-write API on a withdrawn artifact when the build did
+ * not publish a new copy. Identical content keeps its timestamp, and only
+ * the verified content is renamed back into the public directory. */
 static bool copy_artifact(jh_compile_ctx_t *c, const char *source,
-                          const char *destination) {
+                          const char *destination, const char *previous) {
   jb_file_data_t data = {0};
   const hal_status_t status = jb_file_read(source, ARTIFACT_LIMIT, &data);
   if (status != HAL_OK) {
@@ -606,10 +661,18 @@ static bool copy_artifact(jh_compile_ctx_t *c, const char *source,
   jh_failure_t error;
   jh_failure_init(&error);
   bool changed = false;
+  const bool use_previous =
+      previous != NULL && esp_is_file(previous) && !esp_is_file(destination);
+  const char *output = use_previous ? previous : destination;
   if (jh_project_build_write(
-          destination, (jb_json_span_t){(const char *)data.data, data.length},
+          output, (jb_json_span_t){(const char *)data.data, data.length},
           &changed, &error) != HAL_OK)
     (void)sync_fail(c, "cannot write ", destination, error.status);
+  if (cc_ok(c) && use_previous) {
+    const hal_status_t renamed = jb_fs_rename(previous, destination);
+    if (renamed != HAL_OK)
+      (void)sync_fail(c, "cannot publish ", destination, renamed);
+  }
   jh_failure_destroy(&error);
   jb_file_release(&data);
   return cc_ok(c);
@@ -620,7 +683,7 @@ static bool copy_artifact(jh_compile_ctx_t *c, const char *source,
  * after a build that changed nothing; a UF2 or OTA image the plan does not
  * publish leaves the artifact directory. */
 static bool publish(jh_compile_ctx_t *c, jb_json_tree_view_t config,
-                    jb_json_tree_view_t plan) {
+                    jb_json_tree_view_t plan, const char *saved) {
   const char *tree = plan_text(c, plan, "cmakeBuildDir");
   const char *artifacts = plan_text(c, plan, "artifactDir");
   const jb_json_tree_view_t published = cc_get(plan, "artifacts");
@@ -653,10 +716,12 @@ static bool publish(jh_compile_ctx_t *c, jb_json_tree_view_t config,
   }
   for (size_t i = 0; i < jb_vector_size(&sources) && cc_ok(c); ++i) {
     const char *source = esp_at(&sources, i);
-    const char *destination = esp_join(&c->e, artifacts, esp_at(&names, i));
+    const char *name = esp_at(&names, i);
+    const char *destination = esp_join(&c->e, artifacts, name);
+    const char *previous = saved != NULL ? esp_join(&c->e, saved, name) : NULL;
     if (cc_ok(c) && !cc_same_path(esp_resolve(&c->e, source, c->base),
                                   esp_resolve(&c->e, destination, c->base)))
-      (void)copy_artifact(c, source, destination);
+      (void)copy_artifact(c, source, destination, previous);
   }
   static const char *const optional[] = {"firmware.uf2", "firmware.ota"};
   for (size_t i = 0; i < COUNTOF(optional) && cc_ok(c); ++i) {
@@ -704,29 +769,45 @@ static hal_status_t run(const jh_compile_options_t *options,
   jb_json_tree_view_t config = cc_root(compile->config);
   jb_json_tree_view_t plan = cc_root(compile->plan);
   jb_file_lock_t *lock = NULL;
+  const char *saved = NULL;
   bool waited = false;
   int code = -1;
   if (esp_list_init(&c.e, &c.e.strings)) {
     const char *toolchain = cc_str(&c, cc_get(plan, "toolchain"));
-    if (toolchain == NULL || strcmp(toolchain, "cmake") != 0)
+    const bool esp = toolchain != NULL && strcmp(toolchain, "esp-idf") == 0;
+    if ((!esp || !build) &&
+        (toolchain == NULL || strcmp(toolchain, "cmake") != 0))
       (void)jh_fail_text(
           failure, HAL_EUNSUPPORTED, 2,
-          build ? "jh compile builds CMake projects; an ESP-IDF project "
-                  "builds with jh esp build"
+          build ? "unsupported firmware build toolchain"
                 : "--configure-only applies to CMake projects; an ESP-IDF "
                   "project configures in jh esp build");
     else if (lock_build(&c, plan, &lock, &waited) &&
              (!waited || replan(&c, compile, &config, &plan))) {
       const char *tree = plan_text(&c, plan, "cmakeBuildDir");
-      if ((!build || (invalidate(&c, plan) && check_preflight(&c, plan))) &&
-          reset_cache(&c, plan, tree) &&
-          run_step(&c, plan, "configure", "configureEnvironment", NULL,
-                   &code) &&
-          step_code(&c, "configure", code) && record_keys(&c, plan, tree) &&
-          build && run_build(&c, config, plan) && publish(&c, config, plan))
+      if (esp) {
+        if (check_preflight(&c, plan))
+          (void)run_esp(&c, plan);
+      } else if ((!build || options->compile_db ||
+                  (invalidate(&c, plan, &saved) &&
+                   check_preflight(&c, plan))) &&
+                 reset_cache(&c, plan, tree) &&
+                 run_step(&c, plan, "configure", "configureEnvironment", NULL,
+                          &code) &&
+                 step_code(&c, "configure", code) &&
+                 record_keys(&c, plan, tree) && build &&
+                 run_build(&c, config, plan) && !options->compile_db &&
+                 publish(&c, config, plan, saved)) {
         (void)cc_memory_overview(&c, tree, cc_str(&c, cc_get(plan, "objdump")));
+      }
     }
   }
+  const hal_status_t cleaned =
+      saved != NULL ? jb_fs_remove(saved, true) : HAL_OK;
+  if (cleaned != HAL_OK && cleaned != HAL_ENOENT && failure->status == HAL_OK)
+    (void)STEP_FAIL(&c, jh_span("cannot remove withdrawn artifacts: "),
+                    jh_span(saved), jh_span(": "),
+                    jh_span(hal_status_to_string(cleaned)));
   const hal_status_t released = jb_file_lock_release(&lock);
   if (released != HAL_OK && failure->status == HAL_OK)
     (void)STEP_FAIL(&c, jh_span("cannot release the build lock: "),

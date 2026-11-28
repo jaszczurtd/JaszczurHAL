@@ -935,7 +935,7 @@ stage_library() {
 }
 
 stage_examples() {
-    info "Building every $1 example configuration through jh-vscode..."
+    info "Building every $1 example configuration through jh compile..."
     run_logged "${LOG_ROOT}/jh_examples_$1_build.log" \
         "${SCRIPT_DIR}/scripts/examples_dispatcher.py" build \
             --target "$1" --jobs "${JOBS}"

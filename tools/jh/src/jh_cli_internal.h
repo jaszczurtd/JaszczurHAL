@@ -85,6 +85,8 @@ typedef enum {
   opt_idf_dir,
   opt_dry_run,
   opt_configure_only,
+  opt_compile_db,
+  opt_neutral_identity,
   opt_debug,
   opt_python,
   opt_bootsel_volume,

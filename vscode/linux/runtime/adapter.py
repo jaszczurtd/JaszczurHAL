@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from contextlib import contextmanager
 from dataclasses import replace
 import fcntl
 import glob
@@ -15,7 +14,7 @@ import struct
 import subprocess
 import sys
 import tempfile
-from typing import Any, Callable, Iterator
+from typing import Any, Callable
 
 from vscode.runtime.platform_api import SerialPortRecord
 
@@ -347,15 +346,6 @@ class LinuxPlatformAdapter:
     def durable_copy(self, source: Path, destination: Path) -> None:
         shutil.copy2(source, destination)
         os.sync()
-
-    @contextmanager
-    def build_lock(self, lock_path: Path) -> Iterator[None]:
-        with lock_path.open("w", encoding="utf-8") as lock_file:
-            fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
-            try:
-                yield
-            finally:
-                fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
 
     def temporary_directory(self) -> Path:
         return Path(tempfile.gettempdir())

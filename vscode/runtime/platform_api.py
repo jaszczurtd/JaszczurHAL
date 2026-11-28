@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from contextlib import AbstractContextManager
 from dataclasses import dataclass
 import importlib
 from pathlib import Path
@@ -115,8 +114,6 @@ class PlatformAdapter(Protocol):
     ) -> Path | None: ...
 
     def durable_copy(self, source: Path, destination: Path) -> None: ...
-
-    def build_lock(self, lock_path: Path) -> AbstractContextManager[None]: ...
 
     def temporary_directory(self) -> Path: ...
 

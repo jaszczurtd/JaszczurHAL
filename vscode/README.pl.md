@@ -34,9 +34,10 @@ odzyskiwania, znajduje się w
 ## Skrypty uruchamiające na hostach
 
 Oba skrypty uruchamiające wykonują `entry/jh_vscode.py`, który importuje
-wspólny runtime. W systemach Unix używany jest `python3`. W Windows wybierany
-jest pierwszy interpreter Python 3, który może zaimportować `pyserial`, według
-następującej kolejności:
+wspólny runtime. W systemach Unix działa `python3`. W Windows launcher
+sprawdza interpretery w podanej kolejności. Gdy pierwszy argument to `build`,
+`build-debug` albo `debug`, wystarczy Python 3. Przy innych akcjach interpreter
+musi również móc zaimportować `pyserial`.
 
 1. `JH_VSCODE_PYTHON`, jeśli ustawiono tę zmienną jawnie;
 2. `.build/windows/venv/Scripts/python.exe` w głównym katalogu JaszczurHAL;
@@ -390,7 +391,8 @@ po migracji:
 ../JaszczurHAL/vscode/entry/jh-vscode select-board --project "$PWD" --interactive
 ```
 
-Akcja `build-debug` ustawia `CMAKE_BUILD_TYPE=Debug` w osobnym cache CMake dla
+Akcje `build` i `build-debug` wywołują `jh compile`. Akcja `build-debug`
+ustawia `CMAKE_BUILD_TYPE=Debug` w osobnym cache CMake dla
 każdej pary targetu i płytki. Wynik publikuje pod tymi samymi stabilnymi ścieżkami
 artefaktów co `build`, dlatego zadania wgrywania zawsze korzystają z ostatniego
 udanego builda.
@@ -606,7 +608,8 @@ Wyłączona tożsamość używa domyślnych deskryptorów HAL.
 z `neutral_fw/rp_pico/` za pomocą Pico SDK dla wybranego natywnego targetu i
 płytki, nie przekazuje zmiennych niestandardowej tożsamości USB do cache, po czym
 wgrywa obraz na zweryfikowane urządzenie dostępne przez port szeregowy albo na
-jednoznacznie wybrane urządzenie BOOTSEL.
+jednoznacznie wybrane urządzenie BOOTSEL. Build obrazu neutralnego korzysta
+z blokady projektu i zapisuje artefakty w `neutral_identity/`.
 
 Akcja `upload-uf2` obsługuje wyłącznie rodzinę RP i pliki UF2, a jej ręczny tryb
 BOOTSEL jest celowo prosty: buduje projekt, sprawdza każdy 512-bajtowy blok UF2,
@@ -743,13 +746,14 @@ sieciowej CYW43 dla tej architektury.
 6   Błąd wgrywania.
 7   Błąd monitora, w tym brak pyserial na hoście.
 8   Nieobsługiwana akcja lub ścieżka platformy albo niepełne zależności skryptu.
+130 Anulowany build firmware.
 ```
 
 Kod 7 obejmuje również brak pyserial na hoście: podstawowy moduł monitora nadal
 można zaimportować, a brak zależności jest zgłaszany komunikatem zamiast błędem
 importu. Kod 8 obejmuje każdą operację hosta, której nie implementuje aktywny
 adapter platformy, oraz skrypt uruchamiający w Windows bez działającego
-interpretera Python 3 z pyserial.
+odpowiedniego interpretera Python 3.
 
 ## Generowane pliki i cache builda
 

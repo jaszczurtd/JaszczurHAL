@@ -14,8 +14,8 @@ devices with their wiring, status LED and clock tree. Its
 (`JH_PROJECT_VARIANTS`). Its hand-written `.vscode/jaszczurhal.project.json`
 holds the tooling metadata, such as the default `assembly`.
 `scripts/examples_dispatcher.py` generates the other VS Code files from these
-files and builds every assembly with each variant through
-`vscode/entry/jh-vscode`. The rules are described in
+files and builds every assembly with each variant through `jh compile`.
+The rules are described in
 [Targets and variants](../doc/en/FwProjectWorkflow.md#targets-and-variants)
 and in the [device tree format](../doc/en/device_tree_format.md).
 
@@ -95,8 +95,8 @@ claims of verified hardware operation for this example.
 | `stm32g474` | `nucleo-g474re` | GNU Arm | ELF, BIN, HEX, MAP |
 | `esp32s3` | `waveshare-esp32-s3-zero` | pinned ESP-IDF | ELF, BIN, MAP, bootloader, partition table, `jh_esp_idf_artifacts.json` |
 
-For `esp32s3`, `jh-vscode` runs `jh esp build` with the project header and
-the selected variant instead of the CMake dispatcher. An
+For `esp32s3`, `jh compile` delegates the selected build and artifact checks
+to `jh esp`. An
 example has an `esp32s3` assembly only when every feature it requests is on
 the target's `supportedFeatures` list; that list holds the ESP-IDF backends and
 the portable bus, sensor, display, codec and command drivers, while flash

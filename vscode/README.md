@@ -28,8 +28,10 @@ native RP and ESP32-S3 OTA requirements, including firewall and recovery, see
 ## Host Launchers
 
 Both host launchers execute `entry/jh_vscode.py`, which imports the shared
-runtime. The Unix launcher uses `python3`. The Windows launcher selects the
-first Python 3 interpreter that imports `pyserial` in this order:
+runtime. The Unix launcher uses `python3`. The Windows launcher checks the
+following interpreters in order. When the first argument is `build`,
+`build-debug` or `debug`, Python 3 is sufficient. Other actions require an
+interpreter that can also import `pyserial`.
 
 1. `JH_VSCODE_PYTHON`, when explicitly configured;
 2. `.build/windows/venv/Scripts/python.exe` under the JaszczurHAL root;
@@ -357,7 +359,8 @@ projects:
 ../JaszczurHAL/vscode/entry/jh-vscode select-board --project "$PWD" --interactive
 ```
 
-`build-debug` configures `CMAKE_BUILD_TYPE=Debug` in a separate per-target and
+`build` and `build-debug` invoke `jh compile`. `build-debug` configures
+`CMAKE_BUILD_TYPE=Debug` in a separate per-target and
 per-board CMake cache. It publishes the result through the same stable artifact
 paths as `build`, so upload tasks always use the most recently successful
 build.
@@ -550,7 +553,8 @@ identity uses HAL's default descriptors.
 `clear-identity` is a separate action. It requires `--project`, builds the
 neutral firmware from `neutral_fw/rp_pico/` through the selected native Pico
 SDK target and board, omits custom USB identity cache entries, and flashes a
-verified serial target or one unambiguous BOOTSEL device.
+verified serial target or one unambiguous BOOTSEL device. The neutral build
+shares the project's build lock and publishes into `neutral_identity/`.
 
 `upload-uf2` is RP-family/UF2-only and intentionally keeps manual BOOTSEL simple:
 it builds the project, validates every 512-byte UF2 block, requires exactly one
@@ -668,12 +672,13 @@ CYW43 network backend for that ISA.
 6   Upload failed.
 7   Monitor failed, including a host without pyserial.
 8   Unsupported action, platform path, or incomplete launcher dependencies.
+130 Firmware build canceled.
 ```
 
 Exit code 7 also covers a host without pyserial: the monitor core stays
 importable and reports the missing dependency instead of failing at import
 time. Exit code 8 covers every host operation the active platform adapter does
-not implement and a Windows launcher without a usable Python 3 plus pyserial.
+not implement and a Windows launcher without a suitable Python 3 interpreter.
 
 ## Generated Files And Build Cache
 

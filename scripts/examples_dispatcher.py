@@ -5,7 +5,7 @@ Each directory under examples/ is an ordinary JaszczurHAL project: its
 hal_project_config.h declares targets, features and variants, and its
 checked-in .vscode/jaszczurhal.project.json holds the tooling metadata. This
 script keeps the derived VS Code files in sync with those two and builds every
-configuration through jh-vscode, like any other project.
+configuration through jh compile.
 """
 
 from __future__ import annotations
@@ -26,9 +26,6 @@ from compiler_cache import compiler_cache_environment
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 EXAMPLES_DIR = REPO_ROOT / "examples"
-JH_VSCODE = REPO_ROOT / "vscode" / "entry" / (
-    "jh-vscode.cmd" if os.name == "nt" else "jh-vscode"
-)
 REFERENCE_VSCODE_DIR = REPO_ROOT / "vscode" / "examples"
 MANIFEST = Path(".vscode") / "jaszczurhal.project.json"
 BUILD_TARGETS = ["rp2040", "rp2350-arm", "rp2350-riscv", "stm32g474", "esp32s3"]
@@ -317,6 +314,7 @@ def dispatcher_log_path(target: str, example_name: str) -> Path:
 
 
 def run_one_example(
+    jh: str,
     example_dir: Path,
     target: str,
     selector: list[str],
@@ -333,14 +331,23 @@ def run_one_example(
     label = f"{example_dir.name}@{where}"
     log_path.parent.mkdir(parents=True, exist_ok=True)
     base_command = [
-        str(JH_VSCODE),
-        "build",
+        jh,
+        "compile",
+        "--root",
+        str(REPO_ROOT),
         "--project",
         str(example_dir),
+        "--python",
+        sys.executable,
         "--target",
         target,
         *selector,
     ]
+    if verbose:
+        base_command.append("--verbose")
+    esp_idf = target == "esp32s3"
+    if esp_idf:
+        base_command.append("--json")
     with log_path.open("w", encoding="utf-8") as log:
         for variant in variants:
             command = [*base_command, "--variant", variant] if variant else base_command
@@ -349,9 +356,9 @@ def run_one_example(
             result = subprocess.run(
                 command,
                 cwd=REPO_ROOT,
-                stdout=log,
-                stderr=subprocess.STDOUT,
-                text=True,
+                stdout=subprocess.PIPE if esp_idf else log,
+                stderr=log if esp_idf else subprocess.STDOUT,
+                encoding="utf-8",
                 env={
                     **(os.environ if build_environment is None else build_environment),
                     "CMAKE_BUILD_PARALLEL_LEVEL": str(parallel_level),
@@ -359,7 +366,19 @@ def run_one_example(
                 },
                 check=False,
             )
-            if result.returncode != 0:
+            failed = result.returncode != 0
+            if esp_idf and failed:
+                print(result.stdout, file=log)
+            elif esp_idf:
+                try:
+                    config = json.loads(result.stdout)["config"]
+                    if not isinstance(config, dict):
+                        raise ValueError("jh compile result is missing its configuration")
+                    workflow().validate_esp_idf_artifact_manifest(config, example_dir)
+                except (KeyError, TypeError, ValueError) as error:
+                    print(f"error: {error}", file=log)
+                    failed = True
+            if failed:
                 return (
                     False,
                     command_label(example_dir, where, variant),
@@ -422,24 +441,23 @@ def build(args: argparse.Namespace) -> int:
         except (ValueError, RuntimeError, OSError) as error:
             print(f"error: {error}; run scripts/ensure_ccache.sh", file=sys.stderr)
             return 1
-    # The builds only verify the jh host CLI: prepare it once and hand its
-    # path to every jh-vscode child.
+    # Prepare the same native executable once for all project workers.
     import project_config
 
     try:
-        project_config.jh_executable()
+        runtime = workflow()
+        jh = project_config.jh_executable(
+            runtime.cmake_program({}), runtime.cmake_process_environment()
+        )
     except project_config.ProjectConfigError as error:
         print(f"error: {error}", file=sys.stderr)
         return 1
-    if cache:
-        # jh_executable() published the tool in this process's environment.
-        for name in ("JH_EXECUTABLE", "JH_EXECUTABLE_ROOT"):
-            cache[1][name] = os.environ[name]
     worker_options = {"build_environment": cache[1]} if cache else {}
     with ThreadPoolExecutor(max_workers=workers) as pool:
         futures = {
             pool.submit(
                 run_one_example,
+                jh,
                 example_dir,
                 args.target,
                 selector,
