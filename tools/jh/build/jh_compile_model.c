@@ -1562,6 +1562,23 @@ done:
 
 /* ---- apply_variant ---- */
 
+static void rebase_variant_path(jh_compile_ctx_t *c, jb_json_tree_t *section,
+                                jb_json_span_t key, jb_json_tree_view_t value,
+                                const char *base, const char *variant_dir) {
+  const char *text = cc_str(c, value);
+  if (text == NULL)
+    return;
+  const char *path = cc_purepath(c, text);
+  const size_t length = strlen(base);
+  const bool root = strcmp(base, CC_SEPARATOR) == 0;
+  if (strcmp(path, base) == 0)
+    cc_set_text(c, section, CC_TEXT(c, key), variant_dir);
+  else if (strncmp(path, base, length) == 0 &&
+           (root || jh_build_separator(path[length])))
+    cc_set_text(c, section, CC_TEXT(c, key),
+                cc_path_join(c, variant_dir, path + length + (root ? 0 : 1)));
+}
+
 static bool apply_variant(jh_compile_ctx_t *c, jb_json_tree_t *config) {
   const char *variant = c->options->variant;
   if (variant[0] == '\0')
@@ -1611,27 +1628,24 @@ static bool apply_variant(jh_compile_ctx_t *c, jb_json_tree_t *config) {
     const char *variant_dir =
         cc_path_join(c, cc_path_join(c, base, "variants"), variant);
     cc_set_text(c, config, "buildDir", variant_dir);
+    const char *pure_base = cc_purepath(c, base);
     const jb_json_tree_view_t artifacts = cc_get(cc_root(config), "artifacts");
     if (cc_is(artifacts, JB_JSON_OBJECT)) {
       jb_json_tree_t *rebased = cc_copy(c, artifacts);
-      const char *pure_base = cc_purepath(c, base);
       for (size_t i = 0; i < jh_json_count(cc_root(rebased)) && cc_ok(c); ++i) {
         const jb_json_tree_view_t item = jh_json_item(cc_root(rebased), i);
-        const char *value = cc_str(c, item);
-        if (value == NULL)
-          continue;
-        const char *pure = cc_purepath(c, value);
-        const size_t length = strlen(pure_base);
-        const bool root_base = strcmp(pure_base, CC_SEPARATOR) == 0;
-        if (strcmp(pure, pure_base) == 0)
-          cc_set_text(c, rebased, CC_TEXT(c, jh_json_key(item)), variant_dir);
-        else if (strncmp(pure, pure_base, length) == 0 &&
-                 (root_base || jh_build_separator(pure[length])))
-          cc_set_text(c, rebased, CC_TEXT(c, jh_json_key(item)),
-                      cc_path_join(c, variant_dir,
-                                   pure + length + (root_base ? 0 : 1)));
+        rebase_variant_path(c, rebased, jh_json_key(item), item, pure_base,
+                            variant_dir);
       }
       set_tree(c, config, "artifacts", rebased);
+    }
+    const jb_json_tree_view_t esp = cc_get(cc_root(config), "espIdf");
+    if (cc_has(esp, "artifactManifest")) {
+      jb_json_tree_t *rebased = cc_copy(c, esp);
+      rebase_variant_path(c, rebased, jh_span("artifactManifest"),
+                          cc_get(esp, "artifactManifest"), pure_base,
+                          variant_dir);
+      set_tree(c, config, "espIdf", rebased);
     }
   }
   const jb_json_tree_view_t cmake_dir =

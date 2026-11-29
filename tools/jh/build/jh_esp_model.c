@@ -1765,16 +1765,18 @@ bool esp_abi_command(jh_esp_t *e, jb_vector_t *command) {
       else if (listed(step_options, COUNTOF(step_options), argument) ||
                prefixed)
         continue;
-      else if (strcmp(esp_resolve(e, esp_join(e, directory, argument),
-                                  e->options->base),
-                      source) == 0)
-        continue;
-      else if (argument[0] == '@')
+      else if (argument[0] == '@') {
+        const char *path = argument + 1;
         (void)esp_push(
             e, command,
             jh_span(ESP_TEXT(e, jh_span("@"),
-                             jh_span(esp_join(e, directory, argument + 1)))));
-      else
+                             jh_span(esp_absolute(path)
+                                         ? path
+                                         : esp_join(e, directory, path)))));
+      } else if (argument[0] == '-' ||
+                 strcmp(esp_resolve(e, esp_join(e, directory, argument),
+                                    e->options->base),
+                        source) != 0)
         (void)esp_push(e, command, jh_span(argument));
     }
   }

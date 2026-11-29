@@ -297,13 +297,14 @@ static bool ensure_failure(jh_esp_t *e, const char *name, hal_status_t status,
                   jh_span(" failed with exit code "), jh_span(number));
 }
 
-static bool ensure_component(jh_esp_t *e, const char *name, bool verify_only) {
+static bool ensure_component(jh_esp_t *e, const char *name, bool verify_only,
+                             const jb_vector_t *environment) {
   jb_string_t out = {0}, err = {0};
   int code = -1;
   if (esp_storage(e, jb_string_init(&out, jb_heap_allocator())) &&
       esp_storage(e, jb_string_init(&err, jb_heap_allocator()))) {
-    const hal_status_t status =
-        ensure(e, name, verify_only, false, NULL, NULL, &out, &err, &code);
+    const hal_status_t status = ensure(e, name, verify_only, false, NULL,
+                                       environment, &out, &err, &code);
     forward(e, e->log, &out);
     if (status == HAL_OK && code == 0)
       forward(e, stderr, &err);
@@ -318,11 +319,19 @@ static bool ensure_component(jh_esp_t *e, const char *name, bool verify_only) {
 /* prepare_feature_dependencies */
 static bool feature_dependencies(jh_esp_t *e, bool verify_only) {
   const jh_esp_model_t *m = &e->model;
+  const char *python = e->options->component_python;
+  jb_vector_t environment = {0};
+  const jb_vector_t *child = NULL;
+  if (python != NULL && python[0] != '\0' &&
+      esp_environment_capture(e, &environment))
+    child = &environment;
   for (size_t i = 0; i < jb_vector_size(&m->managed_frameworks) && esp_ok(e);
        ++i)
-    (void)ensure_component(e, esp_at(&m->managed_frameworks, i), verify_only);
+    (void)ensure_component(e, esp_at(&m->managed_frameworks, i), verify_only,
+                           child);
   if (esp_ok(e) && jh_list_contains(&m->resolved, jh_span("HAL_ENABLE_TLS")))
-    (void)ensure_component(e, "bearssl", verify_only);
+    (void)ensure_component(e, "bearssl", verify_only, child);
+  jh_list_destroy(&environment);
   return esp_ok(e);
 }
 
@@ -537,9 +546,23 @@ static bool positive_integer(const char *text) {
   return true;
 }
 
-/* run_idf: idf.py reconfigure, or cmake --build of the configured tree;
- * stdout and stderr go to build.log and the log stream. */
-static bool run_idf(jh_esp_t *e, bool build) {
+/* Publish after each phase so a failure between phases still has a log.
+ * Keep LF in memory so esp_write_text translates each line ending once. */
+static bool write_idf_log(jh_esp_t *e, const char *path, jb_string_t *log,
+                          const char *action, jb_json_span_t phase) {
+  const size_t length = jb_string_size(log);
+  if (length != 0 && jb_string_data(log)[length - 1] != '\n' &&
+      !esp_storage(e, jh_append(log, "\n")))
+    return false;
+  return esp_storage(e, jh_append(log, "jh: ESP-IDF phase: ")) &&
+         esp_storage(e, jh_append(log, action)) &&
+         esp_storage(e, jh_append(log, "\n")) &&
+         esp_storage(e, jb_string_append(log, phase.data, phase.length)) &&
+         esp_write_text(e, path, jh_string_span(log));
+}
+
+/* Forward and capture idf.py reconfigure or cmake --build. */
+static bool run_idf(jh_esp_t *e, bool build, jb_string_t *build_log) {
   const char *action = build ? "build" : "reconfigure";
   jb_vector_t arguments = {0}, environment = {0};
   jb_string_t raw = {0}, log = {0};
@@ -656,15 +679,15 @@ static bool run_idf(jh_esp_t *e, bool build) {
                   esp_repr(e, jh_span(program != NULL ? program : "cmake")))
             : ESP_TEXT(e, jh_span("Cannot start ESP-IDF "), jh_span(action),
                        jh_span(": "), jh_span(hal_status_to_string(status)));
-    (void)esp_write_text(e, log_path,
-                         jh_span(ESP_TEXT(e, jh_span(message), jh_span("\n"))));
+    (void)write_idf_log(e, log_path, build_log, action,
+                        jh_span(ESP_TEXT(e, jh_span(message), jh_span("\n"))));
     (void)fprintf(e->log, "%s\n", message);
     (void)fflush(e->log);
     (void)ESP_FAIL(e, jh_span(message));
     goto done;
   }
   if (!esp_decode_text(e, jh_string_span(&raw), &log) ||
-      !esp_write_text(e, log_path, jh_string_span(&log)))
+      !write_idf_log(e, log_path, build_log, action, jh_string_span(&log)))
     goto done;
   if (code != 0) {
     char number[16];
@@ -750,7 +773,9 @@ hal_status_t jh_esp_run(const jh_esp_options_t *options,
   jh_esp_t e = {0};
   e.options = options;
   e.failure = failure;
-  e.log = options->log_to_stderr ? stderr : stdout;
+  e.log = options->log != NULL     ? options->log
+          : options->log_to_stderr ? stderr
+                                   : stdout;
   jh_board_registry_init(&e.boards);
   jh_feature_registry_init(&e.features);
   jh_hardware_registry_init(&e.hardware);
@@ -758,6 +783,7 @@ hal_status_t jh_esp_run(const jh_esp_options_t *options,
   (void)jh_list_init(&e.environment);
   const char *stage = "resolve-project";
   const bool build = options->action == JH_ESP_ACTION_BUILD;
+  jb_string_t build_log = {0};
   size_t flash_images = 0;
   pin_t pin = {"", "", "", ""};
   if (!esp_list_init(&e, &e.strings))
@@ -835,7 +861,8 @@ hal_status_t jh_esp_run(const jh_esp_options_t *options,
     if (!export_environment(&e))
       goto done;
     stage = "idf-configure";
-    if (!run_idf(&e, false))
+    if (!esp_storage(&e, jb_string_init(&build_log, jb_heap_allocator())) ||
+        !run_idf(&e, false, &build_log))
       goto done;
     if (e.model.device_tree) {
       /* The configured build names the flags the HAL compiles with;
@@ -850,7 +877,7 @@ hal_status_t jh_esp_run(const jh_esp_options_t *options,
         goto done;
     }
     stage = "idf-build";
-    if (!run_idf(&e, true))
+    if (!run_idf(&e, true, &build_log))
       goto done;
     stage = "toolchain-provenance";
     if (!esp_collect_toolchain(&e))
@@ -877,6 +904,7 @@ hal_status_t jh_esp_run(const jh_esp_options_t *options,
 done:
   if (failure->status != HAL_OK)
     report_failure(&e, stage);
+  jb_string_destroy(&build_log);
   jh_list_destroy(&e.environment);
   esp_model_destroy(&e.model);
   jb_json_tree_destroy(e.tables);

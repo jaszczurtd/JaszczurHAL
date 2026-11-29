@@ -985,22 +985,24 @@ def apply_variant(config: dict[str, Any], variant_id: str | None) -> None:
     config["module"] = module
     base_build_dir = str(config.get("buildDir") or "")
     if base_build_dir:
-        variant_build_dir = str(Path(base_build_dir) / "variants" / variant_id)
-        config["buildDir"] = variant_build_dir
+        base = Path(base_build_dir)
+        variant_build_dir = base / "variants" / variant_id
+        config["buildDir"] = str(variant_build_dir)
+
+        def rebase(value: Any) -> Any:
+            if isinstance(value, str):
+                try:
+                    return str(variant_build_dir / Path(value).relative_to(base))
+                except ValueError:
+                    pass
+            return value
 
         artifacts = config.get("artifacts")
         if isinstance(artifacts, dict):
-            rebased_artifacts: dict[str, Any] = {}
-            for name, value in artifacts.items():
-                if isinstance(value, str):
-                    try:
-                        relative = Path(value).relative_to(Path(base_build_dir))
-                    except ValueError:
-                        pass
-                    else:
-                        value = str(Path(variant_build_dir) / relative)
-                rebased_artifacts[name] = value
-            config["artifacts"] = rebased_artifacts
+            config["artifacts"] = {name: rebase(value) for name, value in artifacts.items()}
+        esp = config.get("espIdf")
+        if isinstance(esp, dict) and "artifactManifest" in esp:
+            config["espIdf"] = {**esp, "artifactManifest": rebase(esp["artifactManifest"])}
 
     if config.get("cmakeBuildDir"):
         config["cmakeBuildDir"] = f"{config['cmakeBuildDir']}/variants/{variant_id}"
@@ -3817,27 +3819,22 @@ def compile_firmware(
     if pending_signal is not None and rc == -pending_signal:
         rc = 130
     if rc != 0:
-        if read_plan:
-            # The machine-readable failure contains the diagnostic on stdout.
-            try:
-                message = json.loads(output).get("message")
-            except (ValueError, AttributeError):
-                message = None
-            if message:
-                print(f"error: {message}", file=sys.stderr)
         # The adapter reports CMake plan errors as configuration errors.
         # ESP runner setup errors have always counted as failed builds.
         if rc == 2 and config.get("toolchain") != "esp-idf":
             return EXIT_CONFIG, {}
+        if rc == EXIT_GENERIC and mode == "--compile-db":
+            return EXIT_GENERIC, {}
         return (rc if rc in {EXIT_UNSUPPORTED, 130} else EXIT_BUILD), {}
     if not read_plan:
         return 0, {}
     try:
         plan = json.loads(output)["plan"]
+        required = ("artifactDir", "compileDatabase" if mode == "--compile-db" else "cmakeBuildDir")
         if not isinstance(plan, dict) or not all(
-            isinstance(plan.get(key), str) for key in ("artifactDir", "cmakeBuildDir")
+            isinstance(plan.get(key), str) and plan[key] for key in required
         ):
-            raise ValueError("build plan must name the artifact and CMake directories")
+            raise ValueError(f"build plan must name {', '.join(required)}")
         return 0, plan
     except (KeyError, TypeError, ValueError) as exc:
         print(f"error: invalid jh compile result: {exc}", file=sys.stderr)
@@ -3852,16 +3849,7 @@ def command_build(args: argparse.Namespace, *, debug: bool = False, show_memory_
         args, project_dir, config, mode="--debug" if debug else None,
         show_memory_overview=show_memory_overview,
     )
-    if status != 0 or config.get("toolchain") != "esp-idf":
-        return status
-    try:
-        _, _, flash_images = validate_esp_idf_artifact_manifest(config, project_dir)
-        manifest_path = esp_idf_manifest_path(config, project_dir)
-    except ValueError as exc:
-        print(f"error: {exc}", file=sys.stderr)
-        return EXIT_BUILD
-    print(f"ESP-IDF artifacts: {manifest_path} ({len(flash_images)} flash images)")
-    return 0
+    return status
 
 
 def native_rp_upload_uses_serial_bootsel(
@@ -5171,42 +5159,13 @@ def get_build_dir(config: dict[str, Any], project_dir: Path) -> Path:
     return build_dir
 
 
-def find_compile_database(*base_dirs: Path) -> Path | None:
-    seen: set[Path] = set()
-    for base_dir in base_dirs:
-        for candidate in (base_dir / "compile_commands.json",):
-            key = candidate.resolve(strict=False)
-            if key in seen:
-                continue
-            seen.add(key)
-            if candidate.is_file():
-                return candidate
-    return None
-
-
 def write_intellisense_configuration(
     config: dict[str, Any],
     project_dir: Path,
-    raw_compile_db: Path,
+    patched_compile_db: Path,
     *,
     intellisense_mode: str | None,
 ) -> int:
-    build_dir = get_build_dir(config, project_dir)
-    patched_compile_db = build_dir / "compile_commands_patched.json"
-    try:
-        compile_db = json.loads(raw_compile_db.read_text(encoding="utf-8"))
-        if not isinstance(compile_db, list):
-            raise ValueError("compile database root must be an array")
-        patched_compile_db.write_text(
-            json.dumps(compile_db, indent=2) + "\n", encoding="utf-8"
-        )
-    except (OSError, ValueError, json.JSONDecodeError) as exc:
-        print(
-            f"error: failed to write patched compile database: {exc}",
-            file=sys.stderr,
-        )
-        return EXIT_GENERIC
-
     cpp_configuration: dict[str, Any] = {
         "name": str(config.get("module") or project_dir.name),
         "compileCommands": str(patched_compile_db),
@@ -5235,66 +5194,26 @@ def command_refresh_intellisense(args: argparse.Namespace) -> int:
     project_dir, config, status = load_config_for_action(args)
     if status != 0:
         return status
-    if config.get("toolchain") == "esp-idf":
-        build_status = command_build(
-            args, debug=False, show_memory_overview=False
+    toolchain = config.get("toolchain")
+    if toolchain not in {"cmake", "esp-idf"}:
+        print(
+            f"error: refresh-intellisense for toolchain '{toolchain}' is not implemented",
+            file=sys.stderr,
         )
-        if build_status != 0:
-            return build_status
-        try:
-            _, artifacts, _ = validate_esp_idf_artifact_manifest(
-                config, project_dir
-            )
-        except ValueError as exc:
-            print(f"error: {exc}", file=sys.stderr)
-            return EXIT_BUILD
-        raw_compile_db = artifacts.get("compileCommands")
-        if raw_compile_db is None:
-            print(
-                "error: ESP-IDF artifact manifest omitted compileCommands",
-                file=sys.stderr,
-            )
-            return EXIT_BUILD
-        # cpptools consumes the Xtensa compiler and flags directly from the
-        # ESP-IDF compile database; its fixed architecture modes do not model
-        # Xtensa accurately.
-        return write_intellisense_configuration(
-            config,
-            project_dir,
-            raw_compile_db,
-            intellisense_mode=None,
-        )
-    if config.get("toolchain") == "cmake":
-        status, plan = compile_firmware(
-            args, project_dir, config, mode="--compile-db", read_plan=True
-        )
-        if status != 0:
-            return status
-
-        build_dir = Path(plan["artifactDir"])
-        cmake_build_dir = Path(plan["cmakeBuildDir"])
-        raw_compile_db = find_compile_database(cmake_build_dir, build_dir)
-        if raw_compile_db is None:
-            print(
-                "error: compile database was not generated; checked: "
-                f"{cmake_build_dir / 'compile_commands.json'}, "
-                f"{build_dir / 'compile_commands.json'}",
-                file=sys.stderr,
-            )
-            return EXIT_BUILD
-
-        return write_intellisense_configuration(
-            config,
-            project_dir,
-            raw_compile_db,
-            intellisense_mode="gcc-arm",
-        )
-    print(
-        f"error: refresh-intellisense for toolchain "
-        f"'{config.get('toolchain')}' is not implemented",
-        file=sys.stderr,
+        return EXIT_UNSUPPORTED
+    status, plan = compile_firmware(
+        args, project_dir, config, mode="--compile-db",
+        read_plan=True, show_memory_overview=False,
     )
-    return EXIT_UNSUPPORTED
+    if status != 0:
+        return status
+    # cpptools takes the Xtensa flags directly from the ESP-IDF database.
+    return write_intellisense_configuration(
+        config,
+        project_dir,
+        Path(plan["compileDatabase"]),
+        intellisense_mode="gcc-arm" if toolchain == "cmake" else None,
+    )
 
 
 def command_clean(args: argparse.Namespace) -> int:

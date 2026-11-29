@@ -301,8 +301,9 @@ bool esp_remove(jh_esp_t *e, const char *path) {
 
 /* ---- JSON ---- */
 
-jb_json_tree_t *esp_load_json(jh_esp_t *e, const char *path, bool object,
-                              jb_json_tree_view_t *root) {
+jb_json_tree_t *esp_load_json_with_limit(jh_esp_t *e, const char *path,
+                                         size_t limit, bool object,
+                                         jb_json_tree_view_t *root) {
   if (!esp_ok(e))
     return NULL;
   jh_json_location_t where;
@@ -310,8 +311,7 @@ jb_json_tree_t *esp_load_json(jh_esp_t *e, const char *path, bool object,
   jh_failure_t error;
   jh_failure_init(&error);
   jb_json_tree_t *tree = NULL;
-  if (jh_json_read_value(&where, path, JH_ESP_MAX_BYTES, &tree, &error) !=
-      HAL_OK) {
+  if (jh_json_read_value(&where, path, limit, &tree, &error) != HAL_OK) {
     if (error.status == HAL_ENOMEM)
       (void)jh_fail_storage(e->failure, error.status);
     else
@@ -329,6 +329,11 @@ jb_json_tree_t *esp_load_json(jh_esp_t *e, const char *path, bool object,
     return NULL;
   }
   return tree;
+}
+
+jb_json_tree_t *esp_load_json(jh_esp_t *e, const char *path, bool object,
+                              jb_json_tree_view_t *root) {
+  return esp_load_json_with_limit(e, path, JH_ESP_MAX_BYTES, object, root);
 }
 
 jb_json_tree_t *esp_parse_text(jh_esp_t *e, jb_json_span_t text,
@@ -593,6 +598,9 @@ bool esp_environment_capture(jh_esp_t *e, jb_vector_t *environment) {
     (void)esp_push(e, environment, jh_span(*item));
   }
 #endif
+  const char *python = e->options->component_python;
+  if (python != NULL && python[0] != '\0')
+    (void)esp_environment_set(e, environment, "JH_COMPONENT_PYTHON", python);
   return esp_ok(e);
 }
 
@@ -668,10 +676,13 @@ const char *esp_host_python(jh_esp_t *e) {
 #else
   const char *name = "python3";
 #endif
-  if (esp_storage(e, jb_string_init(&value, jb_heap_allocator())) &&
-      esp_storage(
-          e, jh_process_environment("JH_COMPONENT_PYTHON", &value, &present)) &&
-      present && jb_string_size(&value) != 0)
+  const char *override = e->options->component_python;
+  if (override != NULL && override[0] != '\0')
+    name = override;
+  else if (esp_storage(e, jb_string_init(&value, jb_heap_allocator())) &&
+           esp_storage(e, jh_process_environment("JH_COMPONENT_PYTHON", &value,
+                                                 &present)) &&
+           present && jb_string_size(&value) != 0)
     name = ESP_TEXT(e, jh_string_span(&value));
   jb_string_destroy(&value);
   const char *result = "";
@@ -769,9 +780,31 @@ static bool process_canceled(void *context) {
   return o->canceled != NULL && o->canceled(o->cancel_context);
 }
 
+static bool echo_process(jh_esp_t *e, const esp_process_t *p) {
+  jb_string_t line = {0};
+  hal_status_t status = jb_string_init(&line, jb_heap_allocator());
+  jh_put(&line, &status, "+ ");
+  if (status == HAL_OK)
+    status = jh_python_repr_append(&line, jh_span(p->program));
+  const size_t count = p->arguments != NULL ? jb_vector_size(p->arguments) : 0;
+  for (size_t i = 0; status == HAL_OK && i < count; ++i) {
+    jh_put(&line, &status, " ");
+    if (status == HAL_OK)
+      status = jh_python_repr_append(&line, jh_span(esp_at(p->arguments, i)));
+  }
+  jh_put(&line, &status, "\n");
+  if (esp_storage(e, status) &&
+      (fwrite(jb_string_data(&line), 1, jb_string_size(&line), e->log) !=
+           jb_string_size(&line) ||
+       fflush(e->log) != 0))
+    (void)jh_fail_text(e->failure, HAL_EIO, 3, "cannot write the log");
+  jb_string_destroy(&line);
+  return esp_ok(e);
+}
+
 hal_status_t esp_process(jh_esp_t *e, const esp_process_t *p, int *exit_code) {
   *exit_code = -1;
-  if (!esp_ok(e))
+  if (!esp_ok(e) || (e->options->verbose && !echo_process(e, p)))
     return e->failure->status;
   jb_vector_t arguments = {0}, environment = {0};
   hal_status_t status =

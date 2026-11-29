@@ -129,7 +129,7 @@ static const option_spec_t options[] = {
     {"dry-run", NULL, "Print the model and plan without building (compile)"},
     {"configure-only", NULL,
      "Run the CMake configure of the planned build and stop (compile)"},
-    {"compile-db", NULL, "Build the CMake compile database target (compile)"},
+    {"compile-db", NULL, "Build and publish the compile database (compile)"},
     {"neutral-identity", NULL, "Build neutral RP firmware (compile)"},
     {"debug", NULL, "Build the debug configuration of the project (compile)"},
     {"python", "<path>",

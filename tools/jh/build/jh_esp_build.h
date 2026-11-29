@@ -13,6 +13,7 @@
  */
 #include "jh_failure.h"
 #include <jb/cancel.h>
+#include <stdio.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -42,8 +43,11 @@ typedef struct {
   const jb_vector_t *link_libraries; /**< --link-library, jb_string_t. */
   const jb_vector_t *defines;        /**< --define, jb_string_t. */
   bool clean, all_features;
-  bool log_to_stderr;    /**< Progress and child stdout go to stderr. */
-  jb_cancel_fn canceled; /**< Polled while child processes run. */
+  bool log_to_stderr; /**< Progress and child stdout go to stderr. */
+  bool verbose;       /**< Echo each command on the progress stream. */
+  FILE *log;          /**< Optional override for the progress stream. */
+  const char *component_python; /**< Optional JH_COMPONENT_PYTHON override. */
+  jb_cancel_fn canceled;        /**< Polled while child processes run. */
   void *cancel_context;
 } jh_esp_options_t;
 

@@ -26,6 +26,7 @@ Uruchamiaj polecenia z katalogu głównego repozytorium, chyba że instrukcja ws
 | Plan kompilacji firmware | `scripts/jh compile --root . --project <dir> --dry-run` (`--json` dla pełnego wyniku) | Wypisuje polecenia configure i build, które uruchomiłby `jh-vscode build`; `--json` dodaje model projektu (pola `config-dump`), drzewa CMake i klucze cache. Polecenie niczego nie uruchamia i nie zmienia plików. |
 | Configure kompilacji firmware | `scripts/jh compile --root . --project <dir> --configure-only` | Uruchamia configure CMake, od którego zaczyna `jh-vscode build`, i kończy przed buildem: czyści nieaktualny cache w projekcie albo w `.build` checkoutu, przekazuje zaplanowane środowisko i zapisuje klucze cache dla następnego configure. |
 | Kompilacja firmware | `scripts/jh compile --root . --project <dir>` (`--debug` dla buildu debug) | Kompiluje firmware tak jak `jh-vscode build`. Drugi `jh compile` tego samego katalogu artefaktów czeka na pierwszy. Polecenie usuwa stare artefakty, konfiguruje i kompiluje projekt przez CMake, wyjaśnia przepełnienie pamięci przy nieudanym linkowaniu, publikuje `firmware.elf`, `.bin`, `.hex` i `.map` razem z obrazami UF2 i OTA, a na koniec wypisuje podgląd mapy pamięci. |
+| Utworzenie bazy poleceń kompilacji firmware | `scripts/jh compile --root . --project <dir> --compile-db` | Zapisuje `compile_commands_patched.json` w katalogu artefaktów. Z opcją `--json` ścieżkę można odczytać z pola `plan.compileDatabase`. |
 | Kompilacja biblioteki linkowalnej dla dowolnego targetu | `scripts/build_link_library.sh --target <id>` | Wybiera runner rodziny z `link_libraries/` na podstawie providera builda targetu i przekazuje pozostałe opcje. |
 | Kompilacja lub sprawdzenie projektu ESP-IDF | `scripts/jh esp build --root . --project <dir>` (albo `artifacts`) | Ustala metadane targetu i płytki ESP, w razie potrzeby przygotowuje SDK w wersji wskazanej przez repozytorium, kompiluje albo ponownie sprawdza projekt i zapisuje przenośny manifest zawierający wiele obrazów. |
 | Wgrywanie projektu ESP-IDF | `python3 scripts/build_esp_idf.py flash --project <dir> --port <port>` | Ponownie sprawdza istniejący build i wgrywa jego obrazy pod adresy z manifestu. |
@@ -480,7 +481,7 @@ repozytorium.
 
 ### `scripts/build_esp_idf.py`
 
-Kompiluje, sprawdza i wgrywa projekty korzystające z ESP-IDF. Obsługuje konfiguracje, w których deskryptor płytki wybiera `esp-idf` jako dostawcę środowiska. `jh esp build` i `jh esp artifacts` (`scripts/jh`) wykonują akcje `build` i `artifacts` z tymi samymi opcjami, wynikami i diagnostyką; korzystają z nich jh-vscode, runner biblioteki i bramka. Ten skrypt zachowuje akcję `flash` i pozostaje wzorcem obu natywnych akcji do czasu wycofania. Oba czytają listy źródeł i zależności komponentów z `config/tooling/esp_idf_components.json`. Akcje:
+Kompiluje, sprawdza i wgrywa projekty korzystające z ESP-IDF. Obsługuje konfiguracje, w których deskryptor płytki wybiera `esp-idf` jako dostawcę środowiska. `jh esp build` i `jh esp artifacts` (`scripts/jh`) wykonują akcje `build` i `artifacts` z tymi samymi opcjami, wynikami i diagnostyką. Akcja kompilacji w VS Code i skrypt kompilujący przykłady używają tego samego backendu przez `jh compile`. Polecenie kompilacji biblioteki wywołuje backend bezpośrednio. Ten skrypt zachowuje akcję `flash` i pozostaje wzorcem obu natywnych akcji do czasu wycofania. Oba czytają listy źródeł i zależności komponentów z `config/tooling/esp_idf_components.json`. Akcje:
 
 | Akcja | Zachowanie |
 |---|---|
@@ -814,7 +815,7 @@ przykład kompiluje się dla płytki, którą jego manifest wybiera dla danej
 platformy. Przykład z `device_tree.json` kompiluje każdy montaż tej platformy
 z każdym wariantem przez `jh compile --assembly`. Polecenie `list` pokazuje je
 jako `<target>/<assembly>`. Lokalny wybór nie zawęża żadnej z tych list.
-Po każdym buildzie ESP-IDF dispatcher sprawdza manifest artefaktów.
+`jh compile` sprawdza manifest artefaktów podczas każdego builda ESP-IDF.
 
 Etapy `examples-<target>` skryptu `runalltests.sh` uruchamiają `build` dla
 `rp2040`, `stm32g474` i `esp32s3`. Aktualną macierz pokazuje `list`, dlatego ta strona nie podaje

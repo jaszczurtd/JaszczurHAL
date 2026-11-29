@@ -416,8 +416,13 @@ endif()
 # The Windows launcher can supply its interpreter without python on PATH.
 # A variant must be passed by name exactly once, with its expansion left to jh esp.
 invoke(0 compile --root "${root}" --project "${example}" --assembly esp32s3-zero
-  --variant CAPTURE --python "${python_given}" --dry-run --json)
+  --variant CAPTURE --python "${python_given}" --compile-db --dry-run --json)
 text_at("${python_given}" "ESP host interpreter" plan buildEnvironment JH_COMPONENT_PYTHON)
+text_at("${example_build}/esp32s3/esp32s3-zero/variants/CAPTURE/compile_commands_patched.json"
+  "ESP patched compile database path" plan compileDatabase)
+set(variant_manifest "${example_build}/esp32s3/esp32s3-zero/variants/CAPTURE/jh_esp_idf_artifacts.json")
+text_at("${variant_manifest}" "ESP variant manifest path" config espIdf artifactManifest)
+text_at("${variant_manifest}" "ESP planned artifact manifest" plan artifactManifest)
 foreach(step build artifacts)
   plan_list(esp ${step})
   list(SUBLIST esp 1 -1 esp)
@@ -428,6 +433,26 @@ foreach(step build artifacts)
     message(FATAL_ERROR "jh esp ${step}: ${esp}\nexpected: ${expected}")
   endif()
 endforeach()
+# Feed the same inputs to the native backend and the equivalent dry-run
+# command. Empty entries and surrounding whitespace are stripped once.
+set(dt_manifest "${dt}/.vscode/jaszczurhal.project.json")
+file(READ "${dt_manifest}" dt_json)
+string(JSON dt_json SET "${dt_json}" cmake cache JH_EXTRA_INCLUDES
+  "\" ; include one ; include-two ;\"")
+string(JSON dt_json SET "${dt_json}" cmake cache JH_LINK_LIBRARIES
+  "\" ; lib/sample.a ;\"")
+file(WRITE "${dt_manifest}" "${dt_json}")
+invoke(0 ${dt_args} --assembly esp32s3-zero --dry-run --json)
+text_at("include one" "first ESP include directory" plan espInputs includeDirs 0)
+text_at("include-two" "second ESP include directory" plan espInputs includeDirs 1)
+text_at("lib/sample.a" "ESP link library" plan espInputs linkLibraries 0)
+plan_list(esp build)
+list(LENGTH esp esp_length)
+math(EXPR extra_start "${esp_length} - 6")
+list(SUBLIST esp ${extra_start} 6 extra_inputs)
+if(NOT extra_inputs STREQUAL "--include-dir;include one;--include-dir;include-two;--link-library;lib/sample.a")
+  message(FATAL_ERROR "standalone ESP command lost its project inputs")
+endif()
 # EXIT_UNSUPPORTED of jh-vscode, which its adapter passes on.
 invoke(8 compile --root "${root}" --project "${example}" --assembly esp32s3-zero --debug --dry-run
   --json)
@@ -436,6 +461,35 @@ invoke(2 compile --root "${root}" --project "${example}" --assembly esp32s3-zero
   --json)
 string(JSON message GET "${stdout}" message)
 contains("${message}" "--configure-only applies to CMake projects" "ESP configure")
+
+# Stop at the feature dependency before the SDK is needed. A fallback to
+# python3 must fail locally as well, without running the component manager.
+if(NOT CMAKE_HOST_WIN32)
+  set(esp_project "${work}/esp")
+  file(MAKE_DIRECTORY "${esp_project}/.vscode")
+  file(WRITE "${esp_project}/.vscode/jaszczurhal.project.json" [=[{
+    "project": "ESP fixture", "module": "app", "target": "esp32s3",
+    "board": "waveshare-esp32-s3-zero", "toolchain": "esp-idf",
+    "buildDir": "${project}/.build/firmware"
+  }]=])
+  file(WRITE "${esp_project}/app.c" "void app_main(void) {}\n")
+  file(WRITE "${esp_project}/hal_project_config.h" "#define HAL_ENABLE_TLS\n")
+  set(esp_python "${work}/bin/esp-python")
+  set(fallback_python "${work}/bin/python3")
+  file(WRITE "${esp_python}" "#!/bin/sh\nprintf '[ERROR] selected interpreter: %s\\n' \"$3\" >&2\nexit 1\n")
+  file(WRITE "${fallback_python}" "#!/bin/sh\necho '[ERROR] fallback interpreter' >&2\nexit 1\n")
+  file(CHMOD "${esp_python}" "${fallback_python}" PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE)
+  set(saved_path "$ENV{PATH}")
+  set(ENV{PATH} "${work}/bin:${saved_path}")
+  invoke(5 compile --root "${root}" --project "${esp_project}" --python "${esp_python}"
+    --verbose --json)
+  set(ENV{PATH} "${saved_path}")
+  string(JSON message GET "${stdout}" message)
+  contains("${message}" "stage=prepare-feature-dependencies failed: selected interpreter: bearssl"
+    "ESP component interpreter")
+  contains("${stderr}" "+ " "ESP verbose logs the dependency command")
+  contains("${stderr}" "'--repo-root'" "ESP verbose quotes command arguments")
+endif()
 
 invoke(0 compile --root "${root}" --project "${example}" --assembly pico --python
   "${python_given}" --neutral-identity --dry-run --json)
@@ -669,12 +723,58 @@ if(EXISTS "${cfg_out}/.jh-withdrawn")
   message(FATAL_ERROR "a successful build kept withdrawn artifacts")
 endif()
 
+set(raw_database "${cfg_tree}/compile_commands.json")
+set(fallback_database "${cfg_out}/compile_commands.json")
+set(patched_database "${cfg_out}/compile_commands_patched.json")
+file(WRITE "${raw_database}" [=[
+[{"file":"moduł-😀.c","directory":"C:\\Źródła","arguments":["cc","-DNAME=ł\\n"]}]
+]=])
+file(WRITE "${fallback_database}" "[]\n")
+execute_process(
+  COMMAND "${JH_TEST_PYTHON}" -X utf8 -c
+    "import json, sys; from pathlib import Path; Path(sys.argv[2]).write_text(json.dumps(json.loads(Path(sys.argv[1]).read_text(encoding='utf-8')), indent=2) + '\\n', encoding='utf-8')"
+    "${raw_database}" "${work}/expected-database.json"
+  COMMAND_ERROR_IS_FATAL ANY)
+file(SHA256 "${work}/expected-database.json" expected_database)
+invoke(0 ${cfg_args} --compile-db --dry-run --json)
+text_at("${patched_database}" "patched compile database path" plan compileDatabase)
+file(SHA256 "${patched_database}" original_database)
+file(SHA256 "${fallback_database}" fallback_digest)
+if(NOT original_database STREQUAL fallback_digest)
+  message(FATAL_ERROR "dry run changed the published compile database")
+endif()
 invoke(0 ${cfg_args} --compile-db --json)
 status(HAL_OK)
+text_at("${patched_database}" "published compile database path" plan compileDatabase)
+file(SHA256 "${patched_database}" actual_database)
+if(NOT actual_database STREQUAL expected_database)
+  message(FATAL_ERROR "published compile database differs from Python json.dumps")
+endif()
 if(NOT EXISTS "${cfg_tree}/db-target-ran")
   message(FATAL_ERROR "The compile database target override did not run")
 endif()
 require_published("compile database target")
+
+file(WRITE "${raw_database}" "{}\n")
+invoke(1 ${cfg_args} --compile-db --json)
+string(JSON message GET "${stdout}" message)
+contains("${message}" "compile database root must be an array" "invalid compile database")
+file(SHA256 "${patched_database}" kept_database)
+if(NOT kept_database STREQUAL expected_database)
+  message(FATAL_ERROR "an invalid compile database replaced the previous one")
+endif()
+file(REMOVE "${raw_database}")
+invoke(0 ${cfg_args} --compile-db --json)
+file(SHA256 "${patched_database}" actual_database)
+string(SHA256 expected_fallback "[]${newline}")
+if(NOT actual_database STREQUAL expected_fallback)
+  message(FATAL_ERROR "compile database fallback was not published")
+endif()
+file(REMOVE "${fallback_database}")
+invoke(5 ${cfg_args} --compile-db --json)
+string(JSON message GET "${stdout}" message)
+contains("${message}" "compile database was not generated" "missing compile database")
+require_published("failed compile database target")
 
 # A failed link leaves no uploadable file and explains the overflow once,
 # then the section of a region that did not overflow.

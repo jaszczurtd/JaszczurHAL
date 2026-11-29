@@ -107,6 +107,9 @@ bool esp_remove(jh_esp_t *e, const char *path);
  * JSON text. */
 jb_json_tree_t *esp_load_json(jh_esp_t *e, const char *path, bool object,
                               jb_json_tree_view_t *root);
+jb_json_tree_t *esp_load_json_with_limit(jh_esp_t *e, const char *path,
+                                         size_t limit, bool object,
+                                         jb_json_tree_view_t *root);
 const char *esp_dumps(jh_esp_t *e, jb_json_span_t compact);
 /* A tree of strict JSON text (any nesting up to 64). NULL with a failure. */
 jb_json_tree_t *esp_parse_text(jh_esp_t *e, jb_json_span_t text,

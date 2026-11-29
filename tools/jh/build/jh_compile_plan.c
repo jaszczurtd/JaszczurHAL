@@ -885,8 +885,6 @@ done:
 /* The ESP-IDF build: esp_idf_runner_command of the build and artifacts. */
 static bool esp_plan(jh_compile_ctx_t *c, jb_json_tree_view_t config,
                      jb_json_tree_t *plan) {
-  if (c->options->compile_db)
-    return CC_UNSUPPORTED(c, jh_span("--compile-db requires a CMake project"));
   if (c->options->debug)
     return CC_UNSUPPORTED(c, jh_span("ESP-IDF debug builds are not "
                                      "implemented by jh-vscode"));
@@ -921,8 +919,30 @@ static bool esp_plan(jh_compile_ctx_t *c, jb_json_tree_view_t config,
                      jh_span(" is not supported by ESP-IDF builds; keep the "
                              "sources in the project directory or its src/"));
   }
+  static const char *const keys[] = {"JH_EXTRA_INCLUDES", "JH_LINK_LIBRARIES"};
+  static const char *const fields[] = {"includeDirs", "linkLibraries"};
+  static const char *const switches[] = {"--include-dir", "--link-library"};
+  jb_json_tree_t *inputs = cc_object(c);
+  for (size_t k = 0; k < COUNTOF(keys) && cc_ok(c); ++k) {
+    jb_json_tree_t *paths = cc_array(c);
+    const jb_json_tree_view_t value = cc_get(cache, keys[k]);
+    const char *text = cc_truthy(value) ? cc_pystr(c, value) : "";
+    while (cc_ok(c) && *text) {
+      const char *end = strchr(text, ';');
+      const size_t length = end != NULL ? (size_t)(end - text) : strlen(text);
+      jb_json_span_t item = {text, length};
+      if (jh_python_strip(item, &item) && item.length != 0)
+        cc_append_text(c, paths, CC_TEXT(c, item));
+      text += length + (end != NULL ? 1 : 0);
+    }
+    cc_set(c, inputs, fields[k], cc_root(paths));
+    jb_json_tree_destroy(paths);
+  }
+  cc_set(c, plan, "espInputs", cc_root(inputs));
+
+  /* Keep the equivalent standalone commands available in dry-run plans. */
   static const char *const actions[] = {"build", "artifacts"};
-  for (size_t a = 0; a < 2 && cc_ok(c); ++a) {
+  for (size_t a = 0; a < COUNTOF(actions) && cc_ok(c); ++a) {
     jb_json_tree_t *argv = cc_array(c);
     cc_append_text(c, argv, c->options->jh);
     cc_append_text(c, argv, "esp");
@@ -943,26 +963,17 @@ static bool esp_plan(jh_compile_ctx_t *c, jb_json_tree_view_t config,
       cc_append_text(c, argv, "--variant");
       cc_append_text(c, argv, variant);
     }
-    static const char *const keys[] = {"JH_EXTRA_INCLUDES",
-                                       "JH_LINK_LIBRARIES"};
-    static const char *const options[] = {"--include-dir", "--link-library"};
-    for (size_t k = 0; k < 2; ++k) {
-      const jb_json_tree_view_t value = cc_get(cache, keys[k]);
-      const char *text = cc_truthy(value) ? cc_pystr(c, value) : "";
-      while (cc_ok(c) && *text) {
-        const char *end = strchr(text, ';');
-        const size_t length = end != NULL ? (size_t)(end - text) : strlen(text);
-        jb_json_span_t item = {text, length};
-        if (jh_python_strip(item, &item) && item.length != 0) {
-          cc_append_text(c, argv, options[k]);
-          cc_append_text(c, argv, CC_TEXT(c, item));
-        }
-        text += length + (end != NULL ? 1 : 0);
+    for (size_t k = 0; k < COUNTOF(fields); ++k) {
+      const jb_json_tree_view_t paths = cc_get(cc_root(inputs), fields[k]);
+      for (size_t i = 0; i < jh_json_count(paths) && cc_ok(c); ++i) {
+        cc_append_text(c, argv, switches[k]);
+        cc_append(c, argv, jh_json_item(paths, i));
       }
     }
     cc_set(c, plan, actions[a], cc_root(argv));
     jb_json_tree_destroy(argv);
   }
+  jb_json_tree_destroy(inputs);
   cc_set_text(c, plan, "artifactDir", output);
   cc_set_text(c, plan, "lockFile", esp_join(&c->e, output, ".jh-build.lock"));
   const char *python = cc_environment(c, "JH_COMPONENT_PYTHON");
@@ -1005,6 +1016,11 @@ bool cc_plan(jh_compile_ctx_t *c, jb_json_tree_t *config,
     (void)CC_UNSUPPORTED(c, jh_span("build for toolchain '"),
                          jh_span(cc_pystr(c, cc_get(root, "toolchain"))),
                          jh_span("' is not implemented"));
+  if (cc_ok(c) && c->options->compile_db) {
+    const char *artifacts = cc_str(c, cc_get(cc_root(plan), "artifactDir"));
+    cc_set_text(c, plan, "compileDatabase",
+                esp_join(&c->e, artifacts, "compile_commands_patched.json"));
+  }
   preflight(c, root, plan);
   if (!cc_ok(c)) {
     jb_json_tree_destroy(plan);

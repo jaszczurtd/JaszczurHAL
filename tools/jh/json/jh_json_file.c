@@ -148,8 +148,12 @@ void jh_json_location_destroy(jh_json_location_t *where) {
 
 /* Parser limits of one file of at most limit bytes. */
 static jb_json_limits_t file_limits(size_t limit) {
-  const jb_json_limits_t limits = {
-      limit, 1000000, 256, limit, 1048576, 100000, limit * 32 + 1048576};
+  const size_t comparison_overhead = 1048576;
+  const size_t comparison_limit = limit <= (SIZE_MAX - comparison_overhead) / 32
+                                      ? limit * 32 + comparison_overhead
+                                      : SIZE_MAX;
+  const jb_json_limits_t limits = {limit,  1000000,         256, limit, 1048576,
+                                   100000, comparison_limit};
   return limits;
 }
 
@@ -858,9 +862,11 @@ static hal_status_t read_tree(jh_json_location_t *where, const char *path,
                         "cannot read input file");
   const jb_json_span_t file_bytes = {(const char *)input.data, input.length};
   const jb_json_span_t bytes = read == HAL_ENOENT ? jh_span("{}") : file_bytes;
-  const jb_json_limits_t limits = file_limits(limit);
-  const jb_json_tree_limits_t tree_limits = {
-      limits.max_nodes, limits.max_depth, limit, limits.max_key_compare_bytes};
+  const jb_json_limits_t limits =
+      file_limits(limit == SIZE_MAX ? bytes.length : limit);
+  const jb_json_tree_limits_t tree_limits = {limits.max_nodes, limits.max_depth,
+                                             limits.max_input_bytes,
+                                             limits.max_key_compare_bytes};
   jb_json_tree_t *tree = NULL;
   status = jb_json_tree_parse(bytes, &limits, &tree_limits, flags, &tree,
                               &where->error);

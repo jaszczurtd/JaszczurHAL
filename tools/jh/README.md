@@ -878,7 +878,9 @@ with its stamp, `jh_esp_idf_project.cmake` and `.json`,
 `jh_esp_idf_toolchain.json`, `build.log` and the manifest
 `jh_esp_idf_artifacts.json`, so `scripts/build_esp_idf.py flash` accepts a
 build made by `jh esp`. The component source lists and dependencies come from
-`config/tooling/esp_idf_components.json`. ESP-IDF processes get `TMPDIR`
+`config/tooling/esp_idf_components.json`. Each build records the output of
+`idf.py reconfigure` followed by `cmake --build` in `build.log`. Artifact
+validation checks diagnostics from both phases. ESP-IDF processes get `TMPDIR`
 pointing to `tmp/` in the build directory, which the run empties before they
 start and removes afterwards. ESP-IDF's kconfgen leaves an empty
 `kconfgen_tmp*.old` in its temporary directory on every configure; these files
@@ -953,14 +955,21 @@ the build had nothing to do. It then prints the memory map overview of
 `firmware.elf`: the sections of each memory region with their addresses and
 sizes, and the flash and SRAM totals. `JH_VSCODE_MEMORY_OVERVIEW` set to `0`,
 `false`, `no` or `off` turns the overview off; a missing or failing objdump
-only prints a warning. Every failed step exits with 5. For ESP-IDF, the
-build runs `jh esp build` and `jh esp artifacts` under the artifact lock.
+only prints a warning. A failed build step exits with 5. For ESP-IDF, the
+command calls the backend of `jh esp build` and checks the configured
+artifact manifest under the same lock. The dry-run plan shows the equivalent
+standalone commands.
 
 `--neutral-identity` builds the selected native RP board with the neutral
 firmware under `vscode/neutral_fw/rp_pico`. It uses the project's build lock and
 places the neutral image in `neutral_identity/` in the artifact directory.
-`--compile-db` runs the CMake target `firmware_compile_db`, or the manifest's
-`compileDb` target, while keeping the published firmware files.
+`--compile-db` runs the CMake target `firmware_compile_db` or the manifest's
+`compileDb` target while keeping the published firmware files. It looks for
+`compile_commands.json` in the CMake tree and then in the artifact directory.
+For ESP-IDF, it builds and checks the artifacts before reading the database
+named by the manifest. The command writes `compile_commands_patched.json`
+in the artifact directory. The JSON plan reports the path as `compileDatabase`.
+An invalid database or a write error exits with 1.
 
 SIGINT, SIGTERM or SIGHUP cancels the configure or the build with 130; a
 SIGTERM or SIGHUP the caller ignores stays ignored.

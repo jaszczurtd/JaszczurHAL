@@ -180,7 +180,8 @@ hal_status_t jh_json_read_settings(jh_json_location_t *where, const char *path,
 
 /** Read a file of at most limit bytes (path may point into where->source) as
  * json.loads reads it: the last value of a repeated name and NaN/Infinity are
- * accepted, comments are not, and a missing file fails. A value of any kind
+ * accepted, comments are not, and a missing file fails. SIZE_MAX derives the
+ * text and key comparison limits from the input size. A value of any kind
  * may be the root. Numbers keep their tokens. out receives the tree,
  * destroyed with jb_json_tree_destroy; on failure out is NULL.
  */

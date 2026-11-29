@@ -107,11 +107,15 @@ hal_status_t jh_compile_configure(const jh_compile_options_t *options,
  * diagnostics:" on stderr, as do the preflight messages. Unless
  * JH_VSCODE_MEMORY_OVERVIEW is 0, false, no or off, the sections of
  * firmware.elf (plan member objdump, -h) follow on log; a missing or failing
- * objdump is a warning. With compile_db, run only the selected CMake target
- * without firmware publication or invalidation. A neutral RP build locks
+ * objdump is a warning. With compile_db, run the selected CMake target
+ * without firmware publication or invalidation, or build and check ESP-IDF
+ * artifacts normally. Read the database and publish the formatted JSON
+ * array at the plan's compileDatabase path under the same lock. An invalid
+ * database or a publication error exits with code 1. A neutral RP build locks
  * the normal artifact directory and publishes the files in its
- * neutral_identity subdirectory. An ESP-IDF build runs the build and
- * artifact checks through jh esp under the artifact lock. Exit codes as
+ * neutral_identity subdirectory. An ESP-IDF build calls the native backend
+ * and validates the configured artifact manifest under the artifact lock.
+ * Exit codes as
  * jh_compile_configure. */
 hal_status_t jh_compile_build(const jh_compile_options_t *options,
                               jh_compile_t *compile, jh_failure_t *failure);

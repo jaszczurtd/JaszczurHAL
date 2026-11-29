@@ -261,8 +261,8 @@ JaszczurHAL checkout, for example a second clone, every action stops with
 
 Native Windows reads the verified tool and short build-root state produced by
 `runmefirst.ps1`. CMake caches stay below that short root, while final firmware
-artifacts remain in the manifest `buildDir`. `refresh-intellisense` writes the
-patched database to the stable artifact location used by VS Code. A build
+artifacts remain in the manifest `buildDir`. `refresh-intellisense` points VS
+Code at the database that `jh compile --compile-db` writes in `buildDir`. A build
 attempt first removes stable uploadable firmware, then republishes artifacts
 only after the selected target succeeds.
 
@@ -273,21 +273,19 @@ performs a 1200-bps DTR touch, waits for the single BOOTSEL drive and copies the
 UF2. STM32G474 uses the registry's native target recipe, supports bare-metal
 and FreeRTOS firmware variants, and uploads through OpenOCD.
 
-ESP32-S3 projects use `toolchain: "esp-idf"`. The target registry
-provides the builder (`espIdf.builder: "jh"`, so `build` runs `jh esp build`),
-the flash runner `scripts/build_esp_idf.py` (`espIdf.runner`), the output
-manifest path, the ESP-IDF upload strategy, required FreeRTOS feature, and the
-selected board's programming USB VID/PID. `build` invokes `jh esp build` and then independently
-revalidates `jh_esp_idf_artifacts.json`; it preserves the complete ordered
-bootloader, partition-table, and application image set rather than reducing it
-to one stable firmware file. `upload` rebuilds, releases the project monitor,
-and hands the verified port to the runner's `flash` action. `monitor` switches
-to ESP reconnect behavior and follows one matching USB Serial/JTAG device when
-no explicit port is pinned.
+ESP32-S3 projects use `toolchain: "esp-idf"`. The target registry provides
+the flash runner `scripts/build_esp_idf.py` (`espIdf.runner`), the output manifest
+path, the upload strategy, the required FreeRTOS feature, and the selected
+board's programming USB VID/PID. The `build` action uses `jh compile`, which
+calls the native ESP-IDF builder and validates the configured manifest under
+the build lock. The manifest preserves the order of the bootloader,
+partition-table, and application images. The `upload` action rebuilds, releases
+the project monitor, and hands the verified port to the runner's `flash` action.
+With no explicit port, `monitor` follows one matching USB Serial/JTAG device.
 
-`refresh-intellisense` builds and validates the ESP-IDF artifacts, then patches
-the emitted compile database for cpptools while retaining its Xtensa compiler
-and flags. ESP32-S3 does not provide `build-debug` or managed Cortex-Debug
+`refresh-intellisense` uses `jh compile --compile-db` to build and check the
+ESP-IDF artifacts and publish the compile database for cpptools with its
+Xtensa compiler and flags. ESP32-S3 does not provide `build-debug` or managed Cortex-Debug
 launch profiles.
 
 ## Adding Project Source Files

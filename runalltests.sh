@@ -402,6 +402,25 @@ run_esp_build() {
     local log="$1" output="$2"
     shift 2
     if "$@" 2>&1 | tee "${log}"; then
+        # Read phase boundaries from jh because Ninja's progress format can vary.
+        if ! awk '
+            { sub(/\r$/, "") }
+            $0 == "jh: ESP-IDF phase: reconfigure" {
+                if (phase != "") invalid = 1
+                phase = "reconfigure"
+                next
+            }
+            $0 == "jh: ESP-IDF phase: build" {
+                if (phase != "reconfigure") invalid = 1
+                phase = "build"
+                next
+            }
+            /[^[:space:]]/ { seen_output[phase] = 1 }
+            END { exit (invalid || !seen_output["reconfigure"] || !seen_output["build"]) }
+        ' "${output}/build.log"; then
+            fail "ESP-IDF build.log must contain both reconfigure and build output: ${output}/build.log"
+            exit 1
+        fi
         return 0
     fi
     fail "Command failed: $*"

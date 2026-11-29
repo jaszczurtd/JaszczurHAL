@@ -940,27 +940,33 @@ with tempfile.TemporaryDirectory(prefix="jh ESP-IDF VS Code ") as temporary_text
     refresh_args = runtime.build_parser().parse_args(
         ["refresh-intellisense", "--project", str(project)]
     )
+    patched_path = build_dir / "compile_commands_patched.json"
+    # jh publishes the database. The adapter consumes the path in its plan.
+    original_database = (build_dir / "compile_commands.json").read_bytes()
+    patched_path.write_bytes(original_database)
     with mock.patch.object(
         runtime,
         "load_config_for_action",
         return_value=(project, esp_config, 0),
-    ), mock.patch.object(runtime, "compile_firmware", return_value=(0, {})) as refresh_compile:
+    ), mock.patch.object(
+        runtime, "compile_firmware",
+        return_value=(0, {"compileDatabase": str(patched_path)}),
+    ) as refresh_compile:
         require(
             runtime.command_refresh_intellisense(refresh_args) == 0,
             "ESP-IDF IntelliSense refresh failed",
         )
-    refresh_compile.assert_called_once()
-    patched_database = json.loads(
-        (build_dir / "compile_commands_patched.json").read_text(
-            encoding="utf-8"
-        )
+    refresh_compile.assert_called_once_with(
+        refresh_args, project, esp_config, mode="--compile-db",
+        read_plan=True, show_memory_overview=False,
     )
     cpp_properties = json.loads(
         (vscode_dir / "c_cpp_properties.json").read_text(encoding="utf-8")
     )["configurations"][0]
     require(
-        "xtensa-esp32s3-elf-g++" in patched_database[0]["command"]
-        and "intelliSenseMode" not in cpp_properties,
+        cpp_properties["compileCommands"] == str(patched_path)
+        and "intelliSenseMode" not in cpp_properties
+        and patched_path.read_bytes() == original_database,
         "ESP-IDF IntelliSense replaced Xtensa compile commands with an Arm mode",
     )
 

@@ -281,8 +281,8 @@ CMake. Ustaw obie ścieżki na checkout uruchamianego `jh-vscode`.
 W natywnym środowisku Windows używane są zweryfikowane narzędzia i krótki
 katalog bazowy buildów przygotowane przez `runmefirst.ps1`. Cache CMake
 pozostaje pod tą krótką ścieżką, natomiast końcowe artefakty firmware trafiają
-do katalogu `buildDir` z manifestu. `refresh-intellisense` zapisuje poprawioną
-bazę pod stabilną ścieżką artefaktów używaną przez VS Code. Przed rozpoczęciem
+do katalogu `buildDir` z manifestu. `refresh-intellisense` wskazuje VS Code bazę,
+którą `jh compile --compile-db` zapisuje w `buildDir`. Przed rozpoczęciem
 builda wcześniejsze pliki firmware są usuwane ze stabilnych ścieżek używanych
 do wgrywania. Nowe artefakty są publikowane dopiero po pomyślnym zbudowaniu
 wybranego targetu.
@@ -296,22 +296,18 @@ definicji targetu w rejestrze, obsługuje warianty firmware bare-metal i FreeRTO
 oraz wgrywanie przez OpenOCD.
 
 Projekty ESP32-S3 używają `toolchain: "esp-idf"`. Rejestr targetów wskazuje
-narzędzie kompilacji (`espIdf.builder: "jh"`, więc `build` uruchamia
-`jh esp build`), skrypt wgrywania `scripts/build_esp_idf.py` (`espIdf.runner`),
-ścieżkę manifestu wyjściowego, strategię wgrywania ESP-IDF, wymaganą funkcję
-FreeRTOS oraz VID/PID interfejsu programującego wybranej płytki. Akcja `build`
-uruchamia `jh esp build`, po czym niezależnie
-ponownie sprawdza `jh_esp_idf_artifacts.json`. Zachowuje kompletną i
-uporządkowaną listę obrazów bootloadera, tabeli partycji i aplikacji, zamiast
-sprowadzać ją do pojedynczego stabilnego pliku firmware. Akcja `upload`
-ponownie buduje projekt, zwalnia jego monitor i przekazuje zweryfikowany port do
-akcji `flash` skryptu. Akcja `monitor` przełącza się na zasady ponownego łączenia
-dla ESP i, gdy nie przypięto jawnie portu, łączy się ponownie z jedynym pasującym
-urządzeniem USB Serial/JTAG.
+skrypt wgrywania `scripts/build_esp_idf.py` (`espIdf.runner`), ścieżkę manifestu,
+strategię wgrywania, wymaganą funkcję FreeRTOS oraz VID/PID interfejsu
+programującego wybranej płytki. Akcja `build` używa `jh compile`, które wywołuje
+natywne narzędzie kompilacji ESP-IDF i sprawdza skonfigurowany manifest pod
+blokadą kompilacji. Manifest zachowuje kolejność obrazów bootloadera, tabeli
+partycji i aplikacji. Akcja `upload` ponownie buduje projekt, zwalnia monitor
+i przekazuje zweryfikowany port do akcji `flash` skryptu. Gdy nie wskazano portu,
+`monitor` śledzi jedyne pasujące urządzenie USB Serial/JTAG.
 
-Akcja `refresh-intellisense` buduje i sprawdza artefakty ESP-IDF, a następnie
-dostosowuje wygenerowaną bazę poleceń kompilacji do cpptools, zachowując
-kompilator Xtensa i jego flagi. ESP32-S3 nie udostępnia `build-debug` ani
+Akcja `refresh-intellisense` używa `jh compile --compile-db` do zbudowania
+i sprawdzenia artefaktów ESP-IDF oraz zapisania bazy dla cpptools z zachowaniem
+kompilatora Xtensa i jego flag. ESP32-S3 nie udostępnia `build-debug` ani
 zarządzanych profili Cortex-Debug.
 
 ## Dodawanie plików źródłowych projektu

@@ -901,7 +901,9 @@ skrypt Pythona: wejścia płytki albo device tree w `generated/jaszczurhal/`,
 `jh_esp_idf_toolchain.json`, `build.log` oraz manifest
 `jh_esp_idf_artifacts.json`, więc `scripts/build_esp_idf.py flash` przyjmuje
 build wykonany przez `jh esp`. Listy źródeł i zależności komponentów pochodzą
-z `config/tooling/esp_idf_components.json`. Procesy ESP-IDF dostają `TMPDIR`
+z `config/tooling/esp_idf_components.json`. Po każdym buildzie `build.log`
+zawiera kolejno wyjście `idf.py reconfigure` i `cmake --build`. Walidacja
+artefaktów sprawdza diagnostykę obu faz. Procesy ESP-IDF dostają `TMPDIR`
 wskazujący na `tmp/` w katalogu builda; przebieg opróżnia ten katalog przed ich
 startem i usuwa go po zakończeniu. Kconfgen z ESP-IDF przy każdej konfiguracji
 zostawia w katalogu tymczasowym pusty `kconfgen_tmp*.old`; takie pliki znikają
@@ -974,15 +976,21 @@ artefakty z planu z drzewa CMake do katalogu artefaktów, także wtedy, gdy buil
 nie miał nic do zrobienia. Na koniec wypisuje podgląd mapy pamięci
 `firmware.elf`: sekcje każdego regionu z adresami i rozmiarami oraz sumy dla
 flash i SRAM. `JH_VSCODE_MEMORY_OVERVIEW` ustawione na `0`, `false`, `no` albo
-`off` wyłącza podgląd; brak albo błąd objdump daje tylko ostrzeżenie. Każdy
-nieudany krok kończy się kodem 5. W projektach ESP-IDF polecenie uruchamia
-`jh esp build` i `jh esp artifacts` pod blokadą katalogu artefaktów.
+`off` wyłącza podgląd; brak albo błąd objdump daje tylko ostrzeżenie. Nieudany
+krok builda kończy się kodem 5. W projektach ESP-IDF polecenie wywołuje
+backend `jh esp build` i sprawdza skonfigurowany manifest artefaktów pod
+tą samą blokadą. Plan dry-run pokazuje równoważne osobne polecenia.
 
 `--neutral-identity` kompiluje firmware z `vscode/neutral_fw/rp_pico` dla
 wybranej płytki RP. Korzysta z blokady projektu i zapisuje obraz w
 `neutral_identity/` w katalogu artefaktów. `--compile-db` uruchamia
 target CMake `firmware_compile_db` albo target `compileDb` z manifestu
-i zachowuje opublikowane pliki firmware.
+i zachowuje opublikowane pliki firmware. Szuka `compile_commands.json`
+najpierw w drzewie CMake, a potem w katalogu artefaktów. Dla ESP-IDF buduje
+i sprawdza artefakty przed odczytem bazy wskazanej w manifeście. Polecenie
+zapisuje `compile_commands_patched.json` w katalogu artefaktów. Plan JSON
+podaje tę ścieżkę w polu `compileDatabase`. Nieprawidłowa baza lub błąd
+zapisu kończy polecenie kodem 1.
 
 SIGINT, SIGTERM lub SIGHUP anuluje konfigurację albo build z kodem 130;
 SIGTERM i SIGHUP ignorowane przez wywołującego pozostają ignorowane.

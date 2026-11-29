@@ -275,24 +275,235 @@ static bool step_code(jh_compile_ctx_t *c, const char *what, int code) {
                                 jh_span(esp_decimal(&c->e, (uint64_t)code)));
 }
 
-/* Keep the ESP build and artifact checks on the stage 4.3 entry point until
- * the backend is called directly by the firmware builder. */
-static bool run_esp(jh_compile_ctx_t *c, jb_json_tree_view_t plan) {
-  static const char *const steps[] = {"build", "artifacts"};
-  for (size_t i = 0; i < COUNTOF(steps); ++i) {
-    int code = -1;
-    if (!run_step(c, plan, steps[i], "buildEnvironment", NULL, &code))
-      return false;
-    if (code == 130) {
-      (void)jh_fail_text(c->e.failure, HAL_ECANCELED, 130, "canceled");
-      return false;
-    }
-    if (code != 0)
-      return STEP_FAIL(c, jh_span("ESP-IDF "), jh_span(steps[i]),
-                       jh_span(" failed with exit code "),
-                       jh_span(esp_decimal(&c->e, (uint64_t)code)));
+static bool run_esp(jh_compile_ctx_t *c, jb_json_tree_view_t config,
+                    jb_json_tree_view_t plan) {
+  jb_vector_t includes = {0}, libraries = {0};
+  static const jb_vector_t empty = {0};
+  const jb_json_tree_view_t inputs = cc_get(plan, "espInputs");
+  const char *assembly = plan_text(c, config, "assembly");
+  const jh_esp_options_t options = {
+      .root = c->options->root,
+      .base = c->base,
+      .action = JH_ESP_ACTION_BUILD,
+      .project = plan_text(c, config, "_projectDir"),
+      .target = plan_text(c, config, "target"),
+      .board = assembly[0] == '\0' ? plan_text(c, config, "board") : "",
+      .assembly = assembly,
+      .name = "",
+      .output = plan_text(c, plan, "artifactDir"),
+      .variant = plan_text(c, config, "variant"),
+      .idf_dir = "",
+      .port = "",
+      .project_config = "",
+      .sources = &empty,
+      .include_dirs = &includes,
+      .link_libraries = &libraries,
+      .defines = &empty,
+      .log = c->e.log,
+      .verbose = plan_flag(plan, "verbose"),
+      .component_python =
+          plan_text(c, cc_get(plan, "buildEnvironment"), "JH_COMPONENT_PYTHON"),
+      .canceled = c->options->canceled,
+      .cancel_context = c->options->cancel_context,
+  };
+  const char *const names[] = {"includeDirs", "linkLibraries"};
+  jb_vector_t *const lists[] = {&includes, &libraries};
+  for (size_t i = 0; i < COUNTOF(names) && cc_ok(c); ++i) {
+    const jb_json_tree_view_t paths = cc_get(inputs, names[i]);
+    if (esp_list_init(&c->e, lists[i]))
+      for (size_t j = 0; j < jh_json_count(paths) && cc_ok(c); ++j)
+        (void)esp_push(&c->e, lists[i],
+                       jh_span(cc_str(c, jh_json_item(paths, j))));
   }
-  return true;
+  jh_esp_result_t result;
+  jh_esp_result_init(&result);
+  if (cc_ok(c) && jh_esp_run(&options, &result, c->e.failure) != HAL_OK &&
+      c->e.failure->exit_code != 130 && c->e.failure->exit_code != 4)
+    c->e.failure->exit_code = BUILD_FAILED;
+  jh_esp_result_destroy(&result);
+  jh_list_destroy(&libraries);
+  jh_list_destroy(&includes);
+  return cc_ok(c);
+}
+
+static bool manifest_text(jb_json_tree_view_t value, jb_json_span_t *text) {
+  jb_json_span_t trimmed = {0};
+  return jh_json_string(value, text) &&
+         memchr(text->data, '\0', text->length) == NULL &&
+         jh_python_strip(*text, &trimmed) && trimmed.length != 0;
+}
+
+static const char *manifest_artifact(jh_compile_ctx_t *c, const char *directory,
+                                     jb_json_tree_view_t value) {
+  jb_json_span_t text = {0};
+  if (!manifest_text(value, &text)) {
+    (void)STEP_FAIL(c,
+                    jh_span("ESP-IDF artifact manifest has an invalid path"));
+    return NULL;
+  }
+  const char *relative = CC_TEXT(c, text);
+  if (esp_absolute(relative)) {
+    (void)STEP_FAIL(c, jh_span("ESP-IDF artifact path must be relative: "),
+                    text);
+    return NULL;
+  }
+  const char *path =
+      esp_resolve(&c->e, esp_join(&c->e, directory, relative), c->base);
+  if (cc_ok(c) && !esp_inside(path, directory))
+    (void)STEP_FAIL(
+        c, jh_span("ESP-IDF artifact escapes the build directory: "), text);
+  if (cc_ok(c) && !esp_is_file(path))
+    (void)STEP_FAIL(c, jh_span("ESP-IDF artifact is missing: "), jh_span(path));
+  return cc_ok(c) ? path : NULL;
+}
+
+static bool validate_esp_manifest(jh_compile_ctx_t *c,
+                                  jb_json_tree_view_t config,
+                                  jb_json_tree_view_t plan,
+                                  const char **database) {
+  const char *manifest = plan_text(c, plan, "artifactManifest");
+  const char *directory =
+      esp_resolve(&c->e, plan_text(c, plan, "artifactDir"), c->base);
+  if (!cc_ok(c))
+    return false;
+  jh_json_location_t location;
+  jh_json_location_init(&location);
+  jb_json_tree_t *tree = NULL;
+  bool exists = false;
+  const hal_status_t status = jh_json_read_settings(
+      &location, manifest, JH_ESP_MAX_BYTES, &tree, &exists, c->e.failure);
+  jh_json_location_destroy(&location);
+  if (status != HAL_OK) {
+    if (c->e.failure->exit_code != 4)
+      c->e.failure->exit_code = BUILD_FAILED;
+    return false;
+  }
+  if (!exists)
+    (void)STEP_FAIL(c, jh_span("ESP-IDF artifact manifest is missing: "),
+                    jh_span(manifest));
+  const jb_json_tree_view_t root = cc_root(tree);
+  int64_t schema = 0;
+  if (cc_ok(c) &&
+      (!jh_json_int64(cc_get(root, "schemaVersion"), &schema) || schema != 1))
+    (void)STEP_FAIL(
+        c, jh_span("ESP-IDF artifact manifest has an unsupported schema"));
+  static const char *const fields[] = {"target", "board", "assembly"};
+  for (size_t i = 0; i < COUNTOF(fields) && cc_ok(c); ++i) {
+    const jb_json_tree_view_t actual = cc_get(root, fields[i]);
+    const jb_json_tree_view_t expected = cc_get(config, fields[i]);
+    jb_json_span_t a = {0}, b = {0};
+    if (jh_json_type(expected) == JB_JSON_NULL
+            ? jh_json_type(actual) != JB_JSON_NULL
+            : (!jh_json_string(actual, &a) || !jh_json_string(expected, &b) ||
+               !jh_span_equal(a, b)))
+      (void)STEP_FAIL(c, jh_span("ESP-IDF artifact manifest "),
+                      jh_span(fields[i]), jh_span(" does not match the build"));
+  }
+  const jb_json_tree_view_t artifacts = cc_get(root, "artifacts");
+  if (cc_ok(c) && !cc_is(artifacts, JB_JSON_OBJECT))
+    (void)STEP_FAIL(c,
+                    jh_span("ESP-IDF artifact manifest is missing artifacts"));
+  for (size_t i = 0; i < jh_json_count(artifacts) && cc_ok(c); ++i) {
+    const jb_json_tree_view_t member = jh_json_item(artifacts, i);
+    const char *path = manifest_artifact(c, directory, member);
+    if (jh_span_equal(jh_json_key(member), jh_span("compileCommands")))
+      *database = path;
+  }
+  const jb_json_tree_view_t images = cc_get(root, "flashImages");
+  const size_t count = jh_json_count(images);
+  if (cc_ok(c) && (!cc_is(images, JB_JSON_ARRAY) || count == 0))
+    (void)STEP_FAIL(
+        c, jh_span("ESP-IDF artifact manifest is missing flash images"));
+  jb_vector_t paths = {0}, offsets = {0};
+  if (cc_ok(c) && esp_list_init(&c->e, &paths) &&
+      esp_list_init(&c->e, &offsets)) {
+    for (size_t i = 0; i < count && cc_ok(c); ++i) {
+      const jb_json_tree_view_t image = jh_json_item(images, i);
+      jb_json_span_t offset = {0};
+      if (!manifest_text(cc_get(image, "offset"), &offset)) {
+        (void)STEP_FAIL(
+            c,
+            jh_span("ESP-IDF artifact manifest has an invalid flash offset"));
+        break;
+      }
+      const char *path = manifest_artifact(c, directory, cc_get(image, "path"));
+      if (path == NULL)
+        break;
+      if (jh_list_contains(&paths, jh_span(path)) ||
+          jh_list_contains(&offsets, offset))
+        (void)STEP_FAIL(
+            c, jh_span("ESP-IDF artifact manifest has duplicate flash images"));
+      else if (esp_push(&c->e, &paths, jh_span(path)))
+        (void)esp_push(&c->e, &offsets, offset);
+    }
+  }
+  if (cc_ok(c) && c->options->compile_db && *database == NULL)
+    (void)STEP_FAIL(
+        c, jh_span("ESP-IDF artifact manifest omitted compileCommands"));
+  if (cc_ok(c))
+    (void)fprintf(c->e.log, "ESP-IDF artifacts: %s (%zu flash images)\n",
+                  manifest, count);
+  jh_list_destroy(&offsets);
+  jh_list_destroy(&paths);
+  jb_json_tree_destroy(tree);
+  return cc_ok(c);
+}
+
+static bool publish_compile_database(jh_compile_ctx_t *c,
+                                     jb_json_tree_view_t plan,
+                                     const char *source) {
+  if (source == NULL) {
+    const char *build_dir = plan_text(c, plan, "artifactDir");
+    const char *filename = "compile_commands.json";
+    const char *tree = plan_text(c, plan, "cmakeBuildDir");
+    const char *primary = esp_join(&c->e, tree, filename);
+    const char *fallback = esp_join(&c->e, build_dir, filename);
+    if (cc_ok(c)) {
+      if (esp_is_file(primary))
+        source = primary;
+      else if (esp_is_file(fallback))
+        source = fallback;
+      else
+        (void)STEP_FAIL(
+            c, jh_span("compile database was not generated; checked: "),
+            jh_span(primary), jh_span(", "), jh_span(fallback));
+    }
+  }
+  if (!cc_ok(c))
+    return false;
+
+  jb_json_tree_view_t root = {0};
+  jb_json_tree_t *database =
+      esp_load_json_with_limit(&c->e, source, SIZE_MAX, false, &root);
+  if (cc_ok(c) && !cc_is(root, JB_JSON_ARRAY))
+    (void)ESP_FAIL(&c->e, jh_span("compile database root must be an array: "),
+                   jh_span(source));
+
+  const jb_json_tree_format_t format = {SIZE_MAX, 2, false, true};
+  jb_string_t text = {0};
+  size_t written = 0;
+  if (cc_ok(c) && cc_storage(c, jb_string_init(&text, jb_heap_allocator())) &&
+      cc_storage(c, jb_json_tree_format(root, &format, jh_string_sink, &text,
+                                        &written)) &&
+      cc_storage(c, jh_append(&text, "\n"))) {
+    const char *destination = plan_text(c, plan, "compileDatabase");
+    jh_failure_t error;
+    jh_failure_init(&error);
+    jh_esp_t writer = {.failure = &error};
+    if (cc_ok(c) &&
+        !esp_write_text(&writer, destination, jh_string_span(&text))) {
+      if (error.status == HAL_ENOMEM)
+        (void)cc_storage(c, error.status);
+      else
+        (void)ESP_FAIL(&c->e,
+                       jh_span("failed to write patched compile database: "),
+                       jh_string_span(&error.message));
+    }
+    jh_failure_destroy(&error);
+  }
+  jb_string_destroy(&text);
+  jb_json_tree_destroy(database);
+  return cc_ok(c);
 }
 
 /* record_cmake_cache_keys: json.dumps(sorted keys, indent=2) and a newline,
@@ -786,8 +997,11 @@ static hal_status_t run(const jh_compile_options_t *options,
              (!waited || replan(&c, compile, &config, &plan))) {
       const char *tree = plan_text(&c, plan, "cmakeBuildDir");
       if (esp) {
-        if (check_preflight(&c, plan))
-          (void)run_esp(&c, plan);
+        const char *database = NULL;
+        if (check_preflight(&c, plan) && run_esp(&c, config, plan) &&
+            validate_esp_manifest(&c, config, plan, &database) &&
+            options->compile_db)
+          (void)publish_compile_database(&c, plan, database);
       } else if ((!build || options->compile_db ||
                   (invalidate(&c, plan, &saved) &&
                    check_preflight(&c, plan))) &&
@@ -796,9 +1010,12 @@ static hal_status_t run(const jh_compile_options_t *options,
                           &code) &&
                  step_code(&c, "configure", code) &&
                  record_keys(&c, plan, tree) && build &&
-                 run_build(&c, config, plan) && !options->compile_db &&
-                 publish(&c, config, plan, saved)) {
-        (void)cc_memory_overview(&c, tree, cc_str(&c, cc_get(plan, "objdump")));
+                 run_build(&c, config, plan)) {
+        if (options->compile_db)
+          (void)publish_compile_database(&c, plan, NULL);
+        else if (publish(&c, config, plan, saved))
+          (void)cc_memory_overview(&c, tree,
+                                   cc_str(&c, cc_get(plan, "objdump")));
       }
     }
   }

@@ -345,9 +345,6 @@ def run_one_example(
     ]
     if verbose:
         base_command.append("--verbose")
-    esp_idf = target == "esp32s3"
-    if esp_idf:
-        base_command.append("--json")
     with log_path.open("w", encoding="utf-8") as log:
         for variant in variants:
             command = [*base_command, "--variant", variant] if variant else base_command
@@ -356,8 +353,8 @@ def run_one_example(
             result = subprocess.run(
                 command,
                 cwd=REPO_ROOT,
-                stdout=subprocess.PIPE if esp_idf else log,
-                stderr=log if esp_idf else subprocess.STDOUT,
+                stdout=log,
+                stderr=subprocess.STDOUT,
                 encoding="utf-8",
                 env={
                     **(os.environ if build_environment is None else build_environment),
@@ -366,19 +363,7 @@ def run_one_example(
                 },
                 check=False,
             )
-            failed = result.returncode != 0
-            if esp_idf and failed:
-                print(result.stdout, file=log)
-            elif esp_idf:
-                try:
-                    config = json.loads(result.stdout)["config"]
-                    if not isinstance(config, dict):
-                        raise ValueError("jh compile result is missing its configuration")
-                    workflow().validate_esp_idf_artifact_manifest(config, example_dir)
-                except (KeyError, TypeError, ValueError) as error:
-                    print(f"error: {error}", file=log)
-                    failed = True
-            if failed:
+            if result.returncode != 0:
                 return (
                     False,
                     command_label(example_dir, where, variant),

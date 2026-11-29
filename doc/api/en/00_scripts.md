@@ -26,6 +26,7 @@ Run commands from the repository root unless a section states otherwise. Use `--
 | Plan a firmware build | `scripts/jh compile --root . --project <dir> --dry-run` (`--json` for the full result) | Prints the configure and build commands `jh-vscode build` would run; `--json` adds the project model (the `config-dump` members), the CMake trees and the cache keys. The command runs nothing and changes no file. |
 | Configure a firmware build | `scripts/jh compile --root . --project <dir> --configure-only` | Runs the CMake configure that `jh-vscode build` starts and stops before the build: resets a stale cache inside the project or the checkout's `.build`, passes the planned environment and records the configured cache keys for the next configure. |
 | Build a firmware | `scripts/jh compile --root . --project <dir>` (`--debug` for the debug build) | Builds the firmware for the selected project, as used by `jh-vscode build`. A second `jh compile` of the same artifact directory waits for the first. The command removes the old artifacts, configures and builds with CMake, explains a memory overflow of a failed link, publishes `firmware.elf`, `.bin`, `.hex` and `.map` with the UF2 and OTA images, then prints the memory map overview. |
+| Generate a firmware compile database | `scripts/jh compile --root . --project <dir> --compile-db` | Writes `compile_commands_patched.json` in the artifact directory. Use `--json` to read its path from `plan.compileDatabase`. |
 | Build a linkable library for any target | `scripts/build_link_library.sh --target <id>` | Selects the family runner under `link_libraries/` from the target's build provider and forwards the remaining options. |
 | Build or validate an ESP-IDF project | `scripts/jh esp build --root . --project <dir>` (or `artifacts`) | Resolves the ESP target/board metadata, prepares the pinned SDK on demand, builds or revalidates the project and writes the relocatable multi-image manifest. |
 | Flash an ESP-IDF project | `python3 scripts/build_esp_idf.py flash --project <dir> --port <port>` | Revalidates the existing build and flashes its images at the manifest offsets. |
@@ -453,7 +454,7 @@ selects an externally managed checkout.
 
 ### `scripts/build_esp_idf.py`
 
-Builds, validates, and flashes projects whose board descriptor selects the `esp-idf` provider. `jh esp build` and `jh esp artifacts` (`scripts/jh`) perform the `build` and `artifacts` actions with the same options, outputs and diagnostics; jh-vscode, the library runner and the gate use them. This script keeps the `flash` action and remains the reference of the two native actions until it is retired. Both read the component source lists and dependencies from `config/tooling/esp_idf_components.json`. The actions:
+Builds, validates, and flashes projects whose board descriptor selects the `esp-idf` provider. `jh esp build` and `jh esp artifacts` (`scripts/jh`) perform the `build` and `artifacts` actions with the same options, outputs and diagnostics. The VS Code build action and the example dispatcher use the same backend through `jh compile`. The library runner calls that backend directly. This script keeps the `flash` action and remains the reference of the two native actions until it is retired. Both read the component source lists and dependencies from `config/tooling/esp_idf_components.json`. The actions:
 
 | Action | Behavior |
 |---|---|
@@ -769,7 +770,7 @@ skipped. Each example builds with the board its manifest selects for the
 target. An example with `device_tree.json` builds every assembly of the target
 with each variant through `jh compile --assembly`. The `list` command shows
 those as `<target>/<assembly>`. The local selection never narrows either list.
-After each ESP-IDF build the dispatcher validates the artifact manifest.
+`jh compile` validates the artifact manifest during each ESP-IDF build.
 
 The `examples-<target>` stages of `runalltests.sh` run `build` for `rp2040`,
 `stm32g474`, and `esp32s3`. `list` reports the current matrix, so this page does not keep
