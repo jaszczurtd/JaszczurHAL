@@ -126,7 +126,17 @@ static const option_spec_t options[] = {
     {"link-library", "<path>",
      "Precompiled archive linked into the firmware; repeatable (esp build)"},
     {"idf-dir", "<path>", "Externally managed ESP-IDF checkout"},
-    {"dry-run", NULL, "Print the model and plan without building (compile)"},
+    {"credentials", "<path>", "Build the Credentials archive of this project"},
+    {"cmake", "<path>", "CMake executable for the Credentials build"},
+    {"ninja", "<path>", "Ninja executable for the Credentials build"},
+    {"toolchain-bin", "<path>", "Compiler directory for the Credentials build"},
+    {"host-environment", "<path>",
+     "Managed tools record for the Credentials build"},
+    {"template", "<path>",
+     "Install a fresh Credentials directory from this template"},
+    {"test", NULL, "Create local Credentials files from public test fixtures"},
+    {"dry-run", NULL,
+     "Print the plan without building (compile or Credentials)"},
     {"configure-only", NULL,
      "Run the CMake configure of the planned build and stop (compile)"},
     {"compile-db", NULL, "Build and publish the compile database (compile)"},
@@ -268,22 +278,44 @@ static const jh_command_spec_t commands[] = {
     {"library",
      "build",
      "library.build",
-     {opt_root,           opt_boards_root,
-      opt_target,         opt_board_option,
-      opt_assembly,       opt_variant_option,
-      opt_project_config, opt_define,
-      opt_all_features,   opt_freertos,
-      opt_library_only,   opt_output,
-      opt_clean,          opt_jobs,
-      opt_sdk_dir,        opt_toolchain,
-      opt_picotool_dir,   opt_picotool_build_dir,
-      opt_example,        opt_freertos_kernel,
-      opt_idf_dir,        opt_count}},
+     {opt_root,
+      opt_boards_root,
+      opt_target,
+      opt_board_option,
+      opt_assembly,
+      opt_variant_option,
+      opt_project_config,
+      opt_define,
+      opt_all_features,
+      opt_freertos,
+      opt_library_only,
+      opt_output,
+      opt_clean,
+      opt_jobs,
+      opt_sdk_dir,
+      opt_toolchain,
+      opt_picotool_dir,
+      opt_picotool_build_dir,
+      opt_example,
+      opt_freertos_kernel,
+      opt_idf_dir,
+      opt_credentials,
+      opt_build_dir,
+      opt_cmake,
+      opt_ninja,
+      opt_toolchain_bin,
+      opt_host_environment,
+      opt_dry_run,
+      opt_count}},
     {"library",
      "install",
      "library.install",
      {opt_build_dir, opt_prefix, opt_count}},
     {"library", "inspect", "library.inspect", {opt_prefix, opt_count}},
+    {"credentials",
+     "configure",
+     "credentials.configure",
+     {opt_project, opt_template, opt_test, opt_count}},
     {"esp",
      "build",
      "esp.build",
@@ -353,6 +385,10 @@ static const char usage[] =
     "       jh library key --config-dir <path> [--assembly <name>]"
     " [--request <text>]...\n"
     "       jh library build --root <path> --target <id> [options]\n"
+    "       jh library build --root <path> --credentials <path> --target <id> "
+    "[options]\n"
+    "       jh credentials configure --project <path> [--template <path>] "
+    "[--test]\n"
     "       jh library install --build-dir <path> --prefix <path>\n"
     "       jh library inspect --prefix <path>\n"
     "       jh esp (build | artifacts) --root <path> --project <path>"
@@ -650,6 +686,8 @@ static int dispatch(jh_cli_t *ctx, size_t argc, const char *const *argv) {
     return jh_cli_library_install(ctx);
   case cmd_library_inspect:
     return jh_cli_library_inspect(ctx);
+  case cmd_credentials_configure:
+    return jh_cli_credentials_configure(ctx);
   case cmd_esp_build:
   case cmd_esp_artifacts:
     return jh_cli_esp(ctx, (jh_command_id_t)(ctx->command - commands));

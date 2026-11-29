@@ -102,6 +102,7 @@ target_link_libraries(jh_device PUBLIC jh_files)
 jh_tool_target(jh_device)
 # The library builds of the targets with a linkable-library provider. C11.
 add_library(jh_build STATIC build/jh_library_build.c build/jh_build_support.c)
+target_sources(jh_build PRIVATE build/jh_credentials.c)
 target_include_directories(jh_build PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/build")
 target_link_libraries(jh_build PUBLIC jh_registry)
 jh_tool_target(jh_build)

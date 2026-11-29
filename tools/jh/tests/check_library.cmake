@@ -199,4 +199,165 @@ string(JSON count LENGTH "${stdout}" files)
 if(NOT kind STREQUAL "device-tree" OR NOT count EQUAL 3)
   message(FATAL_ERROR "library inspect --json: ${stdout}")
 endif()
+# Credentials setup consumes only the public template, including when the
+# source directory already contains a local configuration and a build.
+set(template "${JH_WORK}/Credentials template")
+set(installed "${JH_WORK}/Credentials installation")
+foreach(path IN ITEMS .gitignore Credentials.cpp Credentials.h MacHostMapping.h
+    src/Credentials.h README.md config/CredentialsData.example.h
+    config/CredentialsData.test.h config/MacHostMapping.example.cpp
+    config/MacHostMapping.test.cpp)
+  file(WRITE "${template}/${path}" "fixture ${path}\n")
+endforeach()
+file(WRITE "${template}/config/CredentialsData.local.h" "private placeholder\n")
+file(WRITE "${template}/build/libCredentials.a" "private archive placeholder\n")
+invoke(0 credentials configure --project "${installed}" --template "${template}" --test)
+file(READ "${installed}/config/CredentialsData.local.h" config)
+file(READ "${installed}/config/MacHostMapping.local.cpp" mapping)
+if(NOT config STREQUAL "fixture config/CredentialsData.test.h\n" OR
+   NOT mapping STREQUAL "fixture config/MacHostMapping.test.cpp\n" OR
+   EXISTS "${installed}/build")
+  message(FATAL_ERROR "Credentials install did not use only public fixtures")
+endif()
+invoke(2 credentials configure --project "${installed}" --template "${template}" --test)
+contains("${stderr}" "refusing to overwrite existing Credentials" "existing installation")
+# Local setup only needs to write to config, even when build is unavailable.
+file(WRITE "${installed}/build" "unavailable for build output\n")
+file(REMOVE "${installed}/config/MacHostMapping.local.cpp")
+invoke(2 credentials configure --project "${installed}" --test)
+contains("${stderr}" "refusing to replace existing local configuration" "existing local seed")
+if(EXISTS "${installed}/config/MacHostMapping.local.cpp")
+  message(FATAL_ERROR "--test changed a partially configured installation")
+endif()
+invoke(0 credentials configure --project "${installed}")
+file(READ "${installed}/config/CredentialsData.local.h" current)
+file(READ "${installed}/config/MacHostMapping.local.cpp" mapping)
+if(NOT current STREQUAL config OR NOT mapping STREQUAL "fixture config/MacHostMapping.example.cpp\n")
+  message(FATAL_ERROR "Credentials configure did not preserve partially configured data")
+endif()
+file(REMOVE "${installed}/build")
+if(UNIX)
+  set(destination "${JH_WORK}/linked destination")
+  set(absent "${JH_WORK}/absent destination")
+  file(CREATE_LINK "${absent}" "${destination}" SYMBOLIC)
+  invoke(2 credentials configure --project "${destination}/" --template "${template}" --test)
+  contains("${stderr}" "refusing to overwrite existing Credentials" "linked destination")
+  if(EXISTS "${absent}" OR NOT IS_SYMLINK "${destination}")
+    message(FATAL_ERROR "Credentials installed through an existing destination link")
+  endif()
+
+  file(REMOVE "${installed}/config/CredentialsData.local.h")
+  file(CREATE_LINK "missing.h" "${installed}/config/CredentialsData.local.h" SYMBOLIC)
+  invoke(1 credentials configure --project "${installed}")
+  contains("${stderr}" "Expected a regular Credentials local file" "dangling local configuration")
+  if(NOT IS_SYMLINK "${installed}/config/CredentialsData.local.h" OR
+     EXISTS "${installed}/config/missing.h")
+    message(FATAL_ERROR "Credentials changed a dangling local configuration link")
+  endif()
+  file(REMOVE "${installed}/config/CredentialsData.local.h")
+  invoke(0 credentials configure --project "${installed}")
+
+  file(REMOVE "${template}/config/CredentialsData.test.h")
+  file(CREATE_LINK "${template}/config/CredentialsData.local.h"
+    "${template}/config/CredentialsData.test.h" SYMBOLIC)
+  invoke(1 credentials configure --project "${JH_WORK}/rejected template"
+    --template "${template}" --test)
+  if(EXISTS "${JH_WORK}/rejected template")
+    message(FATAL_ERROR "Credentials published a template with a linked configuration file")
+  endif()
+endif()
+
+# A managed-tools record works even if the chosen tools are absent from PATH.
+# Dummy Windows executables exercise space and slash handling without a SDK.
+set(tooling "${JH_WORK}/managed tools")
+file(MAKE_DIRECTORY "${tooling}")
+foreach(program IN ITEMS cmake.exe ninja.exe arm-none-eabi-gcc.exe
+                         arm-none-eabi-g++.exe arm-none-eabi-ar.exe
+                         arm-none-eabi-ranlib.exe riscv32-unknown-elf-gcc.exe)
+  file(TOUCH "${tooling}/${program}")
+endforeach()
+set(state "${JH_WORK}/managed host.json")
+file(WRITE "${state}" "{\"tools\":{\"cmake\":\"${tooling}/cmake.exe\",\"ninja\":\"${tooling}/ninja.exe\",\"gnu-arm\":\"${tooling}/arm-none-eabi-gcc.exe\",\"riscv\":\"${tooling}/riscv32-unknown-elf-gcc.exe\"}}")
+foreach(target IN ITEMS rp2040 rp2350-arm rp2350-riscv stm32g474 esp32 esp32s3)
+  invoke(0 library build --root "${root}" --credentials "${installed}"
+    --target "${target}" --host-environment "${state}" --dry-run)
+  string(JSON archive GET "${stdout}" archive)
+  string(JSON cmake GET "${stdout}" configure 0)
+  string(JSON source GET "${stdout}" configure 2)
+  string(JSON make_program GET "${stdout}" configure 7)
+  slashed(archive "${archive}")
+  slashed(cmake "${cmake}")
+  slashed(source "${source}")
+  if(NOT archive STREQUAL "${installed}/build/${target}/libCredentials.a" OR
+     NOT cmake STREQUAL "${tooling}/cmake.exe" OR
+     NOT source STREQUAL "${root}/link_libraries/credentials" OR
+     NOT make_program STREQUAL "-DCMAKE_MAKE_PROGRAM=${tooling}/ninja.exe" OR
+     EXISTS "${installed}/build/${target}")
+    message(FATAL_ERROR "Unexpected Credentials plan for ${target}: ${stdout}")
+  endif()
+  if(target MATCHES "^rp")
+    contains("${stdout}" "-DPICO_TOOLCHAIN_PATH=${tooling}" "managed Pico compiler")
+  elseif(target STREQUAL "stm32g474")
+    contains("${stdout}" "-DCMAKE_CXX_COMPILER=${tooling}/arm-none-eabi-g++.exe" "STM32 compiler path")
+  else()
+    contains("${stdout}" "-DCREDENTIALS_IDF_TARGET=${target}" "ESP-IDF chip")
+  endif()
+endforeach()
+if(UNIX)
+  file(WRITE "${JH_WORK}/empty host.json" "{}")
+  file(MAKE_DIRECTORY "${JH_WORK}/cwd/relative tools")
+  foreach(program IN ITEMS cmake ninja arm-none-eabi-gcc)
+    set(executable "${JH_WORK}/cwd/relative tools/${program}")
+    file(TOUCH "${executable}")
+    file(CHMOD "${executable}" PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE)
+  endforeach()
+  set(saved_path "$ENV{PATH}")
+  set(ENV{PATH} "relative tools")
+  invoke(0 library build --root "${root}" --credentials "${installed}" --target rp2040
+    --host-environment "${JH_WORK}/empty host.json" --dry-run)
+  set(ENV{PATH} "${saved_path}")
+  contains("${stdout}" "${JH_WORK}/cwd/relative tools/cmake" "relative CMake")
+  contains("${stdout}" "-DCMAKE_MAKE_PROGRAM=${JH_WORK}/cwd/relative tools/ninja" "relative Ninja")
+  contains("${stdout}" "-DPICO_TOOLCHAIN_PATH=${JH_WORK}/cwd/relative tools" "relative ARM compiler")
+endif()
+
+# Exercise the real configure/build entry point with a recipe that needs
+# no cross compiler. Run the same configuration again after each rejection.
+find_program(ninja NAMES ninja)
+if(ninja)
+  set(checkout "${JH_WORK}/credentials checkout")
+  set(output "${JH_WORK}/shared archive")
+  file(COPY "${root}/boards" "${root}/config" DESTINATION "${checkout}")
+  file(WRITE "${checkout}/link_libraries/credentials/CMakeLists.txt" [=[
+cmake_minimum_required(VERSION 3.22)
+project(Credentials NONE)
+add_custom_target(Credentials COMMAND "${CMAKE_COMMAND}" -E touch
+  "${CREDENTIALS_ARCHIVE_DIR}/libCredentials.a")
+]=])
+  set(arguments library build --root "${checkout}" --credentials "${installed}"
+    --host-environment "${state}" --build-dir "${output}"
+    --cmake "${CMAKE_COMMAND}" --ninja "${ninja}")
+  invoke(0 ${arguments} --target rp2040)
+  file(SHA256 "${output}/.jh-cmake/CMakeCache.txt" cache_before)
+  invoke(1 ${arguments} --target stm32g474)
+  contains("${stderr}" "Credentials build configuration does not match" "already built for another target")
+  file(MAKE_DIRECTORY "${JH_WORK}/other compiler")
+  file(TOUCH "${JH_WORK}/other compiler/arm-none-eabi-gcc.exe")
+  invoke(1 ${arguments} --target rp2040 --toolchain-bin "${JH_WORK}/other compiler")
+  contains("${stderr}" "Credentials build configuration does not match" "already built with another compiler")
+  file(SHA256 "${output}/.jh-cmake/CMakeCache.txt" cache_after)
+  if(NOT cache_before STREQUAL cache_after)
+    message(FATAL_ERROR "A rejected Credentials build changed the CMake cache")
+  endif()
+  invoke(0 ${arguments} --target rp2040)
+
+  file(REMOVE "${output}/.jh-cmake/.jh-build-signature")
+  invoke(1 ${arguments} --target rp2040)
+  contains("${stderr}" "Credentials build configuration does not match" "unverified legacy cache")
+endif()
+foreach(target IN ITEMS no-such-target mock)
+  invoke(2 library build --root "${root}" --credentials "${installed}" --target "${target}" --dry-run)
+  contains("${stderr}" "known targets: esp32, esp32s3, rp2040, rp2350-arm, rp2350-riscv, stm32g474"
+    "unsupported Credentials target")
+endforeach()
 message(STATUS "jh library commands passed")

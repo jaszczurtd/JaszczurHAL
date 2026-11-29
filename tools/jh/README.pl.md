@@ -886,6 +886,29 @@ wypisuje pliki zainstalowanego pakietu z ich SHA-256. Podaje też rodzaj
 pakietu (`board` albo `device-tree`), a dla pakietu z device tree także
 `JH_CONFIG_SHA256`, `JH_HARDWARE_SHA256` i `JH_HARDWARE_ABI` z jego rekordu.
 
+### Credentials
+
+`jh credentials configure --project <ścieżka>` tworzy brakujące pliki
+lokalne na podstawie publicznych przykładów. Dodaj `--template <ścieżka>`,
+aby zainstalować nową kopię z publicznego szablonu konsumenta. Instalacja
+odmawia, jeśli katalog docelowy istnieje. Opcja `--test` używa publicznych
+danych testowych i odmawia, jeśli istnieją lokalne pliki konfiguracji.
+Przy tworzeniu plików w istniejącej instalacji polecenie używa blokady
+`config/.jh-configure.lock`. Dodaj plik blokady do reguł ignorowania w Git.
+
+`jh library build --root <checkout> --credentials <ścieżka> --target <id>`
+wybiera toolchain firmware z rejestru targetów HAL i zapisuje
+`<ścieżka>/build/<target>/libCredentials.a`. Obsługuje RP2040, RP2350 Arm,
+RP2350 RISC-V, STM32G474, ESP32 i ESP32-S3. `--build-dir` zmienia katalog
+wyjściowy. Każdy katalog wyjściowy zawiera drzewo `.jh-cmake` dla jednej
+konfiguracji builda. Przy zmianie targetu lub toolchaina użyj innego
+katalogu wyjściowego albo usuń to drzewo CMake. Ta sama zasada obowiązuje
+dla drzew CMake utworzonych przed wprowadzeniem kontroli konfiguracji.
+Opcje `--cmake`, `--ninja`,
+`--toolchain-bin` i `--host-environment` zmieniają wybór narzędzi.
+`--dry-run` wypisuje w JSON tablice argumentów obu poleceń i ścieżkę
+archiwum. Archiwum zbudowane z poświadczeniami instalacji zawiera te wartości.
+
 ## Kompilacje ESP-IDF
 
 `jh esp build --root <checkout> --project <katalog> [opcje]` kompiluje projekt

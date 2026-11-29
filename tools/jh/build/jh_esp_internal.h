@@ -102,6 +102,10 @@ bool esp_write_text(jh_esp_t *e, const char *path, jb_json_span_t content);
 bool esp_sha256_file(jh_esp_t *e, const char *path, char out[65]);
 bool esp_remove(jh_esp_t *e, const char *path);
 
+/* Resolve the pinned SDK for a library recipe. A real build also verifies
+ * the installation and exports its environment. */
+bool esp_library_sdk(jh_esp_t *e, bool prepare);
+
 /* JSON: json.loads of a file (NULL with a failure), the object check of
  * _load_object, and json.dumps(indent=2, sort_keys=True) + "\n" of compact
  * JSON text. */

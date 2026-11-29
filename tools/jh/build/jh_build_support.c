@@ -51,6 +51,12 @@ jb_json_span_t jh_build_descriptor_text(jb_json_tree_view_t root, const char *a,
   return text;
 }
 
+bool jh_build_library_provider(jb_json_span_t provider) {
+  return jh_span_equal(provider, jh_span("pico-sdk")) ||
+         jh_span_equal(provider, jh_span("jh-stm32-baremetal")) ||
+         jh_span_equal(provider, jh_span("esp-idf"));
+}
+
 int jh_build_exit_code(const jb_process_result_t *result) {
   if (result->term_signal != 0)
     return 128 + result->term_signal;

@@ -83,6 +83,13 @@ typedef enum {
   opt_include_dir,
   opt_link_library,
   opt_idf_dir,
+  opt_credentials,
+  opt_cmake,
+  opt_ninja,
+  opt_toolchain_bin,
+  opt_host_environment,
+  opt_template,
+  opt_test,
   opt_dry_run,
   opt_configure_only,
   opt_compile_db,
@@ -131,6 +138,7 @@ typedef enum {
   cmd_library_build,
   cmd_library_install,
   cmd_library_inspect,
+  cmd_credentials_configure,
   cmd_esp_build,
   cmd_esp_artifacts,
   cmd_compile
@@ -242,6 +250,7 @@ int jh_cli_library_key(jh_cli_t *ctx);
 int jh_cli_library_build(jh_cli_t *ctx);
 int jh_cli_library_install(jh_cli_t *ctx);
 int jh_cli_library_inspect(jh_cli_t *ctx);
+int jh_cli_credentials_configure(jh_cli_t *ctx);
 int jh_cli_esp(jh_cli_t *ctx, jh_command_id_t command);
 int jh_cli_compile(jh_cli_t *ctx);
 

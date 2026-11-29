@@ -31,6 +31,9 @@ bool jh_build_inside(const char *path, const char *parent);
 jb_json_span_t jh_build_descriptor_text(jb_json_tree_view_t root, const char *a,
                                         const char *b);
 
+/** True for a build provider that produces a linkable target library. */
+bool jh_build_library_provider(jb_json_span_t provider);
+
 /** The exit code a build passes on for a child that ran: 128 plus the
  * signal of a killed POSIX process, 1 for a code above 255, otherwise the
  * child's code. */

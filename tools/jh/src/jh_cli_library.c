@@ -1,16 +1,12 @@
 #include "jh_build_support.h"
 #include "jh_cli_internal.h"
+#include "jh_credentials.h"
 #include "jh_json_digest.h"
 #include "jh_library_build.h"
 #include <jb/filesystem.h>
 #include <jb/sha256.h>
 #include <stdlib.h>
 #include <string.h>
-
-/* Targets with a linkable-library provider, as the library runners select
- * them; the host provider has none. */
-static const char *const library_providers[] = {
-    "pico-sdk", "jh-stm32-baremetal", "esp-idf"};
 
 static int compare_descriptors(const void *left, const void *right) {
   const jh_board_descriptor_t *a = *(const jh_board_descriptor_t *const *)left;
@@ -62,12 +58,7 @@ int jh_cli_target_list(jh_cli_t *ctx) {
     const jh_board_descriptor_t *item = sorted_at(&sorted, i);
     const jb_json_span_t provider =
         jh_build_descriptor_text(item->root, "build", "provider");
-    bool library = false;
-    for (size_t p = 0; p < COUNTOF(library_providers); ++p)
-      library = library || (provider.length == strlen(library_providers[p]) &&
-                            memcmp(provider.data, library_providers[p],
-                                   provider.length) == 0);
-    if (!library)
+    if (!jh_build_library_provider(provider))
       continue;
     const jb_json_span_t state =
         jh_build_descriptor_text(item->root, "status", NULL);
@@ -260,9 +251,126 @@ static const char *optional(const jh_cli_t *ctx, jh_option_id_t option) {
   return ctx->args.present[option] ? ctx->args.values[option] : NULL;
 }
 
+static const jh_option_id_t credentials_only[] = {
+    opt_build_dir,        opt_cmake,  opt_ninja, opt_toolchain_bin,
+    opt_host_environment, opt_dry_run};
+
+static bool has_library_options(const jh_cli_t *ctx,
+                                const jh_option_id_t *options, size_t count) {
+  for (size_t i = 0; i < count; ++i)
+    if (ctx->args.present[options[i]])
+      return true;
+  return false;
+}
+
+static int credentials_build(jh_cli_t *ctx) {
+  static const jh_option_id_t hal_only[] = {
+      opt_board_option,   opt_assembly,
+      opt_variant_option, opt_project_config,
+      opt_define,         opt_all_features,
+      opt_freertos,       opt_library_only,
+      opt_clean,          opt_jobs,
+      opt_sdk_dir,        opt_toolchain,
+      opt_picotool_dir,   opt_picotool_build_dir,
+      opt_example,        opt_freertos_kernel,
+      opt_idf_dir};
+  const jh_arguments_t *a = &ctx->args;
+  if (!jh_cli_value(ctx, opt_credentials,
+                    "Credentials build requires --credentials") ||
+      !jh_cli_value(ctx, opt_target, "Credentials build requires --target") ||
+      !jh_cli_require(
+          ctx,
+          has_library_options(ctx, hal_only, COUNTOF(hal_only)) ? HAL_EINVAL
+                                                                : HAL_OK,
+          2, "HAL library options cannot be used with --credentials") ||
+      !jh_cli_require(ctx,
+                      a->present[opt_output] && a->present[opt_build_dir]
+                          ? HAL_EINVAL
+                          : HAL_OK,
+                      2, "use one of --output and --build-dir") ||
+      !jh_cli_install_cancellation(ctx))
+    return 0;
+  jh_board_registry_t registry = {0};
+  jh_board_registry_init(&registry);
+  jh_credentials_plan_t plan = {0};
+  (void)jh_cli_load_boards(ctx, "library build", &registry);
+  const jh_credentials_build_options_t options = {
+      .root = normalized_checkout(ctx),
+      .base = ctx->base,
+      .project = a->values[opt_credentials],
+      .target = a->values[opt_target],
+      .build_dir = a->present[opt_build_dir] ? optional(ctx, opt_build_dir)
+                                             : optional(ctx, opt_output),
+      .cmake = optional(ctx, opt_cmake),
+      .ninja = optional(ctx, opt_ninja),
+      .toolchain_bin = optional(ctx, opt_toolchain_bin),
+      .host_environment = optional(ctx, opt_host_environment),
+      .dry_run = a->present[opt_dry_run],
+      .log_to_stderr = ctx->json || a->present[opt_dry_run],
+      .canceled = jh_cli_canceled};
+  if (ctx->failure.status == HAL_OK &&
+      jh_cli_ok(ctx, jh_credentials_build(&options, &registry, &plan,
+                                          &ctx->failure))) {
+    if (ctx->json || options.dry_run) {
+      jh_result_begin(ctx,
+                      jh_cli_list_bytes(&plan.configure) +
+                          jh_cli_list_bytes(&plan.build) +
+                          jb_string_size(&plan.archive) + 1024,
+                      16);
+      jh_result_text(ctx, "command", "library.build");
+      jh_result_text(ctx, "status", "HAL_OK");
+      jh_result_text(ctx, "target", options.target);
+      jh_result_string(ctx, "archive", jh_string_span(&plan.archive));
+      if (options.dry_run) {
+        jh_result_list(ctx, "configure", &plan.configure);
+        jh_result_list(ctx, "build", &plan.build);
+      }
+      (void)jh_result_finish(ctx);
+    } else {
+      (void)jh_cli_stdout(
+          ctx, jh_cli_join(ctx, JH_PARTS(jh_span("Built "),
+                                         jh_string_span(&plan.archive),
+                                         jh_span("\n"))));
+    }
+  }
+  jh_credentials_plan_destroy(&plan);
+  jh_board_registry_destroy(&registry);
+  return 0;
+}
+
+int jh_cli_credentials_configure(jh_cli_t *ctx) {
+  if (!jh_cli_value(ctx, opt_project,
+                    "credentials configure requires --project"))
+    return 0;
+  const char *project = ctx->args.values[opt_project];
+  if (!jh_cli_ok(ctx, jh_credentials_configure(
+                          project, optional(ctx, opt_template), ctx->base,
+                          ctx->args.present[opt_test], &ctx->failure)))
+    return 0;
+  if (ctx->json) {
+    jh_result_begin(ctx, 1024, 8);
+    jh_result_text(ctx, "command", "credentials.configure");
+    jh_result_text(ctx, "status", "HAL_OK");
+    (void)jh_result_finish(ctx);
+  } else {
+    (void)jh_cli_stdout(ctx,
+                        jh_span("Credentials local configuration is ready.\n"));
+  }
+  return 0;
+}
+
 /* The linkable library of one target, built by the CMake project of its
  * provider (jh_library_build). */
 int jh_cli_library_build(jh_cli_t *ctx) {
+  if (ctx->args.present[opt_credentials])
+    return credentials_build(ctx);
+  if (!jh_cli_require(
+          ctx,
+          has_library_options(ctx, credentials_only, COUNTOF(credentials_only))
+              ? HAL_EINVAL
+              : HAL_OK,
+          2, "Credentials build options require --credentials"))
+    return 0;
   jh_board_registry_t registry = {0};
   jh_board_registry_init(&registry);
   jh_library_build_result_t result;

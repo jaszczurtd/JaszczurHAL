@@ -537,6 +537,23 @@ done:
   return esp_ok(e);
 }
 
+bool esp_library_sdk(jh_esp_t *e, bool prepare) {
+  pin_t pin = {"", "", "", ""};
+  if (!load_pin(e, &pin))
+    return false;
+  if (prepare)
+    return prepare_sdk(e, &pin) && export_environment(e);
+  const char *override = esp_environment_get(&e->environment, "JH_ESP_IDF_DIR");
+  const char *directory = esp_expand_user(
+      e, override != NULL && *override ? override : pin.directory);
+  e->idf_dir = esp_resolve(e,
+                           esp_absolute(directory)
+                               ? directory
+                               : esp_join(e, e->repo_root, directory),
+                           e->options->base);
+  return esp_ok(e);
+}
+
 static bool positive_integer(const char *text) {
   if (text[0] < '1' || text[0] > '9')
     return false;

@@ -863,6 +863,29 @@ the files of an installed package with their SHA-256. It also reports the
 package kind (`board` or `device-tree`) and, for a device tree package,
 `JH_CONFIG_SHA256`, `JH_HARDWARE_SHA256` and `JH_HARDWARE_ABI` from its record.
 
+### Credentials
+
+`jh credentials configure --project <path>` creates the missing local
+configuration files from the public examples. Add `--template <path>` to
+install a new copy from a consumer's public template. Installation refuses
+an existing destination. `--test` uses the public test fixtures and refuses
+existing local configuration files.
+In-place configuration uses `config/.jh-configure.lock` when it creates
+files. Add the lock file to your project's Git ignore rules.
+
+`jh library build --root <checkout> --credentials <path> --target <id>`
+uses the firmware toolchain selected by the HAL target registry and writes
+`<path>/build/<target>/libCredentials.a`. The supported targets are RP2040,
+RP2350 Arm, RP2350 RISC-V, STM32G474, ESP32 and ESP32-S3.
+`--build-dir` changes the output directory. Each output directory has a
+`.jh-cmake` tree for one build configuration. To change the target or
+toolchain, use a different output directory or remove that CMake tree.
+The same applies to CMake trees created before configuration tracking.
+`--cmake`, `--ninja`, `--toolchain-bin` and `--host-environment` override tool
+selection. `--dry-run` prints the configure and build argument arrays and
+the archive path as JSON. An archive built with deployment credentials
+contains those values.
+
 ## ESP-IDF builds
 
 `jh esp build --root <checkout> --project <dir> [options]` builds an ESP-IDF
