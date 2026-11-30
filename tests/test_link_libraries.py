@@ -6,7 +6,6 @@ from __future__ import annotations
 from pathlib import Path
 import subprocess
 import sys
-import tempfile
 
 
 from repo_root import repo_root  # noqa: E402
@@ -15,7 +14,6 @@ ROOT = repo_root(sys.argv, __file__)
 sys.path.insert(0, str(ROOT / "scripts"))
 
 import board_registry
-import build_esp_idf
 
 
 def require(condition: bool, message: str) -> None:
@@ -41,8 +39,8 @@ COMMON_OPTIONS = (
     "--jobs",
 )
 
-# The runner of each registry target and the facts board_registry.py gives
-# it are checked by tests/test_board_registry.cmake.
+# tests/test_board_registry.cmake checks the runner and native target facts
+# for every supported target.
 require(
     set(board_registry.LINK_LIBRARY_PROVIDERS) == set(RUNNER_BY_PROVIDER),
     "board_registry.LINK_LIBRARY_PROVIDERS drifted from the runner table",
@@ -100,112 +98,6 @@ for fragment in ("/esp-idf/jaszczurhal/libjaszczurhal.a", "/libJaszczurHAL.a",
                  "/include/generated", "link_libraries/esp32_lib"):
     require(fragment in esp32_library,
             f"jh library build of ESP-IDF targets is missing {fragment!r}")
-
-model = build_esp_idf.resolve_build_model(
-    ROOT,
-    probe_dir,
-    target="esp32s3",
-    board="",
-    project_name="esp32_lib",
-    requested_sources=[],
-    features=[],
-    definitions=[],
-)
-require(
-    model["requestedFeatures"] == [] and "HAL_ENABLE_FREERTOS" in model["resolvedFeatures"],
-    "default ESP32 library profile is not core-only",
-)
-full = build_esp_idf.resolve_build_model(
-    ROOT,
-    probe_dir,
-    target="esp32s3",
-    board="",
-    project_name="esp32_lib",
-    requested_sources=[],
-    features=[],
-    definitions=[],
-    all_features=True,
-)
-supported = set(board_registry.target_facts(ROOT, "esp32s3")["supportedFeatures"])
-require(
-    set(full["resolvedFeatures"]) == supported,
-    "--all-features does not resolve to the ESP32-S3 supportedFeatures closure",
-)
-
-with tempfile.TemporaryDirectory(prefix="jh-esp32-lib-config-") as temporary:
-    config_dir = Path(temporary)
-    (config_dir / "hal_project_config.h").write_text(
-        "#pragma once\n#define HAL_ENABLE_UART 1\n", encoding="utf-8"
-    )
-    external = build_esp_idf.resolve_build_model(
-        ROOT,
-        probe_dir,
-        target="esp32s3",
-        board="",
-        project_name="esp32_lib",
-        requested_sources=[],
-        features=[],
-        definitions=[],
-        project_config_dir=config_dir,
-    )
-    require(
-        external["requestedFeatures"] == ["HAL_ENABLE_UART"],
-        "--project-config header requests were ignored",
-    )
-    require(
-        config_dir.resolve() in external["projectIncludeDirs"],
-        "--project-config directory is not an include directory",
-    )
-    contract = build_esp_idf._project_config_contract(
-        probe_dir, ROOT / ".build" / "unused", external, []
-    )
-    require(
-        Path(contract["projectConfigHeader"]["path"]).is_absolute(),
-        "external project config header is not recorded by absolute path",
-    )
-
-    # A project variant reaches the compiler and the header that reads it.
-    (config_dir / "hal_project_config.h").write_text(
-        "#pragma once\n"
-        "#define JH_PROJECT_VARIANTS(X) X(WIDE, \"Wide\", EXAMPLE_WIDE=1)\n"
-        "#define HAL_ENABLE_UART 1\n"
-        "#if defined(EXAMPLE_WIDE)\n#define HAL_ENABLE_CRC\n#endif\n",
-        encoding="utf-8",
-    )
-    variant_model = build_esp_idf.resolve_build_model(
-        ROOT,
-        probe_dir,
-        target="esp32s3",
-        board="",
-        project_name="esp32_lib",
-        requested_sources=[],
-        features=[],
-        definitions=[],
-        project_config_dir=config_dir,
-        variant="WIDE",
-    )
-    require(
-        variant_model["requestedFeatures"] == ["HAL_ENABLE_CRC", "HAL_ENABLE_UART"]
-        and "EXAMPLE_WIDE=1" in variant_model["compileDefinitions"],
-        "the ESP-IDF runner ignored the selected variant",
-    )
-    try:
-        build_esp_idf.resolve_build_model(
-            ROOT,
-            probe_dir,
-            target="esp32s3",
-            board="",
-            project_name="esp32_lib",
-            requested_sources=[],
-            features=[],
-            definitions=[],
-            project_config_dir=config_dir,
-            variant="NARROW",
-        )
-    except build_esp_idf.EspIdfError as error:
-        require("[JH-CFG-VARIANT]" in str(error), f"unknown variant diagnostic: {error}")
-    else:
-        raise AssertionError("the ESP-IDF runner accepted an undeclared variant")
 
 if sys.platform != "win32":
     result = subprocess.run(

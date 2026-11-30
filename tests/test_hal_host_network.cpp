@@ -20,6 +20,13 @@
 #include <string.h>
 #include <thread>
 
+extern "C" void
+check_host_udp_failed_bind(hal_udp_socket_t socket,
+                           const hal_net_endpoint_t *destination);
+extern "C" void check_host_udp_broadcast(hal_udp_socket_t socket,
+                                         const hal_net_endpoint_t *destination);
+extern "C" void test_host_ipv4_interfaces(void);
+
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -495,10 +502,11 @@ void test_udp_datagram_round_trip_reports_sender(void) {
   hal_udp_socket_t second = NULL;
   TEST_ASSERT_EQUAL_INT(HAL_OK, hal_udp_socket_open_ex(&first));
   TEST_ASSERT_EQUAL_INT(HAL_OK, hal_udp_socket_open_ex(&second));
-  const uint16_t first_port = bind_udp_socket(first);
   const uint16_t second_port = bind_udp_socket(second);
-
   const hal_net_endpoint_t destination = loopback(second_port);
+  check_host_udp_failed_bind(first, &destination);
+  const uint16_t first_port = bind_udp_socket(first);
+
   size_t sent = 0u;
   TEST_ASSERT_EQUAL_INT(HAL_OK, hal_udp_socket_sendto_ex(first, "probe", 5u,
                                                          &destination, &sent));
@@ -532,6 +540,7 @@ void test_udp_datagram_round_trip_reports_sender(void) {
   TEST_ASSERT_EQUAL_INT(HAL_ETIMEOUT,
                         hal_udp_socket_recvfrom_ex(second, small, sizeof(small),
                                                    &sender, 50u, &received));
+  check_host_udp_broadcast(first, &destination);
   hal_udp_socket_close(first);
   hal_udp_socket_close(second);
 }
@@ -940,6 +949,7 @@ int main(void) {
   RUN_TEST(test_tcp_connect_to_closed_port_is_refused);
   RUN_TEST(test_tcp_listener_address_in_use_and_rebind_after_close);
   RUN_TEST(test_udp_datagram_round_trip_reports_sender);
+  RUN_TEST(test_host_ipv4_interfaces);
   RUN_TEST(test_same_address_compares_family_bytes_and_scope);
   RUN_TEST(test_resolver_handles_names_literals_and_capacity);
   RUN_TEST(test_http_server_answers_on_loopback_address);

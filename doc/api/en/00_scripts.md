@@ -454,7 +454,11 @@ selects an externally managed checkout.
 
 ### `scripts/build_esp_idf.py`
 
-Builds, validates, and flashes projects whose board descriptor selects the `esp-idf` provider. `jh esp build` and `jh esp artifacts` (`scripts/jh`) perform the `build` and `artifacts` actions with the same options, outputs and diagnostics. The VS Code build action and the example dispatcher use the same backend through `jh compile`. The library runner calls that backend directly. This script keeps the `flash` action and remains the reference of the two native actions until it is retired. Both read the component source lists and dependencies from `config/tooling/esp_idf_components.json`. The actions:
+`jh esp build` and `jh esp artifacts` handle firmware builds and validation.
+VS Code and the example dispatcher use the same backend through `jh compile`.
+The library runner calls the backend directly. `scripts/build_esp_idf.py flash`
+validates and flashes an existing build. The build and flash tools both read
+component source lists and dependencies from `config/tooling/esp_idf_components.json`.
 
 | Action | Behavior |
 |---|---|
@@ -462,16 +466,17 @@ Builds, validates, and flashes projects whose board descriptor selects the `esp-
 | `artifacts` | Revalidates an existing build and rewrites the deterministic `jh_esp_idf_artifacts.json` manifest without compiling the project; a device tree build only runs the compiler's ABI probes again. |
 | `flash` | Revalidates the existing build, requires `--port`, and invokes ESP-IDF flash with the complete image/offset set before validating the flash log and manifest again. |
 
-ESP-IDF processes started by either action get `TMPDIR` pointing to `tmp/` in
+ESP-IDF processes started by a build or flash get `TMPDIR` pointing to `tmp/` in
 the build directory, which the runner empties before they start and removes
 afterwards. ESP-IDF's kconfgen leaves an empty `kconfgen_tmp*.old` in its
 temporary directory on every configure; these files go with the run instead of
 piling up in the system temporary directory.
 
 `--project` is required. `--target` defaults to `esp32s3`; its target descriptor
-selects `waveshare-esp32-s3-zero` when `--board` is omitted. `--output` must
-remain below either the project or repository `.build` root. Repeatable
-`--source` arguments replace automatic discovery; otherwise the runner includes
+selects `waveshare-esp32-s3-zero` when `--board` is omitted. An explicit
+`--output` can use a subdirectory of the project's or repository's `.build`
+directory or of an absolute `JH_MANAGED_BUILD_ROOT` outside both source trees.
+Repeatable `--source` arguments replace automatic discovery; otherwise the runner includes
 supported files in the project root and recursively under `src/`.
 Repeatable `--include-dir` and `--link-library` add header directories for
 the application and precompiled archives, which may lie outside the project;
@@ -507,8 +512,7 @@ The output manifest uses only build-relative paths. It records ordered flash
 images and hashes; build artifacts; target, board, feature, partition, and
 `sdkconfig` facts; the ESP-IDF version/commit; actual compiler, CMake, Ninja,
 IDF Python and esptool versions; and the pinned `tools.json` digest.
-`scripts/build_esp_idf_phase0.py` is a compatibility wrapper that supplies the
-old fixture arguments to this production runner.
+Build the Phase 0 fixture with `scripts/jh esp build --root . --project tests/fixtures/esp_idf_phase0 --source main/phase0_main.c --name jh_esp_idf_phase0`.
 
 ### `scripts/build_rp_pico_parity_fixtures.sh`
 
@@ -910,9 +914,7 @@ and supplies the assembly × variant build matrix returned by `project_config.py
 `jh-vscode`, the examples dispatcher, the feature lint and the library workspace
 use it.
 
-Its `build-key <dir> <assembly> [requests...]` command prints the library build
-directory name as `<assembly or "auto">/<16 hex digits>`. The library runners
-take the same name from `jh library key`; tests compare the two.
+Library runners obtain the build directory name from `jh library key`.
 
 ### `scripts/device_tree_check.py`
 
@@ -928,7 +930,8 @@ project bindings it names.
 
 Provides other scripts with validated target and board data from `boards/`. It is used by `jh-vscode`, project generators, and example tools. The module keeps no registry of its own; the descriptor files remain the source of truth.
 
-Two commands serve the library build scripts: `target-facts <target>` prints the build facts of one target as `KEY=VALUE` lines, and `list-targets` prints every target that has a library runner, with its provider and status. `build_link_library.sh` uses both.
+`build_link_library.sh` uses `jh target facts` to select the runner and
+`jh target list` to display available targets.
 
 ### Hardware schemas and component types
 

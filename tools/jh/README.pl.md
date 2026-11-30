@@ -861,14 +861,16 @@ i `--freertos` niczego tam nie zmieniają.
 
 Względne ścieżki Pico SDK i `--project-config` liczą się od checkoutu na
 ścieżce Pico SDK, a od katalogu roboczego na STM32, tak jak czytały je
-runnery. Katalog kompilacji musi leżeć w `<root>/.build` i nigdy nie może
-być korzeniem systemu plików, checkoutem ani jego katalogiem nadrzędnym,
-także przez dowiązanie `.build`. Domyślnie jest to
+runnery. Jawnie wskazany katalog kompilacji może leżeć w `<root>/.build` albo
+w podkatalogu bezwzględnej ścieżki `JH_MANAGED_BUILD_ROOT` poza checkoutem.
+Polecenie chroni korzeń systemu plików, checkout i jego katalog nadrzędny
+przed czyszczeniem. Domyślny katalog wyjściowy to
 `.build/static/<target>/<board>`, a gdy katalog konfiguracji zawiera
 `device_tree.json`, `.build/static/<target>/<klucz>` (opis przy
 `jh library key`). Przed uruchomieniem CMake polecenie przygotowuje
 zarządzane komponenty przez `scripts/ensure_*.sh` (na Windows przez menedżer
-komponentów, który te skrypty uruchamiają). Postęp i wyjście CMake trafiają
+komponentów). Build Pico SDK na Windows używa picotool zainstalowanego przez
+`runmefirst.ps1` i dostępnego w `PATH`. Postęp i wyjście CMake trafiają
 na stdout, a z `--json` na stderr. Płytka sprzeczna z device tree albo montaż
 lub wariant bez niego kończą się kodem 2. Nieudany proces potomny przekazuje
 swój kod zakończenia, a pozostałe błędy dają kod 1.

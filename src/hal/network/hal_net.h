@@ -101,6 +101,65 @@ typedef enum {
 } hal_net_status_t;
 
 #ifdef HAL_ENABLE_WIFI
+#if defined(HAL_NETWORK_BACKEND_HOST)
+/**
+ * @brief An assigned IPv4 address and its subnet mask.
+ *
+ * These values are host-order integers. The first IPv4 octet occupies the
+ * high eight bits, so `address & netmask` gives the subnet address.
+ */
+typedef struct {
+  uint32_t address; /**< Assigned IPv4 address. */
+  uint32_t netmask; /**< IPv4 subnet mask. */
+} hal_net_ipv4_interface_t;
+
+/**
+ * @brief Receive one address and mask from the host's interface list.
+ * @param entry Borrowed record valid during the callback.
+ * @param context Caller context passed to the enumeration function.
+ * @return HAL_OK to continue. Any other status stops the enumeration.
+ */
+typedef hal_status_t (*hal_net_ipv4_interface_visitor_t)(
+    const hal_net_ipv4_interface_t *entry, void *context);
+
+/**
+ * @brief Visit each assigned IPv4 address of the host's active interfaces.
+ *
+ * Visits each configured address of an interface separately, including
+ * loopback, point-to-point, /31 and /32 addresses.
+ * @param visitor Callback, required.
+ * @param context Optional caller context.
+ * @return HAL_OK, including an empty list, HAL_EINVAL for a NULL visitor,
+ *         HAL_ENOMEM, HAL_EIO or the first error returned by the visitor.
+ */
+hal_status_t
+hal_net_host_visit_ipv4_interfaces(hal_net_ipv4_interface_visitor_t visitor,
+                                   void *context);
+
+/**
+ * @brief Receive an IPv4 broadcast address from the host's interface list.
+ * @param address Borrowed endpoint with port zero. Valid during the callback.
+ * @param context Caller context passed to the enumeration function.
+ * @return HAL_OK to continue. Any other status stops the enumeration.
+ */
+typedef hal_status_t (*hal_net_ipv4_broadcast_visitor_t)(
+    const hal_net_endpoint_t *address, void *context);
+
+/**
+ * @brief Visit broadcast addresses of active host IPv4 interfaces.
+ *
+ * Loopback, point-to-point and /31 or /32 networks are skipped. The visitor
+ * can receive the same address from more than one interface.
+ * @param visitor Callback, required.
+ * @param context Optional caller context.
+ * @return HAL_OK, including an empty list, HAL_EINVAL for a NULL visitor,
+ *         HAL_ENOMEM, HAL_EIO or the first error returned by the visitor.
+ */
+hal_status_t
+hal_net_host_visit_ipv4_broadcasts(hal_net_ipv4_broadcast_visitor_t visitor,
+                                   void *context);
+#endif
+
 /**
  * @brief Return address-family capabilities of the selected runtime backend.
  *

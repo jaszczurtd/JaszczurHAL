@@ -838,14 +838,16 @@ nothing there.
 
 Relative Pico SDK paths and `--project-config` start at the checkout on the
 Pico SDK path and at the working directory on STM32, as the runners read
-them. The build directory must lie below `<root>/.build`, and it may never be
-the file system root, the checkout or its parent, even through a `.build`
-link. By default it is
+them. An explicit build directory can use `<root>/.build` or a subdirectory
+of an absolute `JH_MANAGED_BUILD_ROOT` outside the checkout. The command guards
+the file system root, the checkout and its parent against cleanup.
+By default the output directory is
 `.build/static/<target>/<board>`, or `.build/static/<target>/<key>` when the
 configuration directory holds `device_tree.json` (see `jh library key`).
 Before CMake runs, the command prepares the managed components through
-`scripts/ensure_*.sh` (on Windows through the component manager those scripts
-start). Progress and CMake output go to stdout, or to stderr with `--json`.
+`scripts/ensure_*.sh` (on Windows through the component manager). On Windows
+the Pico SDK build uses the picotool installed by `runmefirst.ps1` on `PATH`.
+Progress and CMake output go to stdout, or to stderr with `--json`.
 A board that contradicts a device tree, or an assembly or variant without
 one, exits with 2. A failed child process passes on its exit code, and other
 errors exit with 1.

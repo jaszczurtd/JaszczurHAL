@@ -481,7 +481,11 @@ repozytorium.
 
 ### `scripts/build_esp_idf.py`
 
-Kompiluje, sprawdza i wgrywa projekty korzystające z ESP-IDF. Obsługuje konfiguracje, w których deskryptor płytki wybiera `esp-idf` jako dostawcę środowiska. `jh esp build` i `jh esp artifacts` (`scripts/jh`) wykonują akcje `build` i `artifacts` z tymi samymi opcjami, wynikami i diagnostyką. Akcja kompilacji w VS Code i skrypt kompilujący przykłady używają tego samego backendu przez `jh compile`. Polecenie kompilacji biblioteki wywołuje backend bezpośrednio. Ten skrypt zachowuje akcję `flash` i pozostaje wzorcem obu natywnych akcji do czasu wycofania. Oba czytają listy źródeł i zależności komponentów z `config/tooling/esp_idf_components.json`. Akcje:
+`jh esp build` kompiluje firmware, a `jh esp artifacts` ponownie go sprawdza.
+VS Code i dispatcher przykładów używają tego samego backendu przez `jh compile`.
+Runner bibliotek wywołuje backend bezpośrednio. `scripts/build_esp_idf.py flash`
+sprawdza i wgrywa gotowy build. Narzędzia do kompilacji i wgrywania czytają
+listy źródeł i zależności komponentów z `config/tooling/esp_idf_components.json`.
 
 | Akcja | Zachowanie |
 |---|---|
@@ -489,7 +493,7 @@ Kompiluje, sprawdza i wgrywa projekty korzystające z ESP-IDF. Obsługuje konfig
 | `artifacts` | Ponownie waliduje dotychczasowe wyniki kompilacji i zapisuje deterministyczny manifest `jh_esp_idf_artifacts.json` bez kompilowania projektu; build z device tree uruchamia jedynie ponownie próby ABI w kompilatorze. |
 | `flash` | Ponownie sprawdza dotychczasowe wyniki kompilacji, wymaga `--port` i uruchamia flashowanie ESP-IDF z pełnym zestawem obrazów i przesunięć. Następnie sprawdza log flashowania i manifest. |
 
-Procesy ESP-IDF uruchamiane przez obie akcje dostają `TMPDIR` wskazujący na
+Procesy ESP-IDF uruchamiane przy kompilacji lub wgrywaniu dostają `TMPDIR` wskazujący na
 `tmp/` w katalogu builda; runner opróżnia ten katalog przed ich startem i usuwa
 go po zakończeniu. Kconfgen z ESP-IDF przy każdej konfiguracji zostawia w
 katalogu tymczasowym pusty `kconfgen_tmp*.old`; takie pliki znikają razem z
@@ -497,8 +501,9 @@ przebiegiem, zamiast gromadzić się w systemowym katalogu tymczasowym.
 
 `--project` jest wymagane. `--target` domyślnie to `esp32s3`; jego deskryptor
 targetu wybiera `waveshare-esp32-s3-zero`, gdy pominięto `--board`.
-`--output` musi pozostać poniżej katalogu głównego `.build` projektu lub
-repozytorium. Powtarzalne argumenty `--source` zastępują automatyczne
+`--output` może wskazać podkatalog `.build` projektu lub repozytorium albo
+podkatalog bezwzględnej ścieżki `JH_MANAGED_BUILD_ROOT` poza oboma drzewami
+źródeł. Powtarzalne argumenty `--source` zastępują automatyczne
 wykrywanie; w przeciwnym razie skrypt uwzględnia obsługiwane pliki w
 katalogu głównym projektu i rekurencyjnie pod `src/`. Powtarzalne
 `--include-dir` i `--link-library` dodają katalogi nagłówków dla aplikacji
@@ -536,8 +541,7 @@ Zapisuje uporządkowane obrazy flash i skróty; artefakty kompilacji; dane
 targetu, płytki, funkcji, partycji i `sdkconfig`; wersję/commit ESP-IDF;
 rzeczywiste wersje kompilatora, CMake, Ninja, IDF Python i esptool; oraz
 skrót pliku `tools.json` właściwy dla wybranej wersji.
-`scripts/build_esp_idf_phase0.py` jest adapterem zgodności, który przekazuje
-głównemu skryptowi starsze argumenty projektów testowych.
+Projekt testowy fazy 0 zbudujesz poleceniem `scripts/jh esp build --root . --project tests/fixtures/esp_idf_phase0 --source main/phase0_main.c --name jh_esp_idf_phase0`.
 
 ### `scripts/build_rp_pico_parity_fixtures.sh`
 
@@ -962,9 +966,7 @@ macierz kompilacji montaż × wariant zwracaną przez `project_config.py`.
 Korzystają z niego `jh-vscode`, dispatcher przykładów, linter funkcji
 oraz obsługa bibliotek w VS Code.
 
-Polecenie `build-key <katalog> <montaż> [żądania...]` wypisuje nazwę katalogu
-kompilacji biblioteki w postaci `<montaż albo "auto">/<16 cyfr szesnastkowych>`.
-Runnery bibliotek biorą tę samą nazwę z `jh library key`; testy porównują oba wyniki.
+Runnery bibliotek pobierają nazwę katalogu kompilacji z `jh library key`.
 
 ### `scripts/device_tree_check.py`
 
@@ -979,7 +981,8 @@ i wymienione w nim bindingi projektu.
 
 Udostępnia innym skryptom sprawdzone dane platform i płytek z `boards/`. Korzystają z niego `jh-vscode`, generatory projektów i narzędzia obsługujące przykłady. Moduł nie ma własnego rejestru; źródłem danych pozostają deskryptory.
 
-Dwa polecenia służą skryptom budującym biblioteki: `target-facts <target>` wypisuje dane kompilacji jednej platformy jako wiersze `KLUCZ=WARTOŚĆ`, a `list-targets` wypisuje wszystkie platformy, dla których istnieje skrypt budujący bibliotekę, razem ze środowiskiem kompilacji (`provider`) i statusem. Oba wywołuje `build_link_library.sh`.
+`build_link_library.sh` wybiera runner przez `jh target facts`, a dostępne
+targety wyświetla przez `jh target list`.
 
 ### Schematy sprzętu i typy komponentów
 

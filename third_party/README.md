@@ -156,8 +156,7 @@ Python, esptool, and ESP-IDF tool-registry provenance. The default output is
 `<project>/.build/esp-idf/<target>/<board>/`; `--output` may select another
 directory below the project or repository `.build` root.
 
-`scripts/build_esp_idf_phase0.py` remains a thin compatibility wrapper around
-the Python runner for the isolated Phase 0 fixture. Project and CI builds use
+Project, fixture, and CI builds use
 `jh esp build`; `scripts/build_esp_idf.py` keeps the flash action. ESP32-S3 includes baseline system/sync/GPIO/ADC/
 serial/simple-PWM/timer backends. Its feature-resolved component graph adds
 UART, I2C controller/target, SPI, PWM_FREQ, RMT/RGB, PCNT, stack-guard

@@ -290,6 +290,20 @@ wybiera `HAL_HOST_REAL_TIME`, a w Windows linkuje `ws2_32`. Narzędzie podnosi
 statyczne limity na swoim targecie biblioteki, na przykład
 `target_compile_definitions(my_tool_hal PUBLIC HAL_WEBSOCKET_MAX_PAYLOAD_SIZE=8192u)`.
 
+Aby wysłać rozgłoszenie IPv4, przypisz gniazdo UDP do lokalnego portu i
+wywołaj `hal_udp_socket_set_broadcast_ex(socket, true)` przed wysłaniem.
+`hal_net_host_visit_ipv4_broadcasts()` przekazuje do callbacku adresy
+rozgłoszeniowe aktywnych interfejsów IPv4. Skopiuj endpoint w callbacku,
+jeśli chcesz go użyć później, i ustaw port przed przekazaniem do
+`hal_udp_socket_sendto_ex()`. Gdy żaden interfejs nie obsługuje
+rozgłaszania, funkcja nie wywołuje callbacku.
+
+`hal_net_host_visit_ipv4_interfaces()` przekazuje do callbacku każdy
+przypisany adres IPv4 aktywnego interfejsu i jego maskę podsieci. Lista
+obejmuje też pętlę zwrotną i łącza punkt-punkt. Adres i maska są liczbami
+w kolejności bajtów hosta. Wyrażenie `address & netmask` daje adres podsieci.
+Skopiuj rekord, jeśli chcesz go użyć po powrocie z callbacku.
+
 Różnice względem urządzenia:
 
 - Łączem sieciowym zarządza system operacyjny. Funkcje `hal_wifi` zwracają

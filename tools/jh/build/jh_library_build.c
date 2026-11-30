@@ -128,10 +128,11 @@ static const char *environment(build_t *b, const char *name,
   return result;
 }
 
-/* jh_resolve_build_output: the requested directory, or default_relative
- * below <root>/.build, which must contain the result. NULL when outside. */
+/* The default stays under <root>/.build. An explicit path can also use a
+ * child of the host's configured build root. */
 static const char *build_output(build_t *b, const char *requested,
-                                const char *default_relative) {
+                                const char *default_relative,
+                                bool allow_host_root) {
   const char *build_root = canonical(
       b, text(b, JH_PARTS(jh_span(b->options->root), jh_span("/.build"))));
   const char *resolved;
@@ -146,7 +147,18 @@ static const char *build_output(build_t *b, const char *requested,
                                       jh_span(requested))));
   if (!ok(b))
     return NULL;
-  return jh_build_inside(resolved, build_root) ? resolved : NULL;
+  if (jh_build_inside(resolved, build_root))
+    return resolved;
+  if (!allow_host_root)
+    return NULL;
+  const char *managed = environment(b, "JH_MANAGED_BUILD_ROOT", "");
+  if (!absolute(managed))
+    return NULL;
+  managed = canonical(b, managed);
+  const char *checkout = canonical(b, b->options->root);
+  return ok(b) && jh_build_external_output(resolved, managed, checkout)
+             ? resolved
+             : NULL;
 }
 
 static bool same_path(const char *a, const char *b) {
@@ -616,12 +628,14 @@ static const char *static_output(build_t *b, bool tree, const char *config,
   const char *output =
       build_output(b, o->output,
                    text(b, JH_PARTS(jh_span("static/"), jh_span(o->target),
-                                    jh_span("/"), jh_span(key))));
+                                    jh_span("/"), jh_span(key))),
+                   true);
   if (!ok(b))
     return NULL;
   if (output == NULL) {
     (void)die(b, JH_PARTS(jh_span("Build output must be inside "),
-                          jh_span(o->root), jh_span("/.build")));
+                          jh_span(o->root),
+                          jh_span("/.build or below JH_MANAGED_BUILD_ROOT")));
     return NULL;
   }
   return safe_output(b, output) ? output : NULL;
@@ -662,7 +676,7 @@ static bool pico_sdk(build_t *b, jh_library_build_result_t *result,
       rooted(b, o->project_config != NULL ? o->project_config : "");
   if (!ok(b))
     return false;
-  picotool_build = build_output(b, picotool_build, "tools/picotool");
+  picotool_build = build_output(b, picotool_build, "tools/picotool", false);
   if (picotool_build == NULL)
     return die(b, JH_PARTS(jh_span("picotool build output must be inside "),
                            jh_span(root), jh_span("/.build")));
@@ -700,6 +714,26 @@ static bool pico_sdk(build_t *b, jh_library_build_result_t *result,
       static_output(b, path == 0, config, true, default_board, &board);
   if (output == NULL)
     return false;
+  const char *picotool_executable = "";
+#ifdef _WIN32
+  if (o->picotool_dir == NULL && o->picotool_build_dir == NULL) {
+    jb_string_t found = {0};
+    jh_failure_t lookup = {0};
+    jh_failure_init(&lookup);
+    if (storage(b, jb_string_init(&found, jb_heap_allocator()))) {
+      const hal_status_t status =
+          jh_process_executable("picotool", o->base, false, &found, &lookup);
+      if (status == HAL_OK)
+        picotool_executable = text(b, JH_PARTS(jh_string_span(&found)));
+      else if (status != HAL_ENOENT)
+        (void)storage(b, status);
+    }
+    jh_failure_destroy(&lookup);
+    jb_string_destroy(&found);
+    if (!ok(b))
+      return false;
+  }
+#endif
   jb_vector_t args = {0}, defines = {0};
   bool success_path = false;
   if (!storage(b, jh_list_init(&args)) || !storage(b, jh_list_init(&defines)))
@@ -714,20 +748,24 @@ static bool pico_sdk(build_t *b, jh_library_build_result_t *result,
   (void)push(b, &args, JH_PARTS(jh_span(sdk)));
   if (!ensure(b, "ensure_pico_sdk.sh", "pico-sdk", &args))
     goto done;
-  jh_list_destroy(&args);
-  if (!storage(b, jh_list_init(&args)))
-    goto done;
-  (void)push(b, &args, JH_PARTS(jh_span("--enable")));
-  (void)push(b, &args, JH_PARTS(jh_span("--repo-root")));
-  (void)push(b, &args, JH_PARTS(jh_span(root)));
-  (void)push(b, &args, JH_PARTS(jh_span("--picotool-dir")));
-  (void)push(b, &args, JH_PARTS(jh_span(picotool)));
-  (void)push(b, &args, JH_PARTS(jh_span("--build-dir")));
-  (void)push(b, &args, JH_PARTS(jh_span(picotool_build)));
-  (void)push(b, &args, JH_PARTS(jh_span("--sdk-dir")));
-  (void)push(b, &args, JH_PARTS(jh_span(sdk)));
-  if (!ensure(b, "ensure_picotool.sh", "picotool", &args))
-    goto done;
+  if (picotool_executable[0] == '\0') {
+    jh_list_destroy(&args);
+    if (!storage(b, jh_list_init(&args)))
+      goto done;
+    (void)push(b, &args, JH_PARTS(jh_span("--enable")));
+    (void)push(b, &args, JH_PARTS(jh_span("--repo-root")));
+    (void)push(b, &args, JH_PARTS(jh_span(root)));
+    (void)push(b, &args, JH_PARTS(jh_span("--picotool-dir")));
+    (void)push(b, &args, JH_PARTS(jh_span(picotool)));
+    (void)push(b, &args, JH_PARTS(jh_span("--build-dir")));
+    (void)push(b, &args, JH_PARTS(jh_span(picotool_build)));
+    (void)push(b, &args, JH_PARTS(jh_span("--sdk-dir")));
+    (void)push(b, &args, JH_PARTS(jh_span(sdk)));
+    if (!ensure(b, "ensure_picotool.sh", "picotool", &args))
+      goto done;
+    picotool_executable = text(
+        b, JH_PARTS(jh_span(picotool_build), jh_span("/picotool" HOST_EXE)));
+  }
   if (o->freertos) {
     jh_list_destroy(&args);
     if (!storage(b, jh_list_init(&args)))
@@ -769,8 +807,6 @@ static bool pico_sdk(build_t *b, jh_library_build_result_t *result,
     (void)push(b, &args,
                JH_PARTS(jh_span("-DJH_RP_PICO_BUILD_CORE1_PROBE=OFF")));
   }
-  const char *picotool_executable =
-      text(b, JH_PARTS(jh_span(picotool_build), jh_span("/picotool" HOST_EXE)));
   if (ok(b) && !executable(picotool_executable)) {
     (void)die(b, JH_PARTS(jh_span("picotool executable not found: "),
                           jh_span(picotool_executable)));

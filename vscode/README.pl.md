@@ -246,9 +246,10 @@ błędem, zanim uzyskają dostęp do portów szeregowych, dysków BOOTSEL lub
 artefaktów builda.
 
 Projekty firmware dla RP i STM32 korzystają z `toolchain: "cmake"` oraz
-wspólnej konfiguracji JaszczurHAL dla wielu targetów. `jh-vscode` rozstrzyga
-aktywny target i płytkę, konfiguruje CMake, a następnie uruchamia utrzymywane
-targety CMake dla firmware:
+wspólnej konfiguracji JaszczurHAL dla wielu targetów. `jh-vscode` wywołuje
+`jh compile` dla buildów release, debug i bazy poleceń kompilacji. Gdy
+wgrywanie obsługuje target CMake, `jh compile --configure-only` przygotowuje
+wybrane drzewo builda, a `jh-vscode` uruchamia w nim target wgrywania.
 
 ```text
 firmware
@@ -257,7 +258,7 @@ firmware_upload
 firmware_compile_db
 ```
 
-Domyślnie `jh-vscode` konfiguruje CMake z generatorem Ninja, eksportuje bazę
+Domyślnie `jh compile` konfiguruje CMake z generatorem Ninja, eksportuje bazę
 poleceń kompilacji i jawnie przekazuje aktualnie używany interpreter Pythona.
 Wygenerowane i zmigrowane projekty ustawiają `cmake.sourceDir` w
 `.vscode/jaszczurhal.project.json` na wspólną konfigurację obsługującą wiele

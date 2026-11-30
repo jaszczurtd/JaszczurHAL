@@ -14,6 +14,10 @@
 #include "hal/network/jh_network_runtime.h"
 #include "hal/system/hal_sync.h"
 
+#if defined(HAL_NETWORK_BACKEND_HOST)
+#include "hal/network/native_sockets/jh_native_sockets.h"
+#endif
+
 static jh_network_handle_slot_t s_slots[HAL_UDP_SOCKET_MAX_INSTANCES];
 static jh_network_handle_pool_t s_pool = {};
 static hal_mutex_t s_mutex = NULL;
@@ -140,6 +144,21 @@ bool hal_udp_socket_bind(hal_udp_socket_t socket,
                          const hal_net_endpoint_t *local) {
   return hal_status_to_bool(hal_udp_socket_bind_ex(socket, local));
 }
+
+#if defined(HAL_NETWORK_BACKEND_HOST)
+hal_status_t hal_udp_socket_set_broadcast_ex(hal_udp_socket_t socket,
+                                             bool enabled) {
+  jh_network_handle_lease_t lease = {};
+  const hal_status_t acquire_status = acquire_socket(socket, &lease);
+  if (acquire_status != HAL_OK) {
+    return jh_net_public_handle_status(acquire_status);
+  }
+  const hal_status_t status =
+      jh_native_sockets_udp_set_broadcast(lease.backend_token, enabled);
+  finish_socket_operation(&lease);
+  return status;
+}
+#endif
 
 hal_status_t hal_udp_socket_sendto_ex(hal_udp_socket_t socket, const void *data,
                                       size_t len,

@@ -3063,6 +3063,7 @@ add_hal_test(test_hal_websocket)
 # The host network backend over the build machine's loopback interface.
 add_executable(test_hal_host_network
     test_hal_host_network.cpp
+    test_hal_host_udp.c
     ${CMAKE_SOURCE_DIR}/src/utils/unity.c
 )
 target_compile_definitions(test_hal_host_network PRIVATE

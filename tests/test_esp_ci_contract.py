@@ -84,8 +84,8 @@ def require_esp_cache(body: str, context: str) -> None:
         "third_party/esp-idf",
         "~/.espressif",
         "hashFiles('third_party/esp_idf_version.conf', "
-        "'security/esp_idf_tools.json', 'scripts/component_manager.py', 'scripts/build_esp_idf.py', "
-        "'tools/jh/build/jh_esp_build.c', 'config/tooling/esp_idf_components.json')",
+        "'security/esp_idf_tools.json', 'scripts/component_manager.py', "
+        "'tools/jh/build/jh_esp_*.c', 'config/tooling/esp_idf_components.json')",
     ):
         require(fragment in body, f"{context} ESP-IDF cache is missing {fragment!r}")
     require(
@@ -217,7 +217,7 @@ for fragment in (
     '"${LOG_ROOT}/jh_esp32s3_phase3.log"',
     '"${GATE_BUILD_ROOT}/esp-idf/esp32-gamepad"',
     '"${LOG_ROOT}/jh_esp32_gamepad.log"',
-    "scripts/build_esp32_lib.sh",
+    '"${JH_EXECUTABLE}" library build --root "${SCRIPT_DIR}"',
     "--target esp32s3",
     "--all-features",
     '"${GATE_BUILD_ROOT}/link-libraries/esp32s3"',

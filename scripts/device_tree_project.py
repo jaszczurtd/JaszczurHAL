@@ -1,25 +1,16 @@
-#!/usr/bin/env python3
 """What the tools read from a configuration directory with device_tree.json.
 
 The assemblies of the file are the only targets and boards such a project
 builds for. This module lists them, picks one by the rules every tool shares
-(an explicit choice first, then the stored ones in order), evaluates the
-project configuration with each assembly's jh_hardware.h and names the build
-directory of a library configured from the directory.
-
-build-key  prints <assembly or "auto">/<16 hex digits> for a library build
-           directory: the configuration directory, variant and requests
-           select it, so independent projects never share a build.
+(an explicit choice first, then the stored ones in order), and evaluates the
+project configuration with each assembly's jh_hardware.h.
 """
 
 from __future__ import annotations
 
-import argparse
 import dataclasses
-import hashlib
 import json
 from pathlib import Path
-import sys
 import tempfile
 from typing import Any, Iterable, Sequence
 
@@ -212,27 +203,3 @@ def builds(config_dir: Path, targets: dict[str, Any]) -> list[Any]:
                     continue
                 result.append(dataclasses.replace(build, assembly=item["name"]))
     return result
-
-
-def build_key(config_dir: Path, assembly: str, requests: Sequence[str] = ()) -> str:
-    """``<assembly or "auto">/<16 hex digits>`` naming a library build of the
-    directory: the directory, the assembly and the variant and requests
-    (``requests`` in any order) select it, so edits rebuild in place."""
-    text = "\0".join([Path(config_dir).resolve().as_posix(), assembly, *sorted(requests)])
-    return f"{assembly or 'auto'}/{hashlib.sha256(text.encode()).hexdigest()[:16]}"
-
-
-def main(argv: Sequence[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    commands = parser.add_subparsers(dest="command", required=True)
-    key = commands.add_parser("build-key", help="print the library build directory key")
-    key.add_argument("config_dir", type=Path)
-    key.add_argument("assembly")
-    key.add_argument("requests", nargs="*")
-    args = parser.parse_args(argv)
-    print(build_key(args.config_dir, args.assembly, args.requests))
-    return 0
-
-
-if __name__ == "__main__":
-    sys.exit(main())

@@ -26,6 +26,11 @@ size_t jh_build_prefix_length(const char *path, const char *parent);
 /** True when path is parent or lies below it (jh_build_prefix_length). */
 bool jh_build_inside(const char *path, const char *parent);
 
+/** True for a strict child of an external managed root, outside the source
+ * tree. All three paths are absolute and normalized. */
+bool jh_build_external_output(const char *path, const char *managed_root,
+                              const char *source_root);
+
 /** The string at root.a.b of a descriptor (a and b may be NULL to stop
  * earlier), or an empty span when it is missing or not a string. */
 jb_json_span_t jh_build_descriptor_text(jb_json_tree_view_t root, const char *a,

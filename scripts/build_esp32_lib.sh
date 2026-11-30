@@ -33,7 +33,7 @@ Options:
   -p, --project-config DIR Directory containing hal_project_config.h
   -D KEY=VALUE             Extra HAL compile definition (repeatable)
   --idf-dir PATH           Externally managed ESP-IDF checkout
-  -o, --output DIR         Build directory below .build/
+  -o, --output DIR         Build directory below .build/ or JH_MANAGED_BUILD_ROOT
                            (default: .build/static/<target>/<board>, or
                            .build/static/<target>/<assembly>/<key> with a
                            device tree)

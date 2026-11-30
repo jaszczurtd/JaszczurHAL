@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build, validate, and flash a JaszczurHAL ESP-IDF firmware project."""
+"""Validate and flash a JaszczurHAL ESP-IDF firmware project."""
 
 from __future__ import annotations
 
@@ -37,7 +37,6 @@ PROJECT_CONFIG_JSON_NAME = "jh_esp_idf_project.json"
 TOOLCHAIN_PROVENANCE_NAME = "jh_esp_idf_toolchain.json"
 SUPPLY_CHAIN_SNAPSHOT = "security/esp_idf_tools.json"
 SDKCONFIG_DEFAULTS_NAME = "sdkconfig.defaults"
-SDKCONFIG_DEFAULTS_STAMP_NAME = "sdkconfig.defaults.sha256"
 DEFAULT_TARGET = "esp32s3"
 DEFAULT_BOARD = "waveshare-esp32-s3-zero"
 EXPORT_KEY = re.compile(r"^[A-Z][A-Z0-9_]*$")
@@ -202,12 +201,28 @@ def resolve_build_dir(
         candidate = project_dir / candidate
     resolved = candidate.resolve(strict=False)
     allowed_roots = (project_build_root, repository_build_root)
-    if any(resolved == root for root in allowed_roots) or not any(
-        _inside(resolved, root) for root in allowed_roots
+    source_roots = (repo_root.resolve(), project_dir.resolve())
+    allowed = any(_inside(resolved, root) for root in allowed_roots)
+    managed = Path(os.environ.get("JH_MANAGED_BUILD_ROOT", ""))
+    if not allowed and requested and managed.is_absolute():
+        managed = managed.resolve(strict=False)
+        allowed = (
+            resolved != managed
+            and _inside(resolved, managed)
+            and all(
+                not _inside(source, managed) and not _inside(resolved, source)
+                for source in source_roots
+            )
+        )
+    if (
+        not allowed
+        or resolved in allowed_roots
+        or any(_inside(source, resolved) for source in source_roots)
     ):
         roots = ", ".join(str(root) for root in allowed_roots)
         raise EspIdfError(
-            f"Build directory must be below a managed .build root ({roots}): "
+            f"Build directory must be below a managed .build root ({roots}) "
+            "or below JH_MANAGED_BUILD_ROOT: "
             f"{resolved}"
         )
     return resolved
@@ -1645,62 +1660,6 @@ def _project_config_contract(
     }
 
 
-def _discard_stale_sdkconfig(
-    build_dir: Path, generated_dir: Path, sdkconfig_defaults: Sequence[Path]
-) -> None:
-    """Remove the build's sdkconfig when the defaults it came from changed.
-
-    ESP-IDF applies sdkconfig.defaults only to options the existing sdkconfig
-    does not set yet, so a changed default (another feature set, variant or
-    project default) would otherwise keep the old value. The sdkconfig is
-    derived from the defaults alone, and the next build regenerates it.
-    """
-    digest = hashlib.sha256()
-    for path in sdkconfig_defaults:
-        digest.update(_canonical_path(path).as_posix().encode("utf-8") + b"\0")
-        digest.update(path.read_bytes() + b"\0")
-    stamp = generated_dir / SDKCONFIG_DEFAULTS_STAMP_NAME
-    current = digest.hexdigest()
-    previous = stamp.read_text(encoding="utf-8").strip() if stamp.is_file() else ""
-    sdkconfig = build_dir / "sdkconfig"
-    if previous != current and sdkconfig.exists():
-        sdkconfig.unlink()
-    stamp.write_text(current + "\n", encoding="utf-8")
-
-
-def materialize_build_inputs(
-    repo_root: Path,
-    project_dir: Path,
-    build_dir: Path,
-    model: Mapping[str, Any],
-) -> Path:
-    repo_root = _canonical_path(repo_root)
-    project_dir = _canonical_path(project_dir)
-    build_dir = _canonical_path(build_dir)
-    generated_dir = build_dir / GENERATED_DIR_NAME
-    generated_dir.mkdir(parents=True, exist_ok=True)
-    generate_board_inputs(generated_dir, model, configured_abi_command(build_dir, model))
-
-    generated_defaults = generated_dir / SDKCONFIG_DEFAULTS_NAME
-    generated_defaults.write_text(
-        _render_sdkconfig_defaults(model), encoding="utf-8"
-    )
-    sdkconfig_defaults = _project_sdkconfig_defaults(project_dir, build_dir)
-    _discard_stale_sdkconfig(build_dir, generated_dir, sdkconfig_defaults)
-    (generated_dir / PROJECT_CONFIG_CMAKE_NAME).write_text(
-        _render_project_cmake(model, sdkconfig_defaults), encoding="utf-8"
-    )
-
-    project_config = _project_config_contract(
-        project_dir, build_dir, model, sdkconfig_defaults
-    )
-    (generated_dir / PROJECT_CONFIG_JSON_NAME).write_text(
-        json.dumps(project_config, indent=2, sort_keys=True) + "\n",
-        encoding="utf-8",
-    )
-    return generated_dir
-
-
 # The HAL component source whose compile command a device tree build
 # measures its ABI and struct layout with.
 ABI_SOURCE_NAME = "jh_link_contract_definition.c"
@@ -1764,18 +1723,6 @@ def abi_compile_command(build_dir: Path) -> list[str]:
                 command.append(argument)
         return command
     raise EspIdfError(f"{database} has no compile command for {source}")
-
-
-def configured_abi_command(build_dir: Path, model: Mapping[str, Any]) -> list[str]:
-    """The HAL compile command of the last configure of a device tree build,
-    so an unchanged build writes the same files; none before the first
-    configure, whose finalize then runs again before anything compiles."""
-    if model.get("deviceTree") is None or not (build_dir / "compile_commands.json").is_file():
-        return []
-    try:
-        return abi_compile_command(build_dir)
-    except EspIdfError:
-        return []
 
 
 def generate_board_inputs(directory: Path, model: Mapping[str, Any], compiler: Sequence[str] = ()) -> None:
@@ -2410,25 +2357,15 @@ def _idf_environment(
     return build_environment
 
 
-def idf_command(
+def idf_flash_command(
     idf_dir: Path,
     environment: Mapping[str, str],
     project_template: Path,
     build_dir: Path,
     idf_target: str,
-    action: str,
     *,
-    port: str = "",
+    port: str,
 ) -> list[str]:
-    if action == "build":
-        # idf.py configures below; CMake forwards the job limit to Ninja.
-        command = ["cmake", "--build", str(build_dir)]
-        jobs = environment.get("CMAKE_BUILD_PARALLEL_LEVEL", "")
-        if jobs:
-            if not re.fullmatch(r"[1-9][0-9]*", jobs):
-                raise EspIdfError("CMAKE_BUILD_PARALLEL_LEVEL must be a positive integer")
-            command.extend(("--parallel", jobs))
-        return command
     command = [
         str(idf_python(environment)),
         str(idf_dir / "tools/idf.py"),
@@ -2447,40 +2384,31 @@ def idf_command(
         key = f"CMAKE_{language}_COMPILER_LAUNCHER"
         if key in environment:
             command.extend(("-D", f"{key}={environment[key]}"))
-    if action == "flash":
-        command.extend(("-p", port))
-    command.append(action)
+    command.extend(("-p", port, "flash"))
     return command
 
 
-def run_idf(
+def run_idf_flash(
     repo_root: Path,
     build_dir: Path,
     idf_dir: Path,
     idf_target: str,
     environment: Mapping[str, str],
-    action: str,
     *,
-    port: str = "",
+    port: str,
 ) -> None:
     project_template = repo_root / "cmake/esp-idf/project"
-    command = idf_command(
+    command = idf_flash_command(
         idf_dir,
         environment,
         project_template,
         build_dir,
         idf_target,
-        action,
         port=port,
     )
     build_dir.mkdir(parents=True, exist_ok=True)
-    log_name = FLASH_LOG_NAME if action == "flash" else LOG_NAME
-    log_path = build_dir / log_name
+    log_path = build_dir / FLASH_LOG_NAME
     build_environment = _idf_environment(environment, build_dir)
-    if action == "build" and environment.get("CMAKE_BUILD_PARALLEL_LEVEL"):
-        # The bootloader is an ExternalProject occupying one parent job.
-        # Its nested cmake --build must not start another full job pool.
-        build_environment["CMAKE_BUILD_PARALLEL_LEVEL"] = "1"
     # kconfgen of ESP-IDF leaves an empty kconfgen_tmp*.old beside each
     # temporary file it writes. Temporary files of the IDF processes stay in
     # the build directory and go when the run ends.
@@ -2500,7 +2428,7 @@ def run_idf(
             errors="replace",
         )
     except OSError as error:
-        log = f"Cannot start ESP-IDF {action}: {error}\n"
+        log = f"Cannot start ESP-IDF flash: {error}\n"
         log_path.write_text(log, encoding="utf-8")
         print(log, end="", flush=True)
         raise EspIdfError(log.rstrip()) from error
@@ -2511,7 +2439,7 @@ def run_idf(
     print(log, end="", flush=True)
     if completed.returncode:
         raise EspIdfError(
-            f"ESP-IDF {action} failed with exit code {completed.returncode}"
+            f"ESP-IDF flash failed with exit code {completed.returncode}"
         )
 
 
@@ -2563,8 +2491,11 @@ def prepare_feature_dependencies(
 
 
 def create_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("build", "flash", "artifacts"))
+    parser = argparse.ArgumentParser(
+        description=__doc__,
+        epilog="Use jh esp build and jh esp artifacts for builds and build validation.",
+    )
+    parser.add_argument("action", choices=("flash",))
     parser.add_argument("--project", type=Path, required=True)
     parser.add_argument(
         "--repo-root", type=Path, default=Path(__file__).resolve().parents[1]
@@ -2604,7 +2535,6 @@ def create_parser() -> argparse.ArgumentParser:
         help="Compile definition of a static library build",
     )
     parser.add_argument("--port", default="")
-    parser.add_argument("--clean", action="store_true")
     parser.add_argument(
         "--all-features",
         action="store_true",
@@ -2623,7 +2553,6 @@ def main(argv: Sequence[str] | None = None) -> int:
     arguments = create_parser().parse_args(argv)
     repo_root = arguments.repo_root.expanduser().resolve()
     build_dir: Path | None = None
-    build_environment: Mapping[str, str] | None = None
     stage = "resolve-project"
     try:
         project_dir = resolve_project_dir(arguments.project)
@@ -2658,12 +2587,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             model.get("buildKey") or model["board"],
         )
         stage = "validate-command"
-        if arguments.action != "build" and arguments.clean:
-            raise EspIdfError("--clean is supported only by the build action")
-        if arguments.action == "flash" and not arguments.port:
+        if not arguments.port:
             raise EspIdfError("The flash action requires --port")
-        if arguments.action != "flash" and arguments.port:
-            raise EspIdfError("--port is supported only by the flash action")
 
         stage = "load-version-pin"
         config = _pin_config(repo_root)
@@ -2673,70 +2598,18 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
 
         stage = "prepare-feature-dependencies"
-        prepare_feature_dependencies(
-            repo_root, model, verify_only=arguments.action != "build"
-        )
+        prepare_feature_dependencies(repo_root, model, verify_only=True)
+        stage = "clear-failure-diagnostic"
+        _clear_failure_diagnostic(build_dir)
 
-        if arguments.action == "build":
-            if arguments.clean and build_dir.exists():
-                stage = "clean-build-directory"
-                shutil.rmtree(build_dir)
-            stage = "clear-failure-diagnostic"
-            _clear_failure_diagnostic(build_dir)
-            stage = "materialize-build-inputs"
-            materialize_build_inputs(repo_root, project_dir, build_dir, model)
-        else:
-            stage = "clear-failure-diagnostic"
-            _clear_failure_diagnostic(build_dir)
-
-        if arguments.action in {"build", "flash"}:
-            directory_override = arguments.idf_dir or os.environ.get(
-                "JH_ESP_IDF_DIR", ""
-            )
-            stage = f"prepare-sdk-for-{arguments.action}"
-            idf_dir = prepare_sdk(repo_root, directory_override)
-            stage = f"export-{arguments.action}-environment"
-            build_environment = exported_environment(idf_dir)
-
-        if arguments.action == "build":
-            stage = "idf-configure"
-            run_idf(
-                repo_root,
-                build_dir,
-                idf_dir,
-                model["idfTarget"],
-                build_environment,
-                "reconfigure",
-            )
-            if model.get("deviceTree") is not None:
-                # The configured build names the flags the HAL compiles
-                # with; finalize measures their ABI before anything compiles.
-                stage = "device-tree-abi"
-                generate_board_inputs(
-                    build_dir / GENERATED_DIR_NAME, model, abi_compile_command(build_dir)
-                )
-            stage = "idf-build"
-            run_idf(
-                repo_root,
-                build_dir,
-                idf_dir,
-                model["idfTarget"],
-                build_environment,
-                "build",
-            )
-            stage = "toolchain-provenance"
-            collect_toolchain_provenance(
-                idf_dir,
-                build_environment,
-                build_dir,
-                repo_root=repo_root,
-                idf_version=config["ESP_IDF_VERSION"],
-                idf_commit=config["ESP_IDF_REF"],
-                idf_target=model["idfTarget"],
-            )
+        directory_override = arguments.idf_dir or os.environ.get("JH_ESP_IDF_DIR", "")
+        stage = "prepare-sdk-for-flash"
+        idf_dir = prepare_sdk(repo_root, directory_override)
+        stage = "export-flash-environment"
+        build_environment = exported_environment(idf_dir)
 
         stage = "artifact-validation"
-        manifest = validate_artifacts(
+        validate_artifacts(
             repo_root,
             project_dir,
             build_dir,
@@ -2746,39 +2619,37 @@ def main(argv: Sequence[str] | None = None) -> int:
             build_environment=build_environment,
         )
 
-        if arguments.action == "flash":
-            stage = "idf-flash"
-            run_idf(
-                repo_root,
-                build_dir,
-                idf_dir,
-                model["idfTarget"],
-                build_environment,
-                "flash",
-                port=arguments.port,
-            )
-            stage = "validate-flash-log"
-            _validate_clean_build_log(build_dir / FLASH_LOG_NAME)
-            stage = "post-flash-toolchain-provenance"
-            collect_toolchain_provenance(
-                idf_dir,
-                build_environment,
-                build_dir,
-                repo_root=repo_root,
-                idf_version=config["ESP_IDF_VERSION"],
-                idf_commit=config["ESP_IDF_REF"],
-                idf_target=model["idfTarget"],
-            )
-            stage = "post-flash-artifact-validation"
-            manifest = validate_artifacts(
-                repo_root,
-                project_dir,
-                build_dir,
-                model,
-                idf_version=config["ESP_IDF_VERSION"],
-                idf_commit=config["ESP_IDF_REF"],
-                build_environment=build_environment,
-            )
+        stage = "idf-flash"
+        run_idf_flash(
+            repo_root,
+            build_dir,
+            idf_dir,
+            model["idfTarget"],
+            build_environment,
+            port=arguments.port,
+        )
+        stage = "validate-flash-log"
+        _validate_clean_build_log(build_dir / FLASH_LOG_NAME)
+        stage = "post-flash-toolchain-provenance"
+        collect_toolchain_provenance(
+            idf_dir,
+            build_environment,
+            build_dir,
+            repo_root=repo_root,
+            idf_version=config["ESP_IDF_VERSION"],
+            idf_commit=config["ESP_IDF_REF"],
+            idf_target=model["idfTarget"],
+        )
+        stage = "post-flash-artifact-validation"
+        manifest = validate_artifacts(
+            repo_root,
+            project_dir,
+            build_dir,
+            model,
+            idf_version=config["ESP_IDF_VERSION"],
+            idf_commit=config["ESP_IDF_REF"],
+            build_environment=build_environment,
+        )
     except (
         OSError,
         ValueError,
@@ -2789,9 +2660,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         _report_failure(stage, error, build_dir)
         return 1
 
-    verb = "flashed" if arguments.action == "flash" else "verified"
     print(
-        f"ESP-IDF {verb}: {manifest['target']}:{manifest['board']} with "
+        f"ESP-IDF flashed: {manifest['target']}:{manifest['board']} with "
         f"{len(manifest['flashImages'])} flash images in {build_dir}"
     )
     return 0

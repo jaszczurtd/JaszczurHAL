@@ -32,13 +32,6 @@ def require(condition: bool, message: str) -> None:
         raise AssertionError(message)
 
 
-require(runtime.cmake_generator({}) == "Ninja", "Ninja is not the default generator")
-require(
-    runtime.cmake_generator({"cmake": {"generator": "Unix Makefiles"}})
-    == "Unix Makefiles",
-    "explicit generator override was ignored",
-)
-
 esp32s3_tooling = tooling_target_registry(ROOT)["esp32s3"]
 require(
     esp32s3_tooling["provider"] == "esp-idf"
@@ -125,8 +118,7 @@ with tempfile.TemporaryDirectory(prefix="jh-esp32s3-config-dump-") as temporary_
 with tempfile.TemporaryDirectory(prefix="jh build env spacje ") as temporary_text:
     temporary = Path(temporary_text)
     project = temporary / "Projekt modułu" / "firmware module"
-    source = project / "cmake source"
-    source.mkdir(parents=True)
+    project.mkdir(parents=True)
     state_path = temporary / "host environment.json"
     build_root = temporary / "b"
     tools_root = temporary / "narzędzia hosta"
@@ -172,47 +164,21 @@ with tempfile.TemporaryDirectory(prefix="jh build env spacje ") as temporary_tex
         ),
         encoding="utf-8",
     )
-    config = {
-        "toolchain": "cmake",
-        "target": "rp2040",
-        "board": "pico",
-        "cmake": {
-            "sourceDir": str(source),
-            "cache": {
-                "JH_EXTRA_INCLUDES": f"{project / 'include one'};{project / 'include two'}",
-                "JH_EXTRA_SOURCES": (
-                    r"C:\development\Fiesta\src\common\fiesta_app_entry.cpp;"
-                    r"D:\consumer path\extra.cpp"
-                ),
-                "JH_USB_PRODUCT": "Fiesta board with spaces",
-            },
-        },
-    }
-    captured: list[tuple[list[str], dict[str, str] | None]] = []
-
-    def fake_run(command, *, verbose=False, environment=None):
-        del verbose
-        Path(command[command.index("-B") + 1]).mkdir(parents=True, exist_ok=True)
-        captured.append((list(command), environment))
-        return 0
+    config = {"toolchain": "cmake", "target": "rp2040", "board": "pico"}
 
     with mock.patch.dict(
         os.environ,
         {
             "JH_TEST_WINDOWS_HOST": "1",
             "JH_WINDOWS_HOST_ENVIRONMENT": str(state_path),
-            # The prepared jh host CLI, as the examples dispatcher passes it:
-            # the simulated Windows CMake cannot run the bootstrap here.
-            "JH_EXECUTABLE": sys.executable,
         },
         clear=False,
-    ), mock.patch.object(runtime, "run_command", side_effect=fake_run):
+    ):
         build_dir = runtime.get_cmake_build_dir(config, project)
         require(
             runtime.path_within(build_dir, build_root),
             "native Windows CMake build escaped the short managed build root",
         )
-        require(runtime.configure_cmake_project(config, project) == 0, "configure failed")
         require(
             runtime.objdump_program(config) == str(arm_objdump),
             "verified GNU Arm objdump was ignored",
@@ -240,64 +206,6 @@ with tempfile.TemporaryDirectory(prefix="jh build env spacje ") as temporary_tex
             "RP2040 OpenOCD target config changed",
         )
 
-    command, environment = captured[0]
-    require(command[0] == tools["cmake"], "verified CMake executable was ignored")
-    require(command[command.index("-G") + 1] == "Ninja", "Ninja was not selected")
-    require(
-        f"-DCMAKE_MAKE_PROGRAM={tools['ninja']}" in command,
-        "verified Ninja executable was not passed to CMake",
-    )
-    require(
-        f"-DPython3_EXECUTABLE={Path(sys.executable).resolve()}" in command,
-        "the running verified Python interpreter was not passed to CMake",
-    )
-    require(
-        f"-DJH_PICOTOOL_EXECUTABLE={tools['picotool']}" in command,
-        "resolved Windows picotool was not passed to CMake",
-    )
-    require(
-        any(item.startswith("-DJH_EXTRA_INCLUDES=") and ";" in item for item in command),
-        "CMake list cache value was split into multiple process arguments",
-    )
-    require(
-        (
-            "-DJH_EXTRA_SOURCES=C:/development/Fiesta/src/common/"
-            "fiesta_app_entry.cpp;D:/consumer path/extra.cpp"
-        )
-        in command,
-        "Windows paths in CMake cache values were not normalized",
-    )
-    require(
-        "-DJH_USB_PRODUCT=Fiesta board with spaces" in command,
-        "cache value containing spaces was split or dropped",
-    )
-    require(environment is not None, "resolved tool directories were omitted from PATH")
-    require(
-        str(tools_root) in environment["PATH"],
-        "resolved tool directory was omitted from the CMake environment",
-    )
-    stm_config = {
-        "target": "stm32g474",
-        "identity": {
-            "enabled": True,
-            "usbManufacturer": "Jaszczur",
-            "usbProduct": "Fiesta board with spaces",
-        },
-    }
-    require(
-        not any(
-            item.startswith("-DJH_USB_")
-            for item in runtime.cmake_cache_args(stm_config, project)
-        ),
-        "RP-only USB identity cache values leaked into the STM32 recipe",
-    )
-    require(
-        not any(
-            item.startswith("-DJH_PICOTOOL_EXECUTABLE=")
-            for item in runtime.platform_cmake_cache_args(stm_config)
-        ),
-        "RP-only picotool cache value leaked into the STM32 recipe",
-    )
 
 with tempfile.TemporaryDirectory(prefix="jh Linux debug tools ") as temporary_text:
     temporary = Path(temporary_text)
@@ -342,27 +250,6 @@ with tempfile.TemporaryDirectory(prefix="jh Linux debug tools ") as temporary_te
             runtime.debug_tool_paths({"target": "rp2350-arm"}) is None,
             "an incomplete RP2350 OpenOCD installation was accepted",
         )
-
-with mock.patch.dict(os.environ, {
-    "CMAKE_C_COMPILER_LAUNCHER": "C:/cache tools/ccache.exe",
-    "CMAKE_CXX_COMPILER_LAUNCHER": "C:/cache tools/ccache.exe",
-}):
-    launcher_args = runtime.platform_cmake_cache_args({"target": "stm32g474"})
-    for language in ("C", "CXX"):
-        require(f"-DCMAKE_{language}_COMPILER_LAUNCHER=C:/cache tools/ccache.exe" in launcher_args,
-                "an existing CMake configuration can ignore the selected compiler cache")
-
-if sys.platform != "win32":
-    linux_args = runtime.platform_cmake_cache_args({"target": "rp2040"})
-    require(
-        any(
-            item.endswith("/.build/tools/picotool/picotool")
-            for item in linux_args
-            if item.startswith("-DJH_PICOTOOL_EXECUTABLE=")
-        ),
-        "Linux picotool executable path was not resolved by the runtime",
-    )
-
 
 def write_esp_idf_artifacts(build_dir: Path) -> None:
     files = {

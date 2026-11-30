@@ -138,7 +138,7 @@ target_sources(JaszczurHAL PRIVATE
     "${JH_BOARD_GENERATED_DIR}/jh_link_contract_definition.c")
 target_include_directories(JaszczurHAL PUBLIC "${JH_BOARD_GENERATED_DIR}")
 include("${JH_ROOT}/cmake/jh_library_package.cmake")
-jh_add_library_package(JaszczurHAL "${SRC}")
+jh_add_library_package(JaszczurHAL "${SRC}" BEARSSL_TARGET jh_bearssl_rp_pico)
 
 option(JH_RP_PICO_BUILD_ARTIFACT_PROBE
     "Build a minimal link probe and produce ELF/BIN/UF2 artifacts" ON)

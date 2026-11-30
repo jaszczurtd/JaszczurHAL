@@ -33,10 +33,26 @@ def load_module(name: str, path: Path):
 
 
 esp_idf = load_module("jh_build_esp_idf", SCRIPTS / "build_esp_idf.py")
-phase0 = load_module(
-    "jh_build_esp_idf_phase0", SCRIPTS / "build_esp_idf_phase0.py"
-)
 PIN = esp_idf._pin_config(ROOT)
+
+
+def materialize_flash_fixture(project: Path, build: Path, model: dict[str, Any]) -> Path:
+    # Flash validation compares these generated records with the current inputs.
+    generated = build / esp_idf.GENERATED_DIR_NAME
+    generated.mkdir(parents=True, exist_ok=True)
+    esp_idf.generate_board_inputs(generated, model)
+    (generated / esp_idf.SDKCONFIG_DEFAULTS_NAME).write_text(
+        esp_idf._render_sdkconfig_defaults(model), encoding="utf-8"
+    )
+    defaults = esp_idf._project_sdkconfig_defaults(project, build)
+    (generated / esp_idf.PROJECT_CONFIG_CMAKE_NAME).write_text(
+        esp_idf._render_project_cmake(model, defaults), encoding="utf-8"
+    )
+    contract = esp_idf._project_config_contract(project, build, model, defaults)
+    (generated / esp_idf.PROJECT_CONFIG_JSON_NAME).write_text(
+        json.dumps(contract, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+    )
+    return generated
 
 
 def supply_chain_contract():
@@ -230,7 +246,7 @@ class ProjectModelTests(unittest.TestCase):
             self.assertEqual([canonical_archive], resolved["projectLinkLibraries"])
 
             build_dir = project / ".build/esp-idf/esp32s3/waveshare-esp32-s3-zero"
-            generated = esp_idf.materialize_build_inputs(ROOT, project, build_dir, resolved)
+            generated = materialize_flash_fixture(project, build_dir, resolved)
             cmake = (generated / esp_idf.PROJECT_CONFIG_CMAKE_NAME).read_text(encoding="utf-8")
             for name, path in (
                 ("JH_ESP_IDF_PROJECT_EXTRA_INCLUDE_DIRS", canonical_headers),
@@ -459,7 +475,7 @@ class ArtifactTests(unittest.TestCase):
         build_dir = (
             project / ".build/esp-idf/esp32s3/waveshare-esp32-s3-zero"
         )
-        esp_idf.materialize_build_inputs(ROOT, project, build_dir, model)
+        materialize_flash_fixture(project, build_dir, model)
         contract = supply_chain_contract()
         esptool = next(
             item
@@ -559,26 +575,6 @@ class ArtifactTests(unittest.TestCase):
             encoding="utf-8",
         )
         return project, build_dir, model
-
-    def test_changed_sdkconfig_defaults_regenerate_the_sdkconfig(self) -> None:
-        # ESP-IDF keeps every option an existing sdkconfig already sets, so a
-        # changed default only takes effect once the sdkconfig is rebuilt.
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            project, build_dir, model = self._fixture(
-                root, sdkconfig_defaults="CONFIG_LOG_DEFAULT_LEVEL_INFO=y\n"
-            )
-            sdkconfig = build_dir / "sdkconfig"
-            sdkconfig.write_text("CONFIG_LOG_DEFAULT_LEVEL_INFO=y\n", encoding="utf-8")
-
-            esp_idf.materialize_build_inputs(ROOT, project, build_dir, model)
-            self.assertTrue(sdkconfig.is_file(), "unchanged defaults keep it")
-
-            (project / "sdkconfig.defaults").write_text(
-                "CONFIG_LOG_DEFAULT_LEVEL_WARN=y\n", encoding="utf-8"
-            )
-            esp_idf.materialize_build_inputs(ROOT, project, build_dir, model)
-            self.assertFalse(sdkconfig.exists(), "changed defaults discard it")
 
     def test_manifest_is_relocatable_and_complete(self) -> None:
         with tempfile.TemporaryDirectory(prefix="jh-esp-artifacts-") as text:
@@ -1248,13 +1244,10 @@ class AbiCommandTests(unittest.TestCase):
             build_dir = self.database(Path(text), [{"directory": "/", "file": "/main.c", "command": "cc -c main.c"}])
             with self.assertRaisesRegex(esp_idf.EspIdfError, "has no compile command"):
                 esp_idf.abi_compile_command(build_dir)
-            model = {"deviceTree": {}}
-            # Before the first configure the build finalizes without a compiler.
-            self.assertEqual([], esp_idf.configured_abi_command(build_dir, model))
 
 
 class CommandContractTests(unittest.TestCase):
-    def _run_mocked_main(self, root: Path, action: str, model=None, run_idf=None):
+    def _run_mocked_flash(self, root: Path):
         project = root / "project"
         build_dir = root / ".build/esp-idf/firmware"
         environment = {
@@ -1262,7 +1255,7 @@ class CommandContractTests(unittest.TestCase):
             "IDF_PYTHON_ENV_PATH": str(root / "python"),
             "PATH": "/idf/tools",
         }
-        model = model or {
+        model = {
             "target": "esp32s3",
             "board": "waveshare-esp32-s3-zero",
             "idfTarget": "esp32s3",
@@ -1273,7 +1266,7 @@ class CommandContractTests(unittest.TestCase):
             "flashImages": [{"path": "firmware.bin"}],
         }
         arguments = [
-            action,
+            "flash",
             "--project",
             str(project),
             "--repo-root",
@@ -1281,8 +1274,7 @@ class CommandContractTests(unittest.TestCase):
             "--output",
             str(build_dir),
         ]
-        if action == "flash":
-            arguments.extend(("--port", "/dev/ttyACM0"))
+        arguments.extend(("--port", "/dev/ttyACM0"))
         with (
             mock.patch.object(
                 esp_idf, "resolve_project_dir", return_value=project
@@ -1306,7 +1298,6 @@ class CommandContractTests(unittest.TestCase):
                 },
             ),
             mock.patch.object(esp_idf, "prepare_feature_dependencies"),
-            mock.patch.object(esp_idf, "materialize_build_inputs"),
             mock.patch.object(
                 esp_idf, "prepare_sdk", return_value=root / "idf"
             ),
@@ -1315,7 +1306,7 @@ class CommandContractTests(unittest.TestCase):
                 "exported_environment",
                 return_value=environment,
             ),
-            mock.patch.object(esp_idf, "run_idf", run_idf or mock.Mock()) as run_idf,
+            mock.patch.object(esp_idf, "run_idf_flash") as run_idf,
             mock.patch.object(esp_idf, "_validate_clean_build_log"),
             mock.patch.object(esp_idf, "collect_toolchain_provenance"),
             mock.patch.object(
@@ -1326,49 +1317,15 @@ class CommandContractTests(unittest.TestCase):
             result = esp_idf.main(arguments)
         return result, environment, run_idf, validate
 
-    def test_a_device_tree_build_measures_the_abi_after_configure(self) -> None:
-        # The configured build names the HAL compile command; finalize runs
-        # with it before anything compiles.
-        with tempfile.TemporaryDirectory(prefix="jh-esp-main-") as text:
-            root = Path(text)
-            calls = mock.Mock()
-            command = ["/idf/xtensa-esp32s3-elf-gcc", "-mlongcalls"]
-            model = {"target": "esp32s3", "board": "waveshare-esp32-s3-zero",
-                     "idfTarget": "esp32s3", "deviceTree": {}}
-            with (
-                mock.patch.object(esp_idf, "abi_compile_command", return_value=command),
-                mock.patch.object(esp_idf, "generate_board_inputs", calls.generate),
-            ):
-                result, _, run_idf, _ = self._run_mocked_main(root, "build", model, calls.run_idf)
-            self.assertEqual(result, 0)
-            self.assertEqual(["reconfigure", "build"],
-                             [call.args[5] for call in run_idf.call_args_list])
-            names = [call[0] for call in calls.mock_calls]
-            self.assertEqual(["run_idf", "generate", "run_idf"], names)
-            self.assertEqual(command, calls.generate.call_args.args[2])
-
-    def test_main_passes_exported_environment_to_artifact_validation(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="jh-esp-main-") as text:
-            result, environment, run_idf, validate = self._run_mocked_main(
-                Path(text), "build"
-            )
-            self.assertEqual(result, 0)
-            self.assertIs(run_idf.call_args.args[4], environment)
-            self.assertIs(
-                validate.call_args.kwargs["build_environment"], environment
-            )
-
     def test_main_exports_environment_before_pre_flash_validation(self) -> None:
         with tempfile.TemporaryDirectory(prefix="jh-esp-main-") as text:
-            result, environment, run_idf, validate = self._run_mocked_main(
-                Path(text), "flash"
-            )
+            result, environment, run_idf, validate = self._run_mocked_flash(Path(text))
             self.assertEqual(result, 0)
             self.assertEqual(validate.call_count, 2)
             for call in validate.call_args_list:
                 self.assertIs(call.kwargs["build_environment"], environment)
             self.assertIs(run_idf.call_args.args[4], environment)
-            self.assertEqual(run_idf.call_args.args[5], "flash")
+            self.assertEqual(run_idf.call_args.kwargs["port"], "/dev/ttyACM0")
 
     def test_run_idf_preserves_merged_output_and_failure_log(self) -> None:
         with tempfile.TemporaryDirectory(prefix="jh-esp-run-") as text:
@@ -1386,22 +1343,22 @@ class CommandContractTests(unittest.TestCase):
                 with self.assertRaisesRegex(
                     esp_idf.EspIdfError, "failed with exit code 7"
                 ):
-                    esp_idf.run_idf(
+                    esp_idf.run_idf_flash(
                         root,
                         build_dir,
                         root / "idf",
                         "esp32s3",
                         environment,
-                        "build",
+                        port="/dev/ttyACM0",
                     )
 
             self.assertEqual(
-                (build_dir / esp_idf.LOG_NAME).read_text(encoding="utf-8"),
+                (build_dir / esp_idf.FLASH_LOG_NAME).read_text(encoding="utf-8"),
                 "configure\ncompile\n",
             )
             self.assertIs(run.call_args.kwargs["stdout"], subprocess.PIPE)
-            self.assertEqual(run.call_args.args[0], ["cmake", "--build", str(build_dir), "--parallel", "3"])
-            self.assertEqual(run.call_args.kwargs["env"]["CMAKE_BUILD_PARALLEL_LEVEL"], "1")
+            self.assertEqual(run.call_args.args[0][-3:], ["-p", "/dev/ttyACM0", "flash"])
+            self.assertEqual(run.call_args.kwargs["env"]["CMAKE_BUILD_PARALLEL_LEVEL"], "3")
             self.assertEqual(environment["CMAKE_BUILD_PARALLEL_LEVEL"], "3")
             self.assertIs(run.call_args.kwargs["stderr"], subprocess.STDOUT)
             self.assertEqual(run.call_args.kwargs["encoding"], "utf-8")
@@ -1438,9 +1395,9 @@ class CommandContractTests(unittest.TestCase):
                     esp_idf.subprocess, "run", side_effect=idf_process
                 ), mock.patch("builtins.print"):
                     try:
-                        esp_idf.run_idf(
+                        esp_idf.run_idf_flash(
                             root, build_dir, root / "idf", "esp32s3",
-                            environment, "reconfigure",
+                            environment, port="/dev/ttyACM0",
                         )
                     except esp_idf.EspIdfError:
                         self.assertEqual(returncode, 2)
@@ -1452,9 +1409,9 @@ class CommandContractTests(unittest.TestCase):
                 esp_idf.subprocess, "run", side_effect=OSError("unavailable")
             ), mock.patch("builtins.print"):
                 with self.assertRaises(esp_idf.EspIdfError):
-                    esp_idf.run_idf(
+                    esp_idf.run_idf_flash(
                         root, build_dir, root / "idf", "esp32s3",
-                        environment, "build",
+                        environment, port="/dev/ttyACM0",
                     )
             self.assertFalse(temporary.exists())
 
@@ -1469,19 +1426,19 @@ class CommandContractTests(unittest.TestCase):
                 side_effect=OSError("executable unavailable"),
             ), mock.patch("builtins.print"):
                 with self.assertRaisesRegex(
-                    esp_idf.EspIdfError, "Cannot start ESP-IDF build"
+                    esp_idf.EspIdfError, "Cannot start ESP-IDF flash"
                 ):
-                    esp_idf.run_idf(
+                    esp_idf.run_idf_flash(
                         root,
                         build_dir,
                         root / "idf",
                         "esp32s3",
                         environment,
-                        "build",
+                        port="/dev/ttyACM0",
                     )
             self.assertIn(
                 "executable unavailable",
-                (build_dir / esp_idf.LOG_NAME).read_text(encoding="utf-8"),
+                (build_dir / esp_idf.FLASH_LOG_NAME).read_text(encoding="utf-8"),
             )
 
     def test_failure_report_records_stage(self) -> None:
@@ -1642,55 +1599,24 @@ class CommandContractTests(unittest.TestCase):
                 provenance["supplyChain"], contract["provenance"]
             )
 
-    def test_idf_commands_expose_build_and_port_qualified_flash(self) -> None:
-        environment = {"IDF_PYTHON_ENV_PATH": "/idf/python"}
-        build = esp_idf.idf_command(
-            Path("/idf"),
-            environment,
-            Path("/template"),
-            Path("/build"),
-            "esp32s3",
-            "build",
-        )
-        flash = esp_idf.idf_command(
-            Path("/idf"),
-            environment,
-            Path("/template"),
-            Path("/build"),
-            "esp32s3",
-            "flash",
+    def test_port_qualified_flash_command_preserves_configure_inputs(self) -> None:
+        environment = {
+            "IDF_PYTHON_ENV_PATH": "/idf/python",
+            "CMAKE_C_COMPILER_LAUNCHER": "C:/cache tools/ccache.exe",
+        }
+        flash = esp_idf.idf_flash_command(
+            Path("/idf"), environment, Path("/template"), Path("/build"), "esp32s3",
             port="/dev/ttyACM0",
         )
-        self.assertEqual(build, ["cmake", "--build", str(Path("/build"))])
         self.assertEqual(flash[-3:], ["-p", "/dev/ttyACM0", "flash"])
-        configure = esp_idf.idf_command(
-            Path("/idf"), {**environment, "CMAKE_C_COMPILER_LAUNCHER": "C:/cache tools/ccache.exe"},
-            Path("/template"), Path("/build"), "esp32s3", "reconfigure"
-        )
-        self.assertEqual(configure[-1], "reconfigure")
-        self.assertIn("CMAKE_EXPORT_COMPILE_COMMANDS=ON", configure)
-        self.assertIn("CMAKE_C_COMPILER_LAUNCHER=C:/cache tools/ccache.exe", configure)
-        for jobs in ("0", "-1", "four", "2;echo"):
-            with self.subTest(jobs=jobs), self.assertRaisesRegex(esp_idf.EspIdfError, "positive integer"):
-                esp_idf.idf_command(
-                    Path("/idf"), {**environment, "CMAKE_BUILD_PARALLEL_LEVEL": jobs},
-                    Path("/template"), Path("/build"), "esp32s3", "build",
-                )
+        self.assertIn("CMAKE_EXPORT_COMPILE_COMMANDS=ON", flash)
+        self.assertIn("CMAKE_C_COMPILER_LAUNCHER=C:/cache tools/ccache.exe", flash)
 
-    def test_phase0_wrapper_only_forwards_to_production_runner(self) -> None:
+    def test_phase0_fixture_uses_generated_build_inputs(self) -> None:
         fixture = ROOT / "tests/fixtures/esp_idf_phase0"
         self.assertFalse((fixture / "CMakeLists.txt").exists())
         self.assertFalse((fixture / "main/CMakeLists.txt").exists())
         self.assertFalse((fixture / "sdkconfig.defaults").exists())
-        with mock.patch.object(phase0.build_esp_idf, "main", return_value=0) as main:
-            result = phase0.main(
-                ["--repo-root", str(ROOT), "--artifacts-only"]
-            )
-        self.assertEqual(result, 0)
-        forwarded = main.call_args.args[0]
-        self.assertEqual(forwarded[0], "artifacts")
-        self.assertIn("main/phase0_main.c", forwarded)
-        self.assertIn("jh_esp_idf_phase0", forwarded)
 
     def test_templates_use_neutral_generated_contract(self) -> None:
         component = (

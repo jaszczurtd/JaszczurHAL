@@ -1,0 +1,13 @@
+{
+    "project": "Device tree library fixture",
+    "toolchain": "cmake",
+    "buildDir": "${jhRoot}/.build/gate/libraries/${target}/device-tree-firmware/artifacts",
+    "cmakeBuildDir": "${buildDir}/cmake",
+    "cmake": {
+        "sourceDir": "${jhRoot}/cmake/jh_firmware_project",
+        "cache": {
+            "JH_ARTIFACT_DIR": "${buildDir}",
+            "JH_PROJECT_DIR": "${project}"
+        }
+    }
+}

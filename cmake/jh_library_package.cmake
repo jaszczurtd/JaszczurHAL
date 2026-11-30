@@ -1,6 +1,7 @@
 include_guard(GLOBAL)
 
-# jh_add_library_package(<library target> <HAL source dir> [ARCHIVE_NAME <name>])
+# jh_add_library_package(<library target> <HAL source dir>
+#     [ARCHIVE_NAME <name>] [BEARSSL_TARGET <target>])
 #
 # The headers of one static library build next to the archive
 # (<build>/include/generated, refreshed on every configure) and its installation: public HAL headers, the
@@ -9,7 +10,7 @@ include_guard(GLOBAL)
 # and final JSON and a relocatable jh_hardware_config.cmake. Files the other
 # mode left there are removed, so a package never mixes two builds.
 function(jh_add_library_package LIBRARY SOURCE_DIR)
-    cmake_parse_arguments(PARSE_ARGV 2 _JH_LP "" "ARCHIVE_NAME" "")
+    cmake_parse_arguments(PARSE_ARGV 2 _JH_LP "" "ARCHIVE_NAME;BEARSSL_TARGET" "")
     set(_jh_lp_headers
         "${JH_BOARD_GENERATED_DIR}/jh_board_config.h"
         "${JH_BOARD_GENERATED_DIR}/jh_link_contract.h")
@@ -55,6 +56,22 @@ function(jh_add_library_package LIBRARY SOURCE_DIR)
     else()
         install(TARGETS ${LIBRARY} ARCHIVE DESTINATION lib)
     endif()
+    set(_jh_lp_bearssl_name libjh_bearssl.a)
+    set(_jh_lp_has_bearssl FALSE)
+    if(TARGET "${_JH_LP_BEARSSL_TARGET}")
+        set(_jh_lp_has_bearssl TRUE)
+        install(FILES "$<TARGET_FILE:${_JH_LP_BEARSSL_TARGET}>"
+            DESTINATION lib RENAME "${_jh_lp_bearssl_name}")
+        install(FILES
+            "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../third_party/BearSSL/LICENSE.txt"
+            DESTINATION share/JaszczurHAL/licenses RENAME BearSSL.txt)
+    else()
+        install(CODE [[
+            file(REMOVE
+                "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/lib/libjh_bearssl.a"
+                "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/share/JaszczurHAL/licenses/BearSSL.txt")
+        ]])
+    endif()
     install(DIRECTORY "${SOURCE_DIR}/" DESTINATION include
         FILES_MATCHING
         PATTERN "*.h"
@@ -62,7 +79,16 @@ function(jh_add_library_package LIBRARY SOURCE_DIR)
     install(FILES ${_jh_lp_headers} DESTINATION include/generated)
     install(FILES ${_jh_lp_share} DESTINATION share/JaszczurHAL/generated)
     if(JH_DEVICE_TREE_BUILD)
-        install(FILES "${JH_BOARD_GENERATED_DIR}/jh_hardware_package.cmake"
+        set(_jh_lp_record "${JH_BOARD_GENERATED_DIR}/jh_hardware_package.cmake")
+        if(_jh_lp_has_bearssl)
+            file(READ "${_jh_lp_record}" _jh_lp_install_record)
+            string(APPEND _jh_lp_install_record
+                "set(JH_HAL_PACKAGE_BEARSSL_LIBRARY \"\${JH_HAL_PACKAGE_PREFIX}/lib/${_jh_lp_bearssl_name}\")\n")
+            set(_jh_lp_record "${CMAKE_CURRENT_BINARY_DIR}/jh_hardware_package_install.cmake")
+            file(CONFIGURE OUTPUT "${_jh_lp_record}"
+                CONTENT "@_jh_lp_install_record@" @ONLY)
+        endif()
+        install(FILES "${_jh_lp_record}"
             DESTINATION share/JaszczurHAL/generated
             RENAME jh_hardware_config.cmake)
     endif()

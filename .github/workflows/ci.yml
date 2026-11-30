@@ -33,7 +33,7 @@ jobs:
           path: |
             third_party/esp-idf
             ~/.espressif
-          key: esp-idf-${{ runner.os }}-${{ hashFiles('third_party/esp_idf_version.conf', 'security/esp_idf_tools.json', 'scripts/component_manager.py', 'scripts/build_esp_idf.py', 'tools/jh/build/jh_esp_build.c', 'config/tooling/esp_idf_components.json') }}
+          key: esp-idf-${{ runner.os }}-${{ hashFiles('third_party/esp_idf_version.conf', 'security/esp_idf_tools.json', 'scripts/component_manager.py', 'tools/jh/build/jh_esp_*.c', 'config/tooling/esp_idf_components.json') }}
 
       - name: Cache authenticated Windows tools
         uses: actions/cache@v5
@@ -445,54 +445,45 @@ jobs:
           $toolDirs = $state.tools.PSObject.Properties |
             ForEach-Object { Split-Path -Parent $_.Value } |
             Select-Object -Unique
-          $env:Path = ($toolDirs -join ';') + ';' + $env:Path
+          $env:Path = (Split-Path -Parent $state.python) + ';' + ($toolDirs -join ';') + ';' + $env:Path
+          $env:JH_COMPONENT_PYTHON = $state.python
           $env:JH_MANAGED_BUILD_ROOT = $state.buildRoot
 
           $project = Join-Path $env:GITHUB_WORKSPACE 'stage5 consumer with spaces'
-          $build =Join-Path $state.buildRoot 'ci-static-${{ matrix.target }}'
-          if ('${{ matrix.target }}' -eq 'stm32g474') {
-            $source = Join-Path $env:GITHUB_WORKSPACE 'link_libraries\stm32_lib'
-          } else {
-            $source = Join-Path $env:GITHUB_WORKSPACE 'link_libraries\rp_pico_lib'
+          $build = Join-Path $state.buildRoot 'ci-static-${{ matrix.target }}'
+          $result = [IO.Path]::GetTempFileName()
+          try {
+            & $state.tools.cmake "-DJH_ROOT=$env:GITHUB_WORKSPACE" "-DJH_RESULT_FILE=$result" `
+              '-DJH_VERIFY_ONLY=ON' -P scripts/jh_bootstrap.cmake
+            if ($LASTEXITCODE -ne 0) { throw 'jh bootstrap verification failed.' }
+            $cli = (Get-Content -LiteralPath $result -Raw -Encoding UTF8).Trim()
+          } finally {
+            Remove-Item -LiteralPath $result
           }
+          $env:JH_EXECUTABLE = $cli
+          $env:JH_EXECUTABLE_ROOT = $env:GITHUB_WORKSPACE
+          $env:CMAKE_GENERATOR = 'Ninja'
+          $env:CMAKE_BUILD_TYPE = 'Release'
           $arguments = @(
-            '-S', $source,
-            '-B', $build,
-            '-G', 'Ninja',
-            "-DCMAKE_MAKE_PROGRAM=$($state.tools.ninja)",
-            "-DPython3_EXECUTABLE=$($state.python)",
-            "-DHAL_PROJECT_CONFIG_DIR=$project",
-            '-DJH_TARGET=${{ matrix.target }}',
-            '-DJH_ENABLE_ALL_FEATURES=ON',
-            '-DCMAKE_BUILD_TYPE=Release',
-            '-DCMAKE_EXPORT_COMPILE_COMMANDS=ON'
+            'library', 'build', '--root', $env:GITHUB_WORKSPACE,
+            '--target', '${{ matrix.target }}', '--project-config', $project,
+            '--all-features', '--library-only', '--clean', '--output', $build
           )
           if (-not '${{ matrix.deviceTree }}') {
-            # A device tree selects its assembly; the board is no second choice.
-            $arguments += '-DJH_BOARD=${{ matrix.board }}'
-          }
-          if ('${{ matrix.target }}' -eq 'stm32g474') {
-            $arguments += "-DCMAKE_TOOLCHAIN_FILE=$env:GITHUB_WORKSPACE\link_libraries\stm32_lib\toolchain_stm32g474.cmake"
-          } else {
-            $arguments += "-DPICO_SDK_PATH=$env:GITHUB_WORKSPACE\third_party\pico-sdk"
-            $arguments += "-DJH_PICOTOOL_EXECUTABLE=$($state.tools.picotool)"
-            $arguments += '-DJH_RP_PICO_BUILD_ARTIFACT_PROBE=OFF'
-            $arguments += '-DJH_RP_PICO_BUILD_CORE1_PROBE=OFF'
+            $arguments += @('--board', '${{ matrix.board }}')
           }
           if ('${{ matrix.target }}' -eq 'rp2350-riscv') {
-            $arguments += "-DPICO_TOOLCHAIN_PATH=$(Split-Path -Parent (Split-Path -Parent $state.tools.riscv))"
+            $arguments += @('--toolchain', (Split-Path -Parent (Split-Path -Parent $state.tools.riscv)))
           }
 
-          & $state.tools.cmake @arguments
-          if ($LASTEXITCODE -ne 0) { throw 'Static-library configure failed.' }
+          & $cli @arguments
+          if ($LASTEXITCODE -ne 0) { throw 'Static-library build failed.' }
           # VerifyGlobs.cmake is CMake code: a backslash of the Windows
           # configuration directory would read as an escape sequence there.
           if (Select-String -Path "$build\CMakeFiles\VerifyGlobs.cmake" `
               -Pattern '\' -SimpleMatch -Quiet) {
             throw 'VerifyGlobs.cmake holds a backslash path.'
           }
-          & $state.tools.cmake --build $build --target JaszczurHAL
-          if ($LASTEXITCODE -ne 0) { throw 'Static-library build failed.' }
           if (-not (Test-Path "$build\libJaszczurHAL.a" -PathType Leaf)) {
             throw 'Static-library archive is missing.'
           }
@@ -542,7 +533,7 @@ jobs:
           path: |
             third_party/esp-idf
             ~/.espressif
-          key: esp-idf-${{ runner.os }}-${{ hashFiles('third_party/esp_idf_version.conf', 'security/esp_idf_tools.json', 'scripts/component_manager.py', 'scripts/build_esp_idf.py', 'tools/jh/build/jh_esp_build.c', 'config/tooling/esp_idf_components.json') }}
+          key: esp-idf-${{ runner.os }}-${{ hashFiles('third_party/esp_idf_version.conf', 'security/esp_idf_tools.json', 'scripts/component_manager.py', 'tools/jh/build/jh_esp_*.c', 'config/tooling/esp_idf_components.json') }}
 
       # The NVD mirror is not always reachable. A daily cache keeps the full
       # download to one per day, and restore-keys hand the scan the last good

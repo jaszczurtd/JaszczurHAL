@@ -180,9 +180,11 @@ library_build = windows_steps["Build linkable static library with Ninja"]["run"]
 require(re.findall(r"^[ \t]*\$project = (.*)$", library_build, re.MULTILINE)
         == [f"Join-Path $env:GITHUB_WORKSPACE {consumer_dir}"],
         "the Windows library build must take its configuration from the path with spaces")
-windows_library_text = yaml.safe_dump(windows_library)
-require("-DJH_ENABLE_ALL_FEATURES=ON" in windows_library_text,
-        "the Windows library matrix does not enable all features")
+require(
+    "'library', 'build'" in library_build and "& $cli @arguments" in library_build
+    and "'--all-features', '--library-only'" in library_build,
+    "the Windows library matrix must build the all-features archive with jh",
+)
 require("tests/test_vscode_library_workspace.py" in yaml.safe_dump(WORKFLOW["jobs"]["windows-tooling"]),
         "Windows tooling CI does not validate the root VS Code workspace")
 
@@ -197,6 +199,10 @@ def stage_body(function: str) -> str:
 
 require("--all-features" in stage_body("build_library"),
         "the library stages do not enable all features")
+require('"${JH_EXECUTABLE}" library build --root' in stage_body("build_library"),
+        "the library stages must build the archive through jh")
+require('"${JH_EXECUTABLE}" compile --root' in stage_body("stage_library"),
+        "the library stages must build device tree firmware through jh")
 require('-e "${SCRIPT_DIR}/third_party/esp-idf/.git"' in stage_body("stage_security"),
         "the security stage runs without ESP-IDF")
 

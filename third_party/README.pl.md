@@ -170,10 +170,8 @@ CMake, Ninja, Pythona, esptool i rejestru narzędzi ESP-IDF. Domyślny katalog
 wyjściowy to `<project>/.build/esp-idf/<target>/<board>/`; `--output` może wybrać
 inny katalog poniżej `.build` projektu lub repozytorium.
 
-`scripts/build_esp_idf_phase0.py` pozostaje prostym wrapperem zachowującym
-zgodność ze skryptem Pythona dla izolowanego projektu testowego etapu 0.
-Kompilacje projektów i CI używają `jh esp build`; `scripts/build_esp_idf.py`
-zachowuje akcję wgrywania. ESP32-S3 obejmuje bazowe implementacje systemu,
+Projekty, konfiguracje testowe i CI kompilują się przez `jh esp build`.
+`scripts/build_esp_idf.py` obsługuje wgrywanie. ESP32-S3 obejmuje bazowe implementacje systemu,
 synchronizacji, GPIO, ADC, portu szeregowego, prostego PWM i timera. Graf
 komponentów wyznaczony na podstawie aktywnych funkcji dodaje UART, I2C w roli
 kontrolera lub targetu, SPI, PWM_FREQ, RMT/RGB, PCNT, konfigurację ochrony stosu,

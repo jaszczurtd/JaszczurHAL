@@ -1,5 +1,4 @@
 include_guard(GLOBAL)
-include("${CMAKE_CURRENT_LIST_DIR}/jh_python.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/jh_project_features.cmake")
 # An empty keyword value, such as VARIANT "" from the dispatcher, is an empty
 # string; every reader below tests it with STREQUAL "".
@@ -116,22 +115,6 @@ function(jh_project_config_tool OUT_VAR ROOT SCRATCH)
     file(STRINGS "${_jh_pt_result}" _jh_pt_lines LIMIT_COUNT 1 ENCODING UTF-8)
     _jh_tool_configure_depends("${ROOT}" "${_jh_pt_lines}")
     set(${OUT_VAR} "${_jh_pt_lines}" PARENT_SCOPE)
-endfunction()
-
-# jh_python_with_tool(<out-var> <JaszczurHAL root> <scratch dir>)
-#
-# The command that runs a HAL Python script with the jh host CLI
-# jh_project_config_tool() finds for root: Python under cmake -E env with
-# JH_EXECUTABLE and JH_EXECUTABLE_ROOT. Both together: an inherited
-# JH_EXECUTABLE_ROOT of another checkout would make the script reject the tool
-# and prepare one itself.
-function(jh_python_with_tool OUT_VAR ROOT SCRATCH)
-    jh_find_python(_jh_pw_python)
-    file(MAKE_DIRECTORY "${SCRATCH}")
-    jh_project_config_tool(_jh_pw_tool "${ROOT}" "${SCRATCH}")
-    set(${OUT_VAR}
-        "${CMAKE_COMMAND}" -E env "JH_EXECUTABLE=${_jh_pw_tool}"
-        "JH_EXECUTABLE_ROOT=${ROOT}" "${_jh_pw_python}" PARENT_SCOPE)
 endfunction()
 
 # Hand JH_PROJECT_CONFIG_VARIABLES, the variables it names,

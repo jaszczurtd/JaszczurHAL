@@ -34,6 +34,18 @@ typedef struct hal_udp_socket_impl_t *hal_udp_socket_t;
 hal_status_t hal_udp_socket_open_ex(hal_udp_socket_t *out_socket);
 hal_status_t hal_udp_socket_bind_ex(hal_udp_socket_t socket,
                                     const hal_net_endpoint_t *local);
+#if defined(HAL_NETWORK_BACKEND_HOST)
+/**
+ * @brief Allow or disallow sending IPv4 broadcasts from a host UDP socket.
+ * @param socket A bound UDP socket. Newly bound sockets start with broadcast
+ *        disabled.
+ * @param enabled True to enable broadcast sends.
+ * @return HAL_OK, HAL_EINVAL for an invalid or unbound socket,
+ *         HAL_EUNSUPPORTED for IPv6, or a native socket error.
+ */
+hal_status_t hal_udp_socket_set_broadcast_ex(hal_udp_socket_t socket,
+                                             bool enabled);
+#endif
 hal_status_t hal_udp_socket_sendto_ex(hal_udp_socket_t socket, const void *data,
                                       size_t len,
                                       const hal_net_endpoint_t *remote,

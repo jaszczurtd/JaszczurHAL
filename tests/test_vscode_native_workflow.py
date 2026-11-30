@@ -142,10 +142,6 @@ try:
         )
         require(config["identity"] == identity,
                 "target defaults overwrote an explicit project USB identity")
-        if identity["enabled"]:
-            arguments = workflow_runtime.cmake_cache_args(config, BOARD_PROJECT)
-            require(f"-DJH_USB_VID={int(identity['usbVid'], 16)}" in arguments, arguments)
-            require(f"-DJH_USB_PID={int(identity['usbPid'], 16)}" in arguments, arguments)
 finally:
     _manifest_path.write_text(_original_manifest, encoding="utf-8")
 
@@ -1075,7 +1071,7 @@ with tempfile.TemporaryDirectory(prefix="jh-vscode-feature-values-") as temp_dir
             [action, "--project", str(base_invalid)]
         )
         with mock.patch.object(
-            workflow_runtime, "configure_cmake_project"
+            workflow_runtime, "compile_firmware"
         ) as configure:
             with redirect_stderr(io.StringIO()) as stderr:
                 status = workflow_runtime.dispatch(args)

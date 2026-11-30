@@ -53,6 +53,9 @@ const jh_network_tcp_ops_t *jh_native_sockets_tcp_ops(void);
 #if defined(HAL_ENABLE_UDP)
 /** @brief UDP datagram operations of the shared socket pool. */
 const jh_network_udp_ops_t *jh_native_sockets_udp_ops(void);
+#if defined(HAL_NETWORK_BACKEND_HOST)
+hal_status_t jh_native_sockets_udp_set_broadcast(void *socket, bool enabled);
+#endif
 #endif
 
 /**

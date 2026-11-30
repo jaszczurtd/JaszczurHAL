@@ -16,6 +16,7 @@ function(jh_add_host_network_library TARGET_NAME)
     endif()
     set(_jh_src "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../src")
     add_library(${TARGET_NAME} STATIC
+        "${_jh_src}/hal/impl/.mock/host_ipv4_interfaces.c"
         "${_jh_src}/hal/impl/.mock/host_network_backend.cpp"
         "${_jh_src}/hal/impl/.mock/hal_serial.cpp"
         "${_jh_src}/hal/impl/.mock/hal_sync.cpp"

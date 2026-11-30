@@ -40,6 +40,14 @@ bool jh_build_inside(const char *path, const char *parent) {
   return jh_build_prefix_length(path, parent) != SIZE_MAX;
 }
 
+bool jh_build_external_output(const char *path, const char *managed_root,
+                              const char *source_root) {
+  return jh_build_inside(path, managed_root) &&
+         !jh_build_inside(managed_root, path) &&
+         !jh_build_inside(source_root, managed_root) &&
+         !jh_build_inside(path, source_root);
+}
+
 jb_json_span_t jh_build_descriptor_text(jb_json_tree_view_t root, const char *a,
                                         const char *b) {
   jb_json_tree_view_t value = a != NULL ? jh_json_field(root, a) : root;

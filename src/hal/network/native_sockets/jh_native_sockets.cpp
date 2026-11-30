@@ -222,6 +222,22 @@ int native_family(hal_net_family_t family) {
   return AF_UNSPEC;
 }
 
+hal_status_t open_descriptor(int family, int type, int protocol,
+                             jh_native_fd_t *out) {
+  const jh_native_fd_t descriptor = jh_native_socket(family, type, protocol);
+  if (descriptor == JH_NATIVE_FD_INVALID) {
+    return status_from_last_error(false, 0u);
+  }
+  if (jh_native_make_nonblocking(descriptor) != 0) {
+    const hal_status_t status = status_from_last_error(false, 0u);
+    (void)jh_native_close(descriptor);
+    return status;
+  }
+  *out = descriptor;
+  return HAL_OK;
+}
+
+#if defined(HAL_ENABLE_TCP)
 hal_status_t create_descriptor(NativeSocket *token, SocketKind kind, int family,
                                int type, int protocol) {
   if (token == nullptr || family == AF_UNSPEC) {
@@ -241,25 +257,15 @@ hal_status_t create_descriptor(NativeSocket *token, SocketKind kind, int family,
     hal_mutex_unlock(s_socket_pool_mutex);
     return status;
   }
-  const jh_native_fd_t descriptor = jh_native_socket(family, type, protocol);
-  if (descriptor == JH_NATIVE_FD_INVALID) {
-    const hal_status_t status = status_from_last_error(false, 0u);
-    hal_mutex_unlock(s_socket_pool_mutex);
-    return status;
+  const hal_status_t status =
+      open_descriptor(family, type, protocol, &token->descriptor);
+  if (status == HAL_OK) {
+    token->family = family;
   }
-  if (jh_native_make_nonblocking(descriptor) != 0) {
-    const hal_status_t status = status_from_last_error(false, 0u);
-    (void)jh_native_close(descriptor);
-    hal_mutex_unlock(s_socket_pool_mutex);
-    return status;
-  }
-  token->descriptor = descriptor;
-  token->family = family;
   hal_mutex_unlock(s_socket_pool_mutex);
-  return HAL_OK;
+  return status;
 }
 
-#if defined(HAL_ENABLE_TCP)
 hal_status_t adopt_descriptor(NativeSocket *token, SocketKind kind,
                               jh_native_fd_t descriptor, int family) {
   if (token == nullptr || descriptor == JH_NATIVE_FD_INVALID) {
@@ -364,7 +370,7 @@ hal_status_t open_token(SocketKind kind, void **out_token) {
 hal_status_t bind_token(NativeSocket *token, SocketKind kind,
                         const hal_net_endpoint_t *local, int type,
                         int protocol) {
-  if (!token_is_valid(token, kind) || local == nullptr) {
+  if (local == nullptr) {
     return HAL_EINVAL;
   }
   const hal_status_t ready = jh_native_sockets_require_ready();
@@ -378,19 +384,40 @@ hal_status_t bind_token(NativeSocket *token, SocketKind kind,
   if (status != HAL_OK) {
     return status;
   }
-  status = create_descriptor(token, kind, native_family(local->family), type,
-                             protocol);
+  status = ensure_pool();
   if (status != HAL_OK) {
     return status;
   }
-  if (kind == SocketKind::kTcpListener) {
-    jh_native_prepare_listener(token->descriptor);
+  const int family = native_family(local->family);
+  hal_mutex_lock(s_socket_pool_mutex);
+  if (!token_is_valid_locked(token, kind)) {
+    hal_mutex_unlock(s_socket_pool_mutex);
+    return HAL_EINVAL;
   }
-  return jh_native_bind(token->descriptor,
-                        reinterpret_cast<sockaddr *>(&address),
-                        address_length) == 0
-             ? HAL_OK
-             : status_from_last_error(false, 0u);
+  const bool already_bound = has_descriptor(token);
+  jh_native_fd_t descriptor = token->descriptor;
+  if (already_bound) {
+    status = token->family == family ? HAL_OK : HAL_ESTATE;
+  } else {
+    status = open_descriptor(family, type, protocol, &descriptor);
+  }
+  if (status == HAL_OK) {
+    if (kind == SocketKind::kTcpListener) {
+      jh_native_prepare_listener(descriptor);
+    }
+    if (jh_native_bind(descriptor, reinterpret_cast<sockaddr *>(&address),
+                       address_length) != 0) {
+      status = status_from_last_error(false, 0u);
+      if (!already_bound) {
+        (void)jh_native_close(descriptor);
+      }
+    } else if (!already_bound) {
+      token->descriptor = descriptor;
+      token->family = family;
+    }
+  }
+  hal_mutex_unlock(s_socket_pool_mutex);
+  return status;
 }
 
 #if defined(HAL_ENABLE_TCP)
@@ -878,6 +905,29 @@ extern "C" const jh_network_tcp_ops_t *jh_native_sockets_tcp_ops(void) {
 extern "C" const jh_network_udp_ops_t *jh_native_sockets_udp_ops(void) {
   return &s_udp_ops;
 }
+#if defined(HAL_NETWORK_BACKEND_HOST)
+extern "C" hal_status_t jh_native_sockets_udp_set_broadcast(void *socket,
+                                                            bool enabled) {
+  auto *token = static_cast<NativeSocket *>(socket);
+  const hal_status_t lock_status = ensure_pool();
+  if (lock_status != HAL_OK) {
+    return lock_status;
+  }
+  hal_mutex_lock(s_socket_pool_mutex);
+  hal_status_t status = HAL_EINVAL;
+  if (token_is_valid_locked(token, SocketKind::kUdp) && has_descriptor(token)) {
+    if (token->family != AF_INET) {
+      status = HAL_EUNSUPPORTED;
+    } else {
+      status = jh_native_set_broadcast(token->descriptor, enabled) == 0
+                   ? HAL_OK
+                   : status_from_last_error(false, 0u);
+    }
+  }
+  hal_mutex_unlock(s_socket_pool_mutex);
+  return status;
+}
+#endif
 #endif
 
 extern "C" hal_status_t jh_native_sockets_resolve_validate(

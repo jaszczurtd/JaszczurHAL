@@ -189,6 +189,14 @@ Template - replace the values in `<...>` before running:
 
 If the requested features include `HAL_ENABLE_STACK_PROTECTOR`, add `-fstack-protector-strong` when compiling every application C/C++ file. Native firmware CMake configurations do this automatically. The installed library already provides `__stack_chk_guard` / `__stack_chk_fail`; do not add a second stack-protection runtime.
 
+RP and STM32 packages built with TLS include `lib/libjh_bearssl.a` and the
+BearSSL license under `share/JaszczurHAL/licenses/`. When linking directly,
+place the BearSSL archive after `lib/libJaszczurHAL.a` and before the
+platform libraries. For a device tree package, `jh_link_hal_package` reads
+the BearSSL entry in the package record and adds both archives in this order.
+With an older TLS package, add your own BearSSL archive to the application
+target after calling `jh_link_hal_package`.
+
 `hal_config.h` includes the installed generated feature header, giving direct compiler builds the same dependency set without running Python. `jh_board_config.h` also provides the definitions in `jh_board_resolved.json.boardCompileDefinitions`, including radio implementation, bus, stack, and pin selections. Pass only the target selector and recorded feature requests on the command line; do not repeat board-profile definitions with `-D`.
 
 The generated signature reference uses GCC/Clang `constructor, used` attributes. The compatibility check remains active under `--gc-sections` when the supported linker script retains constructor arrays. The target SDK, startup objects, linker script, and platform libraries are still required.
@@ -480,7 +488,7 @@ Ninja, IDF Python and esptool versions, and the ESP-IDF `tools.json` digest.
 
 ESP32-S3 always enables `HAL_ENABLE_FREERTOS`. It also supports the delivered Phase 2 peripheral flags, the Phase 3 network and service features, and the portable drivers that only need those buses: sensors, displays, touch, NFC, I/O expanders, CAN over MCP2515, GPS and cellular modems, the command router, JSON and image codecs, FatFs over SPI, and PWM audio through DACless. The runner prepares the managed cJSON, LodePNG, TJpgDec and FatFs sources on demand and adds their include directories to the component. The baseline component contains system, synchronization, GPIO, ADC, simple PWM, serial, diagnostics, hardware and software timers, and the PID controller. A directly requested or implied feature outside the descriptor's allowlist fails with `[JH-CFG-UNSUPPORTED]`.
 
-Generated project CMake contains the resolved feature set, source list, and public/private ESP-IDF component dependencies. The component configuration uses these lists instead of maintaining a separate source graph. The source lists and component dependencies per feature come from `config/tooling/esp_idf_components.json`. `scripts/build_esp_idf_phase0.py` remains a compatibility wrapper for the isolated Phase 0 test configuration.
+Generated project CMake contains the resolved feature set, source list, and public/private ESP-IDF component dependencies. The component configuration uses these lists instead of maintaining a separate source graph. The source lists and component dependencies per feature come from `config/tooling/esp_idf_components.json`.
 
 <a id="repository-workspace-and-vs-code"></a>
 

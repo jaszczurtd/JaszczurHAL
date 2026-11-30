@@ -108,27 +108,11 @@ NATIVE_RP_TARGETS = {
 UF2_TARGETS = {
     *NATIVE_RP_TARGETS,
 }
-CMAKE_CACHE_KEYS_FILE = ".jh-vscode-cache-keys.json"
 WINDOWS_HOST_ENVIRONMENT_FILE = "host-environment.json"
 DEFAULT_OTA_PORT = 8266
 DEFAULT_OTA_LISTEN_PORT = 8266
 MONITOR_RELEASE_TIMEOUT_S = 3.0
 MONITOR_TERMINATE_TIMEOUT_S = 1.0
-CMAKE_TRANSIENT_CACHE_KEYS = {
-    "JH_ARTIFACT_DIR",
-    "JH_EXTRA_INCLUDES",
-    "JH_EXTRA_LIBRARIES",
-    "JH_EXTRA_SOURCES",
-    "JH_LINK_LIBRARIES",
-    "JH_PROJECT_RECIPE",
-    "JH_VARIANT",
-    "JH_OTA_GENERATION",
-    "JH_OTA_VERSION",
-    "JH_USB_MANUFACTURER",
-    "JH_USB_PRODUCT",
-    "JH_USB_VID",
-    "JH_USB_PID",
-}
 
 SECTION_HEADER_RE = re.compile(
     r"^\s*\d+\s+"
@@ -708,13 +692,6 @@ def cmake_program(config: dict[str, Any]) -> str:
     if isinstance(cmake, dict) and cmake.get("executable"):
         return str(cmake["executable"])
     return resolved_windows_tools().get("cmake", "cmake")
-
-
-def cmake_generator(config: dict[str, Any]) -> str:
-    cmake = config.get("cmake")
-    if isinstance(cmake, dict) and cmake.get("generator"):
-        return str(cmake["generator"])
-    return "Ninja"
 
 
 def cmake_process_environment() -> dict[str, str] | None:
@@ -3457,286 +3434,6 @@ def managed_build_dir_allowed(build_dir: Path, project_dir: Path) -> bool:
     )
 
 
-def cmake_cache_value(cache_path: Path, key: str) -> str | None:
-    try:
-        text = cache_path.read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        return None
-    for line in text.splitlines():
-        if line.startswith(f"{key}:") and "=" in line:
-            value = line.split("=", 1)[1].strip()
-            return value or None
-    return None
-
-
-def cmake_cache_home_directory(cache_path: Path) -> Path | None:
-    value = cmake_cache_value(cache_path, "CMAKE_HOME_DIRECTORY")
-    return Path(value).expanduser() if value else None
-
-
-def configured_cmake_cache_keys(config: dict[str, Any]) -> set[str]:
-    cmake = config.get("cmake")
-    if not isinstance(cmake, dict) or not isinstance(cmake.get("cache"), dict):
-        return set()
-    return {
-        str(key)
-        for key, value in cmake["cache"].items()
-        if value is not None
-    }
-
-
-def recorded_cmake_cache_keys(build_dir: Path) -> set[str]:
-    path = build_dir / CMAKE_CACHE_KEYS_FILE
-    try:
-        value = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return set(CMAKE_TRANSIENT_CACHE_KEYS)
-    if not isinstance(value, list):
-        return set(CMAKE_TRANSIENT_CACHE_KEYS)
-    return {str(key) for key in value}
-
-
-def removed_cmake_cache_args(
-    config: dict[str, Any], build_dir: Path
-) -> list[str]:
-    current = configured_cmake_cache_keys(config)
-    removed = recorded_cmake_cache_keys(build_dir) - current
-    return [f"-U{key}" for key in sorted(removed)]
-
-
-def record_cmake_cache_keys(config: dict[str, Any], build_dir: Path) -> None:
-    path = build_dir / CMAKE_CACHE_KEYS_FILE
-    temporary = path.with_name(f"{path.name}.tmp")
-    keys = sorted(configured_cmake_cache_keys(config))
-    temporary.write_text(json.dumps(keys, indent=2) + "\n", encoding="utf-8")
-    temporary.replace(path)
-
-
-def reset_stale_cmake_cache_if_needed(
-    source_dir: Path,
-    build_dir: Path,
-    project_dir: Path,
-    generator: str,
-) -> int:
-    cache_path = build_dir / "CMakeCache.txt"
-    if not cache_path.is_file():
-        return 0
-
-    cached_source = cmake_cache_home_directory(cache_path)
-    if cached_source is None:
-        return 0
-    cached_generator = cmake_cache_value(cache_path, "CMAKE_GENERATOR")
-    source_matches = cached_source.resolve() == source_dir.resolve()
-    generator_matches = cached_generator in {None, generator}
-    if source_matches and generator_matches:
-        return 0
-
-    if not managed_build_dir_allowed(build_dir, project_dir):
-        print(
-            f"error: refusing to reset stale CMake cache outside managed "
-            f"artifact roots: {build_dir}",
-            file=sys.stderr,
-        )
-        print(
-            f"       cached source: {cached_source.resolve()}",
-            file=sys.stderr,
-        )
-        print(
-            f"       requested source: {source_dir.resolve()}",
-            file=sys.stderr,
-        )
-        return EXIT_UNSAFE_DEVICE
-
-    print(
-        yellow_text(
-            "warning: stale CMake cache contract changed; resetting "
-            f"{build_dir} (source {cached_source.resolve()} -> {source_dir.resolve()}, "
-            f"generator {cached_generator or '?'} -> {generator})"
-        ),
-        file=sys.stderr,
-    )
-    try:
-        cache_path.unlink()
-        shutil.rmtree(build_dir / "CMakeFiles", ignore_errors=True)
-    except OSError as exc:
-        print(f"error: failed to reset stale CMake cache in {build_dir}: {exc}", file=sys.stderr)
-        return EXIT_GENERIC
-    return 0
-
-
-def cmake_targets(config: dict[str, Any]) -> dict[str, str]:
-    defaults = {
-        "build": "firmware",
-        "buildDebug": "firmware_debug",
-        "upload": "firmware_upload",
-        "compileDb": "firmware_compile_db",
-    }
-    cmake = config.get("cmake")
-    if isinstance(cmake, dict) and isinstance(cmake.get("targets"), dict):
-        defaults.update({str(key): str(value) for key, value in cmake["targets"].items()})
-    return defaults
-
-
-def normalize_cmake_cli_value(value: str) -> str:
-    if re.search(r"(?:^|;)[A-Za-z]:[\\/]", value) or value.startswith("\\\\"):
-        return value.replace("\\", "/")
-    return value
-
-
-def cmake_cache_args(config: dict[str, Any], project_dir: Path) -> list[str]:
-    args: list[str] = []
-    root_path = configured_hal_root(config, project_dir)
-    if root_path is not None:
-        args.append(f"-DJH_ROOT={normalize_cmake_cli_value(str(root_path))}")
-
-    identity = config.get("identity")
-    target = load_target_registry().get(config.get("target"), {})
-    if (
-        isinstance(target.get("identity"), dict)
-        and isinstance(identity, dict)
-        and as_bool(identity.get("enabled"))
-    ):
-        manufacturer = identity.get("usbManufacturer")
-        product = identity.get("usbProduct")
-        if manufacturer and product:
-            args.append(f"-DJH_USB_MANUFACTURER={manufacturer}")
-            args.append(f"-DJH_USB_PRODUCT={product}")
-        expected = SerialIdentityExpectation.from_config(identity)
-        for value, key in ((expected.vid, "JH_USB_VID"), (expected.pid, "JH_USB_PID")):
-            if value is not None:
-                args.append(f"-D{key}={value}")
-
-    cmake = config.get("cmake")
-    if isinstance(cmake, dict) and isinstance(cmake.get("cache"), dict):
-        for key, value in cmake["cache"].items():
-            if value is None:
-                continue
-            if isinstance(value, bool):
-                value = "ON" if value else "OFF"
-            args.append(f"-D{key}={normalize_cmake_cli_value(str(value))}")
-
-    upload = config.get("upload")
-    openocd = upload.get("openocd") if isinstance(upload, dict) else None
-    if isinstance(openocd, dict):
-        openocd_cache_keys = {
-            "bin": "OPENOCD_BIN",
-            "interface": "OPENOCD_INTERFACE",
-            "target": "OPENOCD_TARGET",
-        }
-        for semantic, cache_key in openocd_cache_keys.items():
-            value = openocd.get(semantic)
-            if value:
-                args.append(
-                    f"-D{cache_key}={normalize_cmake_cli_value(str(value))}"
-                )
-
-    return args
-
-
-def platform_cmake_cache_args(config: dict[str, Any]) -> list[str]:
-    args = [
-        "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON",
-        f"-DPython3_EXECUTABLE={Path(sys.executable).resolve()}",
-    ]
-    # An environment launcher must also replace a previous CMake cache value.
-    for language in ("C", "CXX"):
-        key = f"CMAKE_{language}_COMPILER_LAUNCHER"
-        if key in os.environ:
-            args.append(f"-D{key}={normalize_cmake_cli_value(os.environ[key])}")
-    tools = resolved_windows_tools()
-    ninja = tools.get("ninja")
-    picotool = os.environ.get("JH_PICOTOOL_EXECUTABLE") or tools.get("picotool")
-    if not picotool and config.get("target") in NATIVE_RP_TARGETS:
-        executable = "picotool.exe" if sys.platform == "win32" else "picotool"
-        picotool = str(jaszczurhal_root() / ".build" / "tools" / "picotool" / executable)
-    riscv = tools.get("riscv")
-    openocd = tools.get("openocd")
-    if ninja and cmake_generator(config).lower() == "ninja":
-        args.append(f"-DCMAKE_MAKE_PROGRAM={ninja}")
-    if picotool and config.get("target") in NATIVE_RP_TARGETS:
-        args.append(f"-DJH_PICOTOOL_EXECUTABLE={picotool}")
-    if riscv and config.get("target") == "rp2350-riscv":
-        args.append(f"-DPICO_TOOLCHAIN_PATH={Path(riscv).parent.parent}")
-    if openocd and config.get("target") == "stm32g474":
-        args.append(f"-DOPENOCD_BIN={openocd}")
-    return args
-
-
-def configure_cmake_project(config: dict[str, Any], project_dir: Path) -> int:
-    source_dir = get_cmake_source_dir(config, project_dir)
-    build_dir = get_cmake_build_dir(config, project_dir)
-    generator = cmake_generator(config)
-    reset_status = reset_stale_cmake_cache_if_needed(
-        source_dir, build_dir, project_dir, generator
-    )
-    if reset_status != 0:
-        return reset_status
-    cmd = [
-        cmake_program(config),
-        "-S",
-        str(source_dir),
-        "-B",
-        str(build_dir),
-        "-G",
-        generator,
-    ]
-    cmd.extend(removed_cmake_cache_args(config, build_dir))
-    cmd.extend(cmake_cache_args(config, project_dir))
-    cmd.extend(platform_cmake_cache_args(config))
-    # Configure only verifies the jh host CLI; prepare it with the same CMake
-    # and environment, and hand its path to the configure.
-    environment = cmake_process_environment()
-    project_config = hal_script("project_config")
-    try:
-        jh = project_config.jh_executable(cmake_program(config), environment)
-    except project_config.ProjectConfigError as exc:
-        print(f"error: {exc}", file=sys.stderr)
-        return EXIT_CONFIG
-    environment = {
-        **(os.environ if environment is None else environment),
-        "JH_EXECUTABLE": jh,
-        "JH_EXECUTABLE_ROOT": str(jaszczurhal_root()),
-    }
-    status = run_command(
-        cmd,
-        verbose=as_bool(config.get("verbose")),
-        environment=environment,
-    )
-    if status != 0:
-        return status
-    try:
-        record_cmake_cache_keys(config, build_dir)
-    except OSError as exc:
-        print(
-            f"error: failed to record managed CMake cache keys in "
-            f"{build_dir}: {exc}",
-            file=sys.stderr,
-        )
-        return EXIT_GENERIC
-    return 0
-
-
-def run_cmake_target(config: dict[str, Any], project_dir: Path, target: str) -> int:
-    configure_status = configure_cmake_project(config, project_dir)
-    if configure_status != 0:
-        return configure_status
-    cmd = [
-        cmake_program(config),
-        "--build",
-        str(get_cmake_build_dir(config, project_dir)),
-        "--target",
-        target,
-    ]
-    rc, output = run_command_capture(
-        cmd,
-        verbose=as_bool(config.get("verbose")),
-        environment=cmake_process_environment(),
-    )
-    if rc != 0:
-        print_build_diagnostics(diagnose_build_output(output, config))
-    return rc
-
-
 def compile_firmware(
     args: argparse.Namespace,
     project_dir: Path,
@@ -3745,6 +3442,7 @@ def compile_firmware(
     mode: str | None = None,
     show_memory_overview: bool = True,
     read_plan: bool = False,
+    check_upload_config: bool = False,
 ) -> tuple[int, dict[str, Any]]:
     """Run the native build and forward task cancellation to its lock owner."""
     project_config = hal_script("project_config")
@@ -3829,16 +3527,78 @@ def compile_firmware(
     if not read_plan:
         return 0, {}
     try:
-        plan = json.loads(output)["plan"]
+        result = json.loads(output)
+        plan = result["plan"]
         required = ("artifactDir", "compileDatabase" if mode == "--compile-db" else "cmakeBuildDir")
         if not isinstance(plan, dict) or not all(
             isinstance(plan.get(key), str) and plan[key] for key in required
         ):
             raise ValueError(f"build plan must name {', '.join(required)}")
+        if check_upload_config:
+            configured = result["config"]
+            if not isinstance(configured, dict):
+                raise ValueError("build result must include the configured project")
+            # Compare what jh actually configured, including any replan after
+            # waiting for its build lock. That plan will supply the upload tree.
+            upload_keys = (
+                "toolchain", "target", "board", "assembly", "variant",
+                "identity", "upload", "uploadPort", "cmake", "cmakeBuildDir",
+                "buildDir", "featureResolution",
+            )
+            changed = [key for key in upload_keys if configured.get(key) != config.get(key)]
+            if changed:
+                print(
+                    f"error: project configuration changed before upload ({', '.join(changed)})",
+                    file=sys.stderr,
+                )
+                return EXIT_UNSAFE_DEVICE, {}
         return 0, plan
     except (KeyError, TypeError, ValueError) as exc:
         print(f"error: invalid jh compile result: {exc}", file=sys.stderr)
         return EXIT_BUILD, {}
+
+
+def run_cmake_upload(
+    args: argparse.Namespace,
+    project_dir: Path,
+    config: dict[str, Any],
+    *,
+    port: str | None = None,
+) -> int:
+    if port is not None:
+        args = argparse.Namespace(**{**vars(args), "port": port})
+    status, plan = compile_firmware(
+        args, project_dir, config, mode="--configure-only", read_plan=True,
+        check_upload_config=True,
+    )
+    if status != 0:
+        return status
+    build = plan.get("build")
+    environment = plan.get("buildEnvironment")
+    if not (
+        isinstance(build, list)
+        and build
+        and isinstance(build[0], str)
+        and build[0]
+        and isinstance(environment, dict)
+        and all(isinstance(value, str) for value in environment.values())
+    ):
+        print("error: invalid CMake upload build plan", file=sys.stderr)
+        return EXIT_BUILD
+    cmake = config.get("cmake")
+    targets = cmake.get("targets") if isinstance(cmake, dict) else None
+    target = (
+        str(targets.get("upload", "firmware_upload"))
+        if isinstance(targets, dict) else "firmware_upload"
+    )
+    rc, output = run_command_capture(
+        [build[0], "--build", plan["cmakeBuildDir"], "--target", target],
+        verbose=as_bool(config.get("verbose")),
+        environment={**os.environ, **environment},
+    )
+    if rc != 0:
+        print_build_diagnostics(diagnose_build_output(output, config))
+    return rc
 
 
 def command_build(args: argparse.Namespace, *, debug: bool = False, show_memory_overview: bool = True) -> int:
@@ -3960,9 +3720,8 @@ def command_upload(args: argparse.Namespace) -> int:
     if upload_strategy == "openocd":
         # SWD/JTAG flashers (e.g. STM32 via OpenOCD): no serial port, BOOTSEL,
         # by-id identity guard, port release, or monitor handoff applies. Delegate
-        # straight to the CMake firmware_upload target after config resolution.
-        target = cmake_targets(config)["upload"]
-        rc = run_cmake_target(config, project_dir, target)
+        # to the CMake firmware_upload target after native configuration.
+        rc = run_cmake_upload(args, project_dir, config)
         if rc == 0:
             print_memory_map_overview(config, project_dir)
             return 0
@@ -4015,6 +3774,7 @@ def command_upload(args: argparse.Namespace) -> int:
     verify_status = verify_upload_port(config, str(port or ""), allow_unverified=args.allow_unverified_port)
     if verify_status != 0:
         return verify_status
+    upload_port = None
     if port:
         upload_port = resolve_upload_port_for_tool(str(port))
         config["uploadPort"] = upload_port
@@ -4041,8 +3801,7 @@ def command_upload(args: argparse.Namespace) -> int:
                 bootsel_wait_s=8.0,
                 excluded_bootsel_ids=existing_bootsel_ids,
             )
-        target = cmake_targets(config)["upload"]
-        rc = run_cmake_target(config, project_dir, target)
+        rc = run_cmake_upload(args, project_dir, config, port=upload_port)
     finally:
         end_upload_release(project_dir)
     if rc == 0:

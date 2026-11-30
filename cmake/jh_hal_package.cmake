@@ -44,6 +44,7 @@ function(jh_link_hal_package TARGET)
     set(_jh_pk_expected_hardware "${JH_HARDWARE_SHA256}")
     set(_jh_pk_reference "${JH_BOARD_GENERATED_DIR}/jh_link_contract_reference.c")
 
+    set(JH_HAL_PACKAGE_BEARSSL_LIBRARY "")
     include("${_jh_pk_record}")
     if(NOT "${JH_CONFIG_SHA256}" STREQUAL "${_jh_pk_expected_config}")
         if(NOT "${JH_HARDWARE_SHA256}" STREQUAL "${_jh_pk_expected_hardware}")
@@ -64,4 +65,12 @@ function(jh_link_hal_package TARGET)
         ${JH_TARGET_SELECTOR}=1 "JH_HARDWARE_HEADER=\"${JH_HARDWARE_HEADER}\""
         ${JH_BOARD_COMPILE_DEFINITIONS} ${JH_PROJECT_DEFINITIONS})
     target_link_libraries(${TARGET} PRIVATE "${JH_HAL_PACKAGE_LIBRARY}")
+    if(JH_HAL_PACKAGE_BEARSSL_LIBRARY)
+        if(NOT EXISTS "${JH_HAL_PACKAGE_BEARSSL_LIBRARY}" OR
+           IS_DIRECTORY "${JH_HAL_PACKAGE_BEARSSL_LIBRARY}")
+            message(FATAL_ERROR
+                "[JH-HW-PACKAGE] The TLS package is missing ${JH_HAL_PACKAGE_BEARSSL_LIBRARY}")
+        endif()
+        target_link_libraries(${TARGET} PRIVATE "${JH_HAL_PACKAGE_BEARSSL_LIBRARY}")
+    endif()
 endfunction()

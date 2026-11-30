@@ -227,13 +227,13 @@ if(BUILD_TESTING)
   jh_tool_target(jh_cli_failures_test)
   add_test(NAME jh_cli_failures COMMAND jh_cli_failures_test "${_jh_hal_root}"
     "${CMAKE_CURRENT_BINARY_DIR}")
-  # The library API around its child processes: the cancellation callback
-  # and its context in jh_library_install over a fixture install.
+  # The library API around its child processes and the ESP-IDF library model
+  # without a configured SDK.
   add_executable(jh_library_test tests/test_library.c)
   target_link_libraries(jh_library_test PRIVATE jh_build)
   jh_tool_target(jh_library_test)
   add_test(NAME jh_library_api COMMAND jh_library_test "${CMAKE_CURRENT_BINARY_DIR}"
-    "${CMAKE_COMMAND}")
+    "${CMAKE_COMMAND}" "${_jh_hal_root}")
   # The native test programs run under the memory ceiling of the host tests.
   include("${CMAKE_CURRENT_LIST_DIR}/../../cmake/jh_test_memory_limit.cmake")
   jh_limit_test_memory(jh_schema_test jh_firmware_test jh_settings_test jh_settings_probe

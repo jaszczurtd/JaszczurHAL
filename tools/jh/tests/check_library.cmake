@@ -113,7 +113,7 @@ if(NOT stdout MATCHES "^picow/[0-9a-f]+\n$" OR stdout STREQUAL base)
   message(FATAL_ERROR "library key of an assembly: ${stdout}")
 endif()
 if(NOT CMAKE_HOST_WIN32)
-  # Values of scripts/device_tree_project.py build_key for the root directory.
+  # Frozen compatibility values for the root directory from the former runner.
   invoke(0 library key --config-dir / --request=variant=)
   if(NOT stdout STREQUAL "auto/6323f4961fe826fe\n")
     message(FATAL_ERROR "library key of /: ${stdout}")
@@ -142,8 +142,16 @@ invoke(2 library build --root "${root}" --target stm32g474 --assembly x)
 contains("${stderr}" "[JH-HW-ASSEMBLY] --assembly and --variant need -p DIR with device_tree.json" "assembly without a device tree")
 invoke(2 library build --root "${root}" --target rp2040 --variant X)
 contains("${stderr}" "[JH-HW-ASSEMBLY]" "variant without a device tree")
+# Reject an invalid Pico output before looking for its build tools.
+if(CMAKE_HOST_WIN32)
+  set(saved_path "$ENV{PATH}")
+  set(ENV{PATH} "${JH_WORK}/cwd")
+endif()
 invoke(1 library build --root "${root}" --target rp2040 --output "${root}/tests/outside")
 contains_path("${stderr}" "Build output must be inside ${root}/.build" "output outside .build")
+if(CMAKE_HOST_WIN32)
+  set(ENV{PATH} "${saved_path}")
+endif()
 invoke(1 library build --root "${root}" --target stm32g474 --output ../outside)
 contains_path("${stderr}" "Build output must be inside ${root}/.build" "relative output outside .build")
 # A relative output resolves below the checkout: inside .build it passes, so
@@ -323,11 +331,11 @@ endif()
 
 # Exercise the real configure/build entry point with a recipe that needs
 # no cross compiler. Run the same configuration again after each rejection.
+set(checkout "${JH_WORK}/fixture checkout")
+file(COPY "${root}/boards" "${root}/config" DESTINATION "${checkout}")
 find_program(ninja NAMES ninja)
 if(ninja)
-  set(checkout "${JH_WORK}/credentials checkout")
   set(output "${JH_WORK}/shared archive")
-  file(COPY "${root}/boards" "${root}/config" DESTINATION "${checkout}")
   file(WRITE "${checkout}/link_libraries/credentials/CMakeLists.txt" [=[
 cmake_minimum_required(VERSION 3.22)
 project(Credentials NONE)
@@ -355,6 +363,65 @@ add_custom_target(Credentials COMMAND "${CMAKE_COMMAND}" -E touch
   invoke(1 ${arguments} --target rp2040)
   contains("${stderr}" "Credentials build configuration does not match" "unverified legacy cache")
 endif()
+
+# The managed host root covers only its descendants outside the checkout.
+# A missing toolchain stops an accepted path before configuring or cleaning.
+set(managed "${JH_WORK}/host build root")
+set(saved_managed "$ENV{JH_MANAGED_BUILD_ROOT}")
+set(ENV{JH_MANAGED_BUILD_ROOT} "${managed}")
+set(managed_build library build --root "${checkout}" --target stm32g474
+  --toolchain "${JH_WORK}/missing toolchain.cmake" --clean)
+invoke(1 ${managed_build} --output "${managed}/library")
+contains("${stderr}" "Toolchain file not found" "managed host build subdirectory")
+invoke(1 ${managed_build} --output "${managed}")
+contains("${stderr}" "Build output must be inside" "managed host build root itself")
+
+# The ESP-IDF library runner hands its output to the ESP-IDF backend. Omit
+# the fixture's SDK pin so an accepted path stops before any SDK work.
+file(COPY "${root}/link_libraries/esp32_lib" DESTINATION "${checkout}/link_libraries")
+set(esp_build library build --root "${checkout}" --target esp32s3 --clean)
+set(esp_artifacts esp artifacts --root "${checkout}"
+  --project "${checkout}/link_libraries/esp32_lib")
+set(esp_output "${managed}/esp library")
+foreach(action esp_build esp_artifacts)
+  invoke(1 ${${action}} --output "${esp_output}")
+  contains("${stderr}" "stage=load-version-pin failed" "${action} in managed host subdirectory")
+  if(NOT EXISTS "${esp_output}/jh_esp_idf_failure.txt")
+    message(FATAL_ERROR "${action} did not record its failure in the managed output")
+  endif()
+  file(REMOVE "${esp_output}/jh_esp_idf_failure.txt")
+
+  invoke(1 ${${action}} --output "${managed}")
+  contains("${stderr}" "JH_MANAGED_BUILD_ROOT" "${action} at the managed host root itself")
+  if(EXISTS "${managed}/jh_esp_idf_failure.txt")
+    message(FATAL_ERROR "${action} wrote into the managed root itself")
+  endif()
+endforeach()
+
+set(esp_project_config "${esp_output}/consumer config")
+file(MAKE_DIRECTORY "${esp_project_config}")
+file(WRITE "${esp_project_config}/hal_project_config.h" "#pragma once\n")
+invoke(1 ${esp_build} --output "${esp_output}" --project-config "${esp_project_config}")
+contains("${stderr}" "Refusing to clean a build directory containing project configuration"
+  "ESP-IDF output containing its project configuration")
+if(NOT EXISTS "${esp_project_config}/hal_project_config.h" OR
+   EXISTS "${esp_output}/jh_esp_idf_failure.txt")
+  message(FATAL_ERROR "An unsafe ESP-IDF build changed its output directory")
+endif()
+
+set(ENV{JH_MANAGED_BUILD_ROOT} "${checkout}")
+invoke(1 ${managed_build} --output "${checkout}/config")
+contains("${stderr}" "Build output must be inside" "source directory as managed output")
+invoke(1 ${esp_build} --output "${checkout}/config")
+contains("${stderr}" "Build output must be inside" "source directory as ESP-IDF library output")
+invoke(1 ${esp_artifacts} --output "${checkout}/config")
+contains("${stderr}" "stage=resolve-build-directory failed" "source directory as ESP-IDF output")
+
+set(ENV{JH_MANAGED_BUILD_ROOT} "../host build root")
+invoke(1 ${esp_artifacts} --output "${esp_output}")
+contains("${stderr}" "stage=resolve-build-directory failed" "relative managed host root")
+set(ENV{JH_MANAGED_BUILD_ROOT} "${saved_managed}")
+
 foreach(target IN ITEMS no-such-target mock)
   invoke(2 library build --root "${root}" --credentials "${installed}" --target "${target}" --dry-run)
   contains("${stderr}" "known targets: esp32, esp32s3, rp2040, rp2350-arm, rp2350-riscv, stm32g474"

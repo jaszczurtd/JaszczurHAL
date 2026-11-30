@@ -229,8 +229,10 @@ jh-vscode clear-identity --project /home/user/projects/home-hub/src/controller
 ports, BOOTSEL disks, or build artifacts when the target module is ambiguous.
 
 RP and STM32 firmware projects use `toolchain: "cmake"` and the shared
-JaszczurHAL dispatcher. `jh-vscode` resolves the active target/board, configures
-CMake, and runs the maintained firmware targets:
+JaszczurHAL dispatcher. `jh-vscode` delegates release, debug and compile
+database builds to `jh compile`. For uploads handled by a CMake target,
+`jh compile --configure-only` prepares the selected build tree and
+`jh-vscode` runs the upload target in that tree.
 
 ```text
 firmware
@@ -239,7 +241,7 @@ firmware_upload
 firmware_compile_db
 ```
 
-By default, `jh-vscode` configures CMake with Ninja, exports compile commands,
+By default, `jh compile` configures CMake with Ninja, exports compile commands,
 and passes the currently running Python interpreter explicitly. Generated and
 migrated projects set `cmake.sourceDir` in `.vscode/jaszczurhal.project.json`
 to the shared multi-target dispatcher, for example

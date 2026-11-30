@@ -277,6 +277,19 @@ selects `HAL_HOST_REAL_TIME` and links `ws2_32` on Windows. A tool raises the
 static limits on its library target, for example
 `target_compile_definitions(my_tool_hal PUBLIC HAL_WEBSOCKET_MAX_PAYLOAD_SIZE=8192u)`.
 
+To send an IPv4 broadcast, bind a UDP socket and call
+`hal_udp_socket_set_broadcast_ex(socket, true)` before sending the datagram.
+`hal_net_host_visit_ipv4_broadcasts()` visits the broadcast addresses of the
+host's active IPv4 interfaces. Copy an endpoint inside the callback if you
+need it later, and set its port before passing it to
+`hal_udp_socket_sendto_ex()`. A host without a broadcast interface yields
+an empty list.
+
+`hal_net_host_visit_ipv4_interfaces()` visits each assigned IPv4 address and
+its subnet mask on active interfaces, including loopback and point-to-point
+links. The callback receives host-order integers. Use `address & netmask`
+for the subnet address and copy the record if you need it after the callback.
+
 What differs from a device:
 
 - The operating system controls the network link. `hal_wifi` functions

@@ -197,8 +197,6 @@ target_include_directories(JaszczurHAL PUBLIC
     ${_jh_stm32_framework_include_dirs}
 )
 target_link_libraries(JaszczurHAL PUBLIC jb::status)
-include("${JH_ROOT}/cmake/jh_library_package.cmake")
-jh_add_library_package(JaszczurHAL "${SRC}")
 
 set(_jh_stm32_littlefs_link_size "")
 if(_jh_stm32_has_littlefs)
@@ -265,6 +263,9 @@ if(_jh_stm32_has_tls)
     jh_add_bearssl_source_library(jh_bearssl_stm32)
     target_link_libraries(JaszczurHAL PUBLIC jh_bearssl_stm32)
 endif()
+
+include("${JH_ROOT}/cmake/jh_library_package.cmake")
+jh_add_library_package(JaszczurHAL "${SRC}" BEARSSL_TARGET jh_bearssl_stm32)
 
 if(DEFINED HAL_PROJECT_CONFIG_DIR)
     target_include_directories(JaszczurHAL PUBLIC ${HAL_PROJECT_CONFIG_DIR})

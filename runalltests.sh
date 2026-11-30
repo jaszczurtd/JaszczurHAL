@@ -70,7 +70,7 @@ run_logged() {
 
 # ── Stages ───────────────────────────────────────────────────────────────────
 # Target and board of each all-features library stage. The Windows CI matrix
-# builds the same pairs through CMake; for STM32, whose boards carry no radio,
+# builds the same pairs with jh; for STM32, whose boards carry no radio,
 # it builds the device tree library below, which brings the PIM730 module.
 LIBRARY_BOARDS=(
     rp2040:picow
@@ -835,7 +835,7 @@ stage_esp_idf() {
 
     info "Building the ESP32-S3 all-features linkable library with pinned ESP-IDF..."
     run_esp_build "${LOG_ROOT}/jh_esp32s3_link_library.log" "${library}" \
-        "${SCRIPT_DIR}/scripts/build_esp32_lib.sh" \
+        "${JH_EXECUTABLE}" library build --root "${SCRIPT_DIR}" \
             --target esp32s3 \
             --all-features \
             --clean \
@@ -851,7 +851,7 @@ stage_esp_idf() {
     local device_tree_firmware="${GATE_BUILD_ROOT}/esp-idf/esp32s3-device-tree"
     info "Building the ESP32-S3 all-features library from a device tree..."
     run_esp_build "${LOG_ROOT}/jh_esp32s3_device_tree_library.log" "${device_tree_library}" \
-        "${SCRIPT_DIR}/scripts/build_esp32_lib.sh" \
+        "${JH_EXECUTABLE}" library build --root "${SCRIPT_DIR}" \
             --target esp32s3 \
             --all-features \
             --clean \
@@ -881,7 +881,7 @@ build_library() {
     local target="$1" board="$2" output="$3"
     shift 3
     run_logged "${LOG_ROOT}/jh_library_${target}_$(basename "${output}").log" \
-        with_minimum_cmake "${SCRIPT_DIR}/scripts/build_link_library.sh" \
+        with_minimum_cmake "${JH_EXECUTABLE}" library build --root "${SCRIPT_DIR}" \
             --target "${target}" --board "${board}" \
             --all-features --library-only --clean --jobs "${JOBS}" \
             --output "${output}" "$@"
@@ -897,7 +897,7 @@ stage_library() {
     local target="$1" board="$2"
     local libraries="${GATE_BUILD_ROOT}/libraries/${target}"
     # An application header in a path with spaces, as under a Windows user
-    # profile; the Windows CI job builds the same pairs through CMake.
+    # profile; the Windows CI job uses the same library entry point.
     local consumer="${GATE_BUILD_ROOT}/library consumers/${target}"
 
     info "Building the ${target} library without a project header..."
@@ -923,31 +923,18 @@ stage_library() {
 
     info "Building ${target} firmware from a device tree..."
     local firmware="${libraries}/device-tree-firmware"
-    local firmware_args=(
-        -S "${SCRIPT_DIR}/cmake/jh_firmware_project" -B "${firmware}"
-        "-DJH_PROJECT_DIR=${SCRIPT_DIR}/${DEVICE_TREE_LIBRARY_CONFIG}"
-        "-DJH_TARGET=${target}"
-        "-DJH_ARTIFACT_DIR=${firmware}/artifacts"
-    )
-    case "${target}" in
-        stm32g474)
-            firmware_args+=("-DCMAKE_TOOLCHAIN_FILE=${SCRIPT_DIR}/link_libraries/stm32_lib/toolchain_stm32g474.cmake")
-            ;;
-        *)
-            firmware_args+=(
-                "-DPICO_SDK_PATH=${SCRIPT_DIR}/third_party/pico-sdk"
-                "-DJH_PICOTOOL_EXECUTABLE=${SCRIPT_DIR}/.build/tools/picotool/picotool"
-            )
-            [[ "${target}" != rp2350-riscv ]] ||
-                firmware_args+=("-DPICO_TOOLCHAIN_PATH=${SCRIPT_DIR}/third_party/riscv-toolchain")
-            ;;
-    esac
+    local project="${firmware}/project"
     rm -rf -- "${firmware}"
+    # Only the scratch project should be discovered as a firmware workspace.
+    mkdir -p "${project}/.vscode"
+    cp "${DEVICE_TREE_LIBRARY_CONFIG}"/{app.c,device_tree.json} "${project}/"
+    cp "${DEVICE_TREE_LIBRARY_CONFIG}/firmware.project.json" \
+        "${project}/.vscode/jaszczurhal.project.json"
     run_logged "${LOG_ROOT}/jh_firmware_${target}_device_tree.log" \
-        cmake "${firmware_args[@]}"
-    run_logged "${LOG_ROOT}/jh_firmware_${target}_device_tree_build.log" \
-        cmake --build "${firmware}" --parallel "${JOBS}"
-    if [[ ! -f "${firmware}/artifacts/firmware.elf" ]]; then
+        env CMAKE_BUILD_PARALLEL_LEVEL="${JOBS}" JH_VSCODE_MEMORY_OVERVIEW=0 \
+        "${JH_EXECUTABLE}" compile --root "${SCRIPT_DIR}" \
+            --project "${project}" --target "${target}"
+    if [[ -z "$(find "${firmware}/artifacts" -type f -name firmware.elf ! -empty -print -quit)" ]]; then
         fail "${target} device tree firmware did not produce firmware.elf"
         exit 1
     fi

@@ -1000,6 +1000,24 @@ done:
   return esp_ok(e);
 }
 
+static bool external_build_dir_allowed(jh_esp_t *e, const char *resolved,
+                                       const char *project_dir) {
+  jb_string_t value = {0};
+  bool present = false, allowed = false;
+  if (esp_storage(e, jb_string_init(&value, jb_heap_allocator())) &&
+      esp_storage(e, jh_process_environment("JH_MANAGED_BUILD_ROOT", &value,
+                                            &present)) &&
+      present && esp_absolute(jb_string_data(&value))) {
+    const char *managed =
+        esp_resolve(e, jb_string_data(&value), e->options->base);
+    allowed = esp_ok(e) &&
+              jh_build_external_output(resolved, managed, e->repo_root) &&
+              jh_build_external_output(resolved, managed, project_dir);
+  }
+  jb_string_destroy(&value);
+  return allowed;
+}
+
 /* resolve_build_dir */
 bool esp_resolve_build_dir(jh_esp_t *e, const char *project_dir) {
   const jh_esp_options_t *o = e->options;
@@ -1026,12 +1044,23 @@ bool esp_resolve_build_dir(jh_esp_t *e, const char *project_dir) {
     equal = equal || (relative != NULL && strcmp(relative, ".") == 0);
     inside = inside || relative != NULL;
   }
-  if (equal || !inside)
+  const bool allowed =
+      inside || (o->output[0] != '\0' &&
+                 external_build_dir_allowed(e, resolved, project_dir));
+  if (!esp_ok(e))
+    return false;
+  if (equal || !allowed || esp_inside(project_dir, resolved) ||
+      esp_inside(e->repo_root, resolved))
+    return ESP_FAIL(
+        e,
+        jh_span("Build directory must be below a managed .build "
+                "root ("),
+        jh_span(project_root), jh_span(", "), jh_span(repository_root),
+        jh_span(") or below JH_MANAGED_BUILD_ROOT: "), jh_span(resolved));
+  if (o->clean && esp_inside(e->model.config_dir, resolved))
     return ESP_FAIL(e,
-                    jh_span("Build directory must be below a managed .build "
-                            "root ("),
-                    jh_span(project_root), jh_span(", "),
-                    jh_span(repository_root), jh_span("): "),
+                    jh_span("Refusing to clean a build directory containing "
+                            "project configuration: "),
                     jh_span(resolved));
   e->build_dir = resolved;
   return true;
@@ -1508,24 +1537,14 @@ static bool tree_inputs(jh_esp_t *e, const char *directory,
       jh_write_generated(header, jh_span(m->header), &changed, e->failure) !=
           HAL_OK)
     return false;
-  jb_string_t output = {0};
   jb_vector_t flags = {0};
   jh_hardware_outputs_t outputs;
   jh_hardware_outputs_init(&outputs);
   const char *paths[JH_HARDWARE_OUTPUT_COUNT] = {0};
-  bool managed = false;
-  if (!esp_storage(e, jb_string_init(&output, jb_heap_allocator())) ||
-      !esp_list_init(e, &flags))
+  if (!esp_list_init(e, &flags))
     goto done;
-  if (jh_board_managed_output(directory, esp_parent(e, directory), e->repo_root,
-                              &output, e->failure) != HAL_OK) {
-    generation_failure(e, directory);
-    goto done;
-  }
-  managed = true;
   for (size_t i = 0; i < JH_HARDWARE_OUTPUT_COUNT; ++i)
-    paths[i] =
-        esp_join(e, jb_string_data(&output), jh_hardware_output_names[i]);
+    paths[i] = esp_join(e, directory, jh_hardware_output_names[i]);
   for (size_t i = 1; i < jb_vector_size(compiler) && esp_ok(e); ++i)
     (void)esp_push(e, &flags, jh_string_span(jh_list_at(compiler, i)));
   const jh_hardware_build_options_t options = {
@@ -1534,7 +1553,7 @@ static bool tree_inputs(jh_esp_t *e, const char *directory,
       m->config_dir,
       esp_resolve(e, resolved, e->options->base),
       esp_resolve(e, header, e->options->base),
-      jb_string_data(&output),
+      directory,
       m->variant,
       jb_vector_size(compiler) != 0 ? esp_at(compiler, 0) : NULL,
       &m->tree_definitions,
@@ -1547,18 +1566,26 @@ static bool tree_inputs(jh_esp_t *e, const char *directory,
                                &changed, e->failure) != HAL_OK)
       generation_failure(e, paths[i]);
 done:
-  if (!esp_ok(e) && managed)
+  if (!esp_ok(e))
     for (size_t i = 0; i < JH_HARDWARE_OUTPUT_COUNT; ++i)
       if (paths[i] != NULL && paths[i][0] != '\0')
         (void)jb_fs_remove(paths[i], false);
   jh_hardware_outputs_destroy(&outputs);
   jh_list_destroy(&flags);
-  jb_string_destroy(&output);
   return esp_ok(e);
 }
 
 bool esp_board_inputs(jh_esp_t *e, const char *directory,
                       const jb_vector_t *compiler) {
+  /* Generated files and validation scratch files belong to the build
+   * directory checked by esp_resolve_build_dir. */
+  directory = esp_resolve(e, directory, e->options->base);
+  if (!esp_ok(e))
+    return false;
+  if (!esp_inside(directory, e->build_dir) ||
+      esp_inside(e->build_dir, directory))
+    return ESP_FAIL(e, jh_span("Generated ESP-IDF files must stay below "),
+                    jh_span(e->build_dir), jh_span(": "), jh_span(directory));
   const jh_esp_model_t *m = &e->model;
   /* Files of the other path are removed. */
   if (m->device_tree) {

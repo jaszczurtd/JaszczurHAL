@@ -263,6 +263,7 @@ expect_equal("${_jh_tool}" "${_jh_output_root}/${_jh_variant}/copy/bin/${_jh_exe
 set(ENV{JH_OUTPUT_ROOT} "${_jh_saved_output_root}")
 file(REMOVE_RECURSE "${_jh_output_root}")
 # The Python tools inherit the environment the same way.
+include("${JH_ROOT}/cmake/jh_python.cmake")
 jh_find_python(_jh_python)
 execute_process(
     COMMAND "${_jh_python}" "${JH_ROOT}/scripts/project_config.py" cmake

@@ -189,6 +189,14 @@ Szablon - przed uruchomieniem zastąp wartości w `<...>`:
 
 Jeżeli żądane funkcje obejmują `HAL_ENABLE_STACK_PROTECTOR`, dodaj `-fstack-protector-strong` przy kompilowaniu każdego pliku C/C++ aplikacji. Natywna konfiguracja CMake firmware robi to automatycznie. Zainstalowana biblioteka zawiera już implementacje `__stack_chk_guard` / `__stack_chk_fail`; nie dołączaj drugiej implementacji ochrony stosu.
 
+Pakiety RP i STM32 z włączonym TLS zawierają `lib/libjh_bearssl.a`
+oraz licencję BearSSL w `share/JaszczurHAL/licenses/`. Przy bezpośrednim
+linkowaniu umieść archiwum BearSSL po `lib/libJaszczurHAL.a` i przed
+bibliotekami platformy. Dla pakietu z device tree `jh_link_hal_package`
+odczytuje wpis BearSSL z metadanych pakietu i dołącza oba archiwa w tej
+kolejności. Przy starszym pakiecie z TLS dodaj własne archiwum BearSSL do
+targetu aplikacji po wywołaniu `jh_link_hal_package`.
+
 `hal_config.h` dołącza zainstalowany, wygenerowany nagłówek funkcji. Bezpośrednie wywołanie kompilatora otrzymuje dzięki temu ten sam zestaw zależności bez uruchamiania Pythona. `jh_board_config.h` udostępnia też definicje z `jh_board_resolved.json.boardCompileDefinitions`, w tym wybór implementacji radiowej, magistrali, stosu i pinów. W wierszu poleceń podawaj wyłącznie makro platformy i zapisane żądania funkcji. Nie powtarzaj definicji profilu płytki przez `-D`.
 
 Wygenerowane odwołanie do sygnatury korzysta z atrybutów GCC/Clang `constructor, used`. Kontrola zgodności pozostaje aktywna przy `--gc-sections`, o ile obsługiwany skrypt linkera zachowuje tablice konstruktorów. Nadal wymagane są SDK platformy, pliki startowe, skrypt linkera i biblioteki właściwe dla używanych narzędzi.
@@ -480,7 +488,7 @@ esptool oraz skrót pliku `tools.json` ESP-IDF.
 
 ESP32-S3 zawsze włącza `HAL_ENABLE_FREERTOS`. Obsługuje również dostarczone flagi peryferiów fazy 2, funkcje sieciowe i usługi fazy 3 oraz przenośne sterowniki, którym wystarczają te magistrale: czujniki, wyświetlacze, dotyk, NFC, ekspandery I/O, CAN przez MCP2515, GPS i modemy komórkowe, router komend, kodeki JSON i obrazów, FatFs po SPI oraz audio PWM przez DACless. Skrypt przygotowuje na żądanie zarządzane źródła cJSON, LodePNG, TJpgDec i FatFs i dodaje ich katalogi include do komponentu. Podstawowy komponent zawiera system, synchronizację, GPIO, ADC, prosty PWM, komunikację szeregową, diagnostykę, timery sprzętowe i programowe oraz regulator PID. Funkcja żądana bezpośrednio lub przez zależność, lecz nieobecna na liście deskryptora, powoduje `[JH-CFG-UNSUPPORTED]`.
 
-Wygenerowany CMake projektu zawiera wynikowy zestaw funkcji, listę źródeł i publiczne oraz prywatne zależności komponentów ESP-IDF. Konfiguracja komponentu korzysta z tych list, zamiast utrzymywać osobny graf źródeł. Listy źródeł i zależności komponentów dla poszczególnych funkcji pochodzą z `config/tooling/esp_idf_components.json`. `scripts/build_esp_idf_phase0.py` pozostaje skryptem zgodności dla odrębnej konfiguracji testowej fazy 0.
+Wygenerowany CMake projektu zawiera wynikowy zestaw funkcji, listę źródeł i publiczne oraz prywatne zależności komponentów ESP-IDF. Konfiguracja komponentu korzysta z tych list, zamiast utrzymywać osobny graf źródeł. Listy źródeł i zależności komponentów dla poszczególnych funkcji pochodzą z `config/tooling/esp_idf_components.json`.
 
 <a id="workspace-repozytorium-i-vs-code"></a>
 

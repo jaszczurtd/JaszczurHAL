@@ -384,6 +384,18 @@ static inline void jh_native_prepare_listener(jh_native_fd_t fd) {
 #endif
 }
 
+#if defined(HAL_NETWORK_BACKEND_HOST)
+static inline int jh_native_set_broadcast(jh_native_fd_t fd, bool enabled) {
+  const int value = enabled ? 1 : 0;
+#if defined(JH_NATIVE_SOCKETS_WINSOCK)
+  return setsockopt(fd, SOL_SOCKET, SO_BROADCAST, (const char *)&value,
+                    (int)sizeof(value));
+#else
+  return setsockopt(fd, SOL_SOCKET, SO_BROADCAST, &value, sizeof(value));
+#endif
+}
+#endif
+
 /**
  * Put the socket in non-blocking mode; 0 on success. HAL sockets stay in it
  * for their whole life: a send to a peer that stops reading returns a partial
