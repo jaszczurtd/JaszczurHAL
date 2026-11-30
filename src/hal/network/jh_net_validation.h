@@ -27,9 +27,10 @@ static inline bool jh_net_validate_non_empty(const char *value,
 
 static inline hal_status_t
 jh_net_validate_supported_endpoint(const hal_net_endpoint_t *endpoint,
+                                   bool require_port,
                                    bool allow_unspecified_address) {
-  const hal_status_t shape =
-      jh_net_validate_endpoint_shape(endpoint, true, allow_unspecified_address);
+  const hal_status_t shape = jh_net_validate_endpoint_shape(
+      endpoint, require_port, allow_unspecified_address);
   if (shape != HAL_OK) {
     return shape;
   }
@@ -45,8 +46,8 @@ jh_net_validate_supported_endpoint(const hal_net_endpoint_t *endpoint,
 static inline hal_status_t jh_net_validate_supported_endpoint_logged(
     const hal_net_endpoint_t *endpoint, bool allow_unspecified_address,
     const char *function_name, const char *argument_name) {
-  const hal_status_t status =
-      jh_net_validate_supported_endpoint(endpoint, allow_unspecified_address);
+  const hal_status_t status = jh_net_validate_supported_endpoint(
+      endpoint, true, allow_unspecified_address);
   if (status != HAL_OK) {
     hal_derr("%s: %s endpoint is %s", function_name, argument_name,
              status == HAL_EUNSUPPORTED ? "unsupported" : "malformed");

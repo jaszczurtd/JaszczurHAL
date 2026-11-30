@@ -103,7 +103,7 @@ static void finish_listener_operation(jh_network_handle_lease_t *lease) {
 
 static hal_status_t validate_endpoint(const hal_net_endpoint_t *endpoint,
                                       bool allow_unspecified) {
-  return jh_net_validate_supported_endpoint(endpoint, allow_unspecified);
+  return jh_net_validate_supported_endpoint(endpoint, true, allow_unspecified);
 }
 
 hal_status_t hal_tcp_socket_open_ex(hal_tcp_socket_t *out_socket) {

@@ -32,6 +32,15 @@ extern "C" {
 typedef struct hal_udp_socket_impl_t *hal_udp_socket_t;
 
 hal_status_t hal_udp_socket_open_ex(hal_udp_socket_t *out_socket);
+/**
+ * @brief Bind a UDP socket to a local endpoint.
+ * @param socket Open UDP socket.
+ * @param local Local address and port. The host backend assigns an ephemeral
+ *        port when the port is zero. Embedded backends require a fixed port.
+ * @return HAL_OK on success, HAL_EINVAL for invalid inputs, HAL_EBUSY for a
+ *         port already in use, HAL_EPERM if the host denies the bind, or a
+ *         backend error.
+ */
 hal_status_t hal_udp_socket_bind_ex(hal_udp_socket_t socket,
                                     const hal_net_endpoint_t *local);
 #if defined(HAL_NETWORK_BACKEND_HOST)
@@ -78,7 +87,7 @@ hal_udp_socket_t hal_udp_socket_open(void);
 /**
  * @brief Bind a UDP socket to a local family-tagged endpoint.
  * @param socket Socket handle returned by @ref hal_udp_socket_open.
- * @param local Local endpoint. The port must be non-zero.
+ * @param local Local endpoint. On the host, zero requests an ephemeral port.
  * @return true when the socket was bound.
  */
 bool hal_udp_socket_bind(hal_udp_socket_t socket,

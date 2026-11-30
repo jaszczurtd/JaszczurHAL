@@ -57,6 +57,7 @@ hal_status_t status_from_class(jh_native_error_t error, bool timed_operation,
   case JH_NATIVE_ERR_TIMEOUT:
     return HAL_ETIMEOUT;
   case JH_NATIVE_ERR_INTERRUPTED:
+  case JH_NATIVE_ERR_PERMISSION:
   case JH_NATIVE_ERR_IO:
   default:
     return HAL_EIO;
@@ -402,12 +403,16 @@ hal_status_t bind_token(NativeSocket *token, SocketKind kind,
     status = open_descriptor(family, type, protocol, &descriptor);
   }
   if (status == HAL_OK) {
-    if (kind == SocketKind::kTcpListener) {
-      jh_native_prepare_listener(descriptor);
+    if (!already_bound) {
+      jh_native_prepare_bind(descriptor, kind == SocketKind::kTcpListener);
     }
     if (jh_native_bind(descriptor, reinterpret_cast<sockaddr *>(&address),
                        address_length) != 0) {
-      status = status_from_last_error(false, 0u);
+      const jh_native_error_t error =
+          jh_native_classify(jh_native_last_error());
+      status = error == JH_NATIVE_ERR_PERMISSION && kind == SocketKind::kUdp
+                   ? HAL_EPERM
+                   : status_from_class(error, false, 0u);
       if (!already_bound) {
         (void)jh_native_close(descriptor);
       }

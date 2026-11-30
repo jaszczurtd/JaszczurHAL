@@ -516,6 +516,9 @@ powodzeniem. Następnie wyświetl listę urządzeń:
 Opcja `--json` zwraca wynik wykrywania w formacie przeznaczonym do
 automatycznego przetwarzania. Odpowiedź zawiera nazwę hosta i adres urządzenia,
 target, port UDP, rozmiar slotu, aktywną generację oraz tryb rozruchu.
+Aby wykryć urządzenia bez projektu firmware, uruchom `scripts/jh ota discover --json`
+z katalogu HAL. CLI zwraca te same pola w tablicy `devices`. `--host` kieruje
+zapytanie na wskazany adres.
 
 Wgraj interaktywnie:
 

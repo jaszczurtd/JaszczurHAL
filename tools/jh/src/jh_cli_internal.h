@@ -97,6 +97,8 @@ typedef enum {
   opt_debug,
   opt_python,
   opt_bootsel_volume,
+  opt_host,
+  opt_listen_port,
   opt_verbose,
   opt_machine,
   opt_json_version,
@@ -141,7 +143,8 @@ typedef enum {
   cmd_credentials_configure,
   cmd_esp_build,
   cmd_esp_artifacts,
-  cmd_compile
+  cmd_compile,
+  cmd_ota_discover
 } jh_command_id_t;
 
 typedef struct {
@@ -253,6 +256,7 @@ int jh_cli_library_inspect(jh_cli_t *ctx);
 int jh_cli_credentials_configure(jh_cli_t *ctx);
 int jh_cli_esp(jh_cli_t *ctx, jh_command_id_t command);
 int jh_cli_compile(jh_cli_t *ctx);
+int jh_cli_ota_discover(jh_cli_t *ctx);
 
 const char *jh_cli_load_boards(jh_cli_t *ctx, const char *command,
                                jh_board_registry_t *registry);

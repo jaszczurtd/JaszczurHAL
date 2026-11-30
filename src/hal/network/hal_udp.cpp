@@ -71,11 +71,6 @@ static void finish_socket_operation(jh_network_handle_lease_t *lease) {
   }
 }
 
-static hal_status_t validate_endpoint(const hal_net_endpoint_t *endpoint,
-                                      bool allow_unspecified) {
-  return jh_net_validate_supported_endpoint(endpoint, allow_unspecified);
-}
-
 hal_status_t hal_udp_socket_open_ex(hal_udp_socket_t *out_socket) {
   if (out_socket == nullptr) {
     return HAL_EINVAL;
@@ -119,7 +114,13 @@ hal_udp_socket_t hal_udp_socket_open(void) {
 
 hal_status_t hal_udp_socket_bind_ex(hal_udp_socket_t socket,
                                     const hal_net_endpoint_t *local) {
-  const hal_status_t endpoint_status = validate_endpoint(local, true);
+#if defined(HAL_NETWORK_BACKEND_HOST)
+  const bool require_port = false;
+#else
+  const bool require_port = true;
+#endif
+  const hal_status_t endpoint_status =
+      jh_net_validate_supported_endpoint(local, require_port, true);
   if (endpoint_status != HAL_OK) {
     return endpoint_status;
   }
@@ -170,7 +171,8 @@ hal_status_t hal_udp_socket_sendto_ex(hal_udp_socket_t socket, const void *data,
   if (out_sent == nullptr || (len > 0u && data == nullptr)) {
     return HAL_EINVAL;
   }
-  const hal_status_t endpoint_status = validate_endpoint(remote, false);
+  const hal_status_t endpoint_status =
+      jh_net_validate_supported_endpoint(remote, true, false);
   if (endpoint_status != HAL_OK) {
     return endpoint_status;
   }

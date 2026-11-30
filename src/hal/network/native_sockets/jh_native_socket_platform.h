@@ -80,6 +80,7 @@ typedef enum {
   JH_NATIVE_ERR_UNSUPPORTED, /**< Family, protocol or operation unsupported. */
   JH_NATIVE_ERR_NOMEM,       /**< No memory, buffers or descriptors. */
   JH_NATIVE_ERR_BUSY,        /**< Address already in use. */
+  JH_NATIVE_ERR_PERMISSION,  /**< Access to the socket operation was denied. */
   JH_NATIVE_ERR_IN_PROGRESS, /**< Connection attempt already running. */
   JH_NATIVE_ERR_WOULD_BLOCK, /**< Non-blocking operation would block. */
   JH_NATIVE_ERR_TIMEOUT,     /**< Operation timed out. */
@@ -110,6 +111,8 @@ static inline jh_native_error_t jh_native_classify(int error) {
     return JH_NATIVE_ERR_NOMEM;
   case WSAEADDRINUSE:
     return JH_NATIVE_ERR_BUSY;
+  case WSAEACCES:
+    return JH_NATIVE_ERR_PERMISSION;
   case WSAEALREADY:
   case WSAEINPROGRESS:
     return JH_NATIVE_ERR_IN_PROGRESS;
@@ -147,6 +150,9 @@ static inline jh_native_error_t jh_native_classify(int error) {
   }
   if (error == EADDRINUSE) {
     return JH_NATIVE_ERR_BUSY;
+  }
+  if (error == EACCES || error == EPERM) {
+    return JH_NATIVE_ERR_PERMISSION;
   }
   if (error == EALREADY || error == EINPROGRESS) {
     return JH_NATIVE_ERR_IN_PROGRESS;
@@ -368,19 +374,24 @@ static inline void jh_native_shutdown(jh_native_fd_t fd) {
 }
 
 /**
- * Let a listener bind again right after a previous listener closed. Winsock's
- * SO_REUSEADDR would let another process take over a bound port, so Windows
- * claims the address exclusively instead.
+ * Allow restarting TCP listeners on POSIX and lwIP. On Windows, reserve the
+ * local endpoint for both TCP and UDP, including wildcard/specific overlap.
  */
-static inline void jh_native_prepare_listener(jh_native_fd_t fd) {
+static inline void jh_native_prepare_bind(jh_native_fd_t fd, bool listener) {
   const int enable = 1;
-#if defined(JH_NATIVE_SOCKETS_LWIP)
-  (void)lwip_setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &enable, sizeof(enable));
-#elif defined(JH_NATIVE_SOCKETS_WINSOCK)
+#if defined(JH_NATIVE_SOCKETS_WINSOCK)
+  (void)listener;
   (void)setsockopt(fd, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, (const char *)&enable,
                    (int)sizeof(enable));
+#elif defined(JH_NATIVE_SOCKETS_LWIP)
+  if (listener) {
+    (void)lwip_setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &enable,
+                          sizeof(enable));
+  }
 #else
-  (void)setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &enable, sizeof(enable));
+  if (listener) {
+    (void)setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &enable, sizeof(enable));
+  }
 #endif
 }
 

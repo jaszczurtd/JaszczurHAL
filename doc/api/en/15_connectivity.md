@@ -1603,8 +1603,10 @@ bool     hal_udp_end_packet(void);
 - `hal_udp_socket_open()` allocates a socket from
   `HAL_UDP_SOCKET_MAX_INSTANCES`; close unused sockets with
   `hal_udp_socket_close()`.
-- `hal_udp_socket_bind(...)` binds an IPv4 local endpoint. The address family
-  must be `HAL_NET_AF_INET` and the port must be non-zero.
+- `hal_udp_socket_bind(...)` binds a local IPv4 endpoint. On the host backend,
+  port zero lets the operating system assign an ephemeral port. Embedded
+  backends require a fixed port. `hal_udp_socket_bind_ex()` reports `HAL_EPERM`
+  if the host denies access to the requested port.
 - `hal_udp_socket_sendto(...)` sends one datagram to an IPv4 endpoint and
   returns the accepted byte count or `<0` on error.
 - `hal_udp_socket_recvfrom(...)` reads from one bound socket. `timeout_ms == 0`

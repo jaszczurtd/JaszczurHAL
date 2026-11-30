@@ -12,6 +12,7 @@ file(REMOVE_RECURSE "${_fixture}")
 file(MAKE_DIRECTORY "${_source}")
 file(COPY "${JH_ROOT}/boards" "${JH_ROOT}/config" DESTINATION "${_source}")
 file(COPY "${JH_ROOT}/scripts/jh_tool_inputs.cmake" DESTINATION "${_source}/scripts")
+file(COPY "${JH_ROOT}/cmake/jh_host_network.cmake" DESTINATION "${_source}/cmake")
 # The copy has no tools/, so it uses a copy of the jh of JH_ROOT, which a case
 # below replaces.
 include("${JH_ROOT}/cmake/jh_project_config.cmake")

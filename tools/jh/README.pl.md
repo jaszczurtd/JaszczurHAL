@@ -19,6 +19,14 @@ projektów. `jh board` sprawdza i wypisuje rejestr płytek oraz zapisuje
 konfigurację jednej kompilacji, a `jh clock` sprawdza i wypisuje rejestr drzew
 zegarów.
 `jh firmware read` zapisuje kopię całego flash wybranego urządzenia do ponownego reflasha.
+`jh ota discover` wyświetla urządzenia odpowiadające na żądania wykrywania OTA
+JaszczurHAL. Domyślnie rozsyła zapytanie po lokalnych interfejsach IPv4.
+`--host <nazwa|IPv4>` wskazuje adres docelowy. `--port` i `--listen-port`
+domyślnie używają UDP/8266. `--listen-port 0` wybiera port tymczasowy. Narzędzie
+wybiera go także wtedy, gdy stały port jest zajęty lub system odmawia do niego
+dostępu. `--timeout-ms` ustala czas zbierania odpowiedzi i domyślnie wynosi 1000 ms.
+`--json` zwraca wersjonowany obiekt z tablicą `devices`, która jest pusta przy
+braku odpowiedzi.
 `jh target` wypisuje targety z biblioteką linkowalną i ich fakty builda,
 a `jh library` kompiluje, instaluje i sprawdza tę bibliotekę; `jh esp`
 kompiluje i ponownie sprawdza firmware ESP-IDF. `jh compile` kompiluje

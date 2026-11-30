@@ -1058,11 +1058,13 @@ with patch.object(
         0,
     ),
 ), patch.object(
-    module, "discover_ota_devices", return_value=[device]
+    module.hal_script("project_config"), "run_jh", return_value=(0, {"devices": [device]})
 ) as discover_mock, patch.object(module, "print_ota_devices") as print_mock:
     assert module.command_ota_discover(discover_args) == 0
 
-discover_mock.assert_called_once_with(8266, "192.0.2.20", reply_port=9100)
+discover_mock.assert_called_once_with([
+    "ota", "discover", "--port", "8266", "--listen-port", "9100", "--host", "192.0.2.20",
+])
 print_mock.assert_called_once_with([device], as_json=False)
 
 configured = module.choose_ota_device(

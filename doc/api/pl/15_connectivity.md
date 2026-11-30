@@ -1678,8 +1678,10 @@ bool     hal_udp_end_packet(void);
 - `hal_udp_socket_open()` alokuje gniazdo z puli mieszczącej
   `HAL_UDP_SOCKET_MAX_INSTANCES` instancji; zamykaj nieużywane gniazda przez
   `hal_udp_socket_close()`.
-- `hal_udp_socket_bind(...)` wiąże lokalny punkt końcowy IPv4. Rodzina
-  adresów musi być `HAL_NET_AF_INET`, a port musi być niezerowy.
+- `hal_udp_socket_bind(...)` wiąże lokalny punkt końcowy IPv4. W backendzie
+  hostowym port zero pozwala systemowi przydzielić port tymczasowy. Backend
+  embedded wymaga stałego portu. `hal_udp_socket_bind_ex()` zwraca `HAL_EPERM`,
+  gdy system odmawia dostępu do wskazanego portu.
 - `hal_udp_socket_sendto(...)` wysyła jeden datagram do punktu końcowego
   IPv4 i zwraca liczbę zaakceptowanych bajtów lub `<0` w przypadku błędu.
 - `hal_udp_socket_recvfrom(...)` odbiera datagram z gniazda związanego

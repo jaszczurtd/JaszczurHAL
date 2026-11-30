@@ -1,5 +1,33 @@
 include_guard(GLOBAL)
 
+function(jh_host_network_sources output)
+  set(${output}
+    src/hal/impl/.mock/host_ipv4_interfaces.c
+    src/hal/impl/.mock/host_network_backend.cpp
+    src/hal/impl/.mock/hal_serial.cpp
+    src/hal/impl/.mock/hal_sync.cpp
+    src/hal/impl/.mock/hal_system.cpp
+    src/hal/core/hal_assert.cpp
+    src/hal/core/hal_config.cpp
+    src/hal/core/hal_text.cpp
+    src/hal/core/jh_endian.cpp
+    src/hal/core/jh_handle_pool.cpp
+    src/hal/debug/hal_debug_format.cpp
+    src/hal/serial/hal_serial.cpp
+    src/hal/system/hal_board.cpp
+    src/hal/network/hal_net.cpp
+    src/hal/network/hal_network_utils.cpp
+    src/hal/network/hal_tcp.cpp
+    src/hal/network/hal_udp.cpp
+    src/hal/network/hal_wifi.cpp
+    src/hal/network/jh_network_backend.cpp
+    src/hal/network/jh_network_handle_pool.cpp
+    src/hal/network/native_sockets/jh_native_sockets.cpp
+    src/hal/network/http/hal_http_server.cpp
+    src/hal/network/http/hal_http_files.cpp
+    src/hal/network/websocket/hal_websocket.cpp PARENT_SCOPE)
+endfunction()
+
 # Static HAL library for host programs and tools: the mock target with
 # HAL_NETWORK_BACKEND_HOST, so hal_tcp, hal_udp, the resolver, the HTTP server,
 # HTTP file serving and the WebSocket server run over the operating system's
@@ -15,32 +43,9 @@ function(jh_add_host_network_library TARGET_NAME)
             "jh_add_jhbase() first")
     endif()
     set(_jh_src "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../src")
-    add_library(${TARGET_NAME} STATIC
-        "${_jh_src}/hal/impl/.mock/host_ipv4_interfaces.c"
-        "${_jh_src}/hal/impl/.mock/host_network_backend.cpp"
-        "${_jh_src}/hal/impl/.mock/hal_serial.cpp"
-        "${_jh_src}/hal/impl/.mock/hal_sync.cpp"
-        "${_jh_src}/hal/impl/.mock/hal_system.cpp"
-        "${_jh_src}/hal/core/hal_assert.cpp"
-        "${_jh_src}/hal/core/hal_config.cpp"
-        "${_jh_src}/hal/core/hal_text.cpp"
-        "${_jh_src}/hal/core/jh_endian.cpp"
-        "${_jh_src}/hal/core/jh_handle_pool.cpp"
-        "${_jh_src}/hal/debug/hal_debug_format.cpp"
-        "${_jh_src}/hal/serial/hal_serial.cpp"
-        "${_jh_src}/hal/system/hal_board.cpp"
-        "${_jh_src}/hal/network/hal_net.cpp"
-        "${_jh_src}/hal/network/hal_network_utils.cpp"
-        "${_jh_src}/hal/network/hal_tcp.cpp"
-        "${_jh_src}/hal/network/hal_udp.cpp"
-        "${_jh_src}/hal/network/hal_wifi.cpp"
-        "${_jh_src}/hal/network/jh_network_backend.cpp"
-        "${_jh_src}/hal/network/jh_network_handle_pool.cpp"
-        "${_jh_src}/hal/network/native_sockets/jh_native_sockets.cpp"
-        "${_jh_src}/hal/network/http/hal_http_server.cpp"
-        "${_jh_src}/hal/network/http/hal_http_files.cpp"
-        "${_jh_src}/hal/network/websocket/hal_websocket.cpp"
-    )
+    jh_host_network_sources(_jh_sources)
+    list(TRANSFORM _jh_sources PREPEND "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../")
+    add_library(${TARGET_NAME} STATIC ${_jh_sources})
     # Consumers compile HAL headers too; C11 and C++17 are what they need.
     target_compile_features(${TARGET_NAME} PUBLIC c_std_11 cxx_std_17)
     target_include_directories(${TARGET_NAME} PUBLIC "${_jh_src}")

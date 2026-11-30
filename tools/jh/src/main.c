@@ -33,7 +33,9 @@ static const option_spec_t options[] = {
     {"max-bytes", "<count>",
      "Maximum input bytes (default 16777216, maximum 67108864)"},
     {"git", "<path>", "Absolute Git executable path (repository files)"},
-    {"timeout-ms", "<count>", "Child process timeout; zero waits indefinitely"},
+    {"timeout-ms", "<count>",
+     "Child process timeout; zero waits indefinitely (OTA discovery: wait for "
+     "replies)"},
     {"header", "<path>",
      "Project hal_project_config.h to evaluate (config inspect)"},
     {"define", "<NAME[=VALUE]>",
@@ -86,8 +88,8 @@ static const option_spec_t options[] = {
     {"build-dir", "<path>",
      "CMake build directory (default: discover below project/.build)"},
     {"serial", "<id>", "Exact picotool device or OpenOCD probe serial"},
-    {"port", "<path>",
-     "Explicit ESP serial port, preferably a stable device path"},
+    {"port", "<path|port>",
+     "ESP serial device path or OTA UDP destination port"},
     {"tool", "<path>", "Reader executable override (ESP: ESP-IDF Python)"},
     {"address", "<number>",
      "Flash start address, decimal or 0x; requires --size"},
@@ -146,6 +148,8 @@ static const option_spec_t options[] = {
      "Python3_EXECUTABLE of the configure (compile; default: "
      "JH_COMPONENT_PYTHON, then python3 or python from PATH)"},
     {"bootsel-volume", "<path>", "BOOTSEL volume of the upload (compile)"},
+    {"host", "<name|IPv4>", "Explicit destination for OTA discovery"},
+    {"listen-port", "<port>", "OTA reply port (0 selects an ephemeral port)"},
     {"verbose", NULL, "Set the verbose flag of the project (compile)"},
     {"json", NULL, "Write a versioned JSON result on stdout"},
     {"json-version", "<major>",
@@ -337,6 +341,10 @@ static const jh_command_spec_t commands[] = {
       opt_variant_option, opt_port, opt_bootsel_volume, opt_python, opt_verbose,
       opt_debug, opt_dry_run, opt_configure_only, opt_compile_db,
       opt_neutral_identity, opt_count}},
+    {"ota",
+     "discover",
+     "ota.discover",
+     {opt_host, opt_port, opt_listen_port, opt_timeout_ms, opt_count}},
 };
 
 static const char usage[] =
@@ -396,6 +404,8 @@ static const char usage[] =
     "       jh compile --root <path> --project <path>"
     " [--dry-run | --configure-only] [--compile-db | --neutral-identity]"
     " [options]\n\n"
+    "       jh ota discover [--host <name|IPv4>] [--port <port>]\n"
+    "          [--listen-port <port>] [--timeout-ms <count>] [--json]\n\n"
     "Read JSON, select a value and optionally compare or write it,\n"
     "generate the C defaults of the HAL component types or the feature\n"
     "registry artifacts, evaluate a project's hal_project_config.h as\n"
@@ -693,6 +703,8 @@ static int dispatch(jh_cli_t *ctx, size_t argc, const char *const *argv) {
     return jh_cli_esp(ctx, (jh_command_id_t)(ctx->command - commands));
   case cmd_compile:
     return jh_cli_compile(ctx);
+  case cmd_ota_discover:
+    return jh_cli_ota_discover(ctx);
   }
   (void)jh_cli_require(ctx, HAL_EINTERNAL, 3, "unexpected failure");
   return 0;

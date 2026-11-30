@@ -18,6 +18,13 @@ checks the feature requests of project headers and manifests. `jh board`
 validates and lists the board registry and writes the configuration of one
 build, and `jh clock` checks and lists the clock tree registry.
 `jh firmware read` backs up a selected device's complete flash for reflashing.
+`jh ota discover` lists devices that respond to JaszczurHAL OTA discovery.
+It broadcasts on local IPv4 interfaces by default. Pass `--host <name|IPv4>`
+for an explicit destination. `--port` and `--listen-port` default to UDP/8266.
+`--listen-port 0` selects an ephemeral reply port, which the tool also uses if
+access to the fixed port is denied or the port is busy. `--timeout-ms` sets the
+reply window and defaults to 1000 ms. `--json` returns a versioned object with a
+`devices` array, which is empty if no devices reply.
 `jh target` lists the targets with a linkable library and their build facts;
 `jh library` builds, installs and inspects that library, and `jh esp` builds
 and revalidates ESP-IDF firmware. `jh compile` builds the firmware of a VS

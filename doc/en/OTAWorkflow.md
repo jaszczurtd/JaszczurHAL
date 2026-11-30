@@ -503,7 +503,9 @@ list devices:
 
 Machine-readable discovery is available with `--json`. A discovery response
 contains the device hostname, address, target, UDP port, slot size, active
-generation, and boot mode.
+generation, and boot mode. For discovery outside a firmware project, run
+`scripts/jh ota discover --json` from the HAL root. The CLI puts the same fields
+in its `devices` array. Use `--host` to query an explicit destination.
 
 Upload interactively:
 

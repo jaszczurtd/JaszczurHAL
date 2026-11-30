@@ -4432,19 +4432,21 @@ def command_ota_discover(args: argparse.Namespace) -> int:
         return status
     ota = resolved_ota_config(config)
     port = int(ota.get("port") or DEFAULT_OTA_PORT)
-    destination = str(
-        args.host
-        or ota.get("host")
-        or ota.get("broadcast")
-        or "255.255.255.255"
-    )
-    reply_port = ota_listen_port(ota)
+    destination = args.host or ota.get("host") or ota.get("broadcast")
+    command = ["ota", "discover", "--port", str(port),
+               "--listen-port", str(ota_listen_port(ota))]
+    if destination:
+        command.extend(["--host", str(destination)])
+    project_config = hal_script("project_config")
     try:
-        devices = discover_ota_devices(port, destination, reply_port=reply_port)
-    except OSError as exc:
+        status, response = project_config.run_jh(command)
+    except (OSError, project_config.ProjectConfigError) as exc:
         print(f"error: OTA discovery failed: {exc}", file=sys.stderr)
         return EXIT_UPLOAD
-    print_ota_devices(devices, as_json=args.json)
+    if status != 0:
+        print(f"error: OTA discovery failed: {response.get('message', status)}", file=sys.stderr)
+        return EXIT_UPLOAD
+    print_ota_devices(response["devices"], as_json=args.json)
     return 0
 
 

@@ -89,8 +89,10 @@ file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/jh_tool_inputs.h" CONTENT "${_
 target_include_directories(jh_host PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 target_link_libraries(jh_host PUBLIC jh_registry jb::host jb::unicode PRIVATE pcre2-8-static)
 jh_tool_target(jh_host)
+include("${CMAKE_CURRENT_LIST_DIR}/../../cmake/jh_host_network.cmake")
+jh_add_host_network_library(jh_network)
 add_library(jh_device STATIC device/jh_firmware_build.c device/jh_firmware_read.c
-  device/jh_build_metadata.c)
+  device/jh_build_metadata.c device/jh_ota_discovery.c)
 target_include_directories(jh_device PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/device")
 # The firmware tools and their test read integers through HAL's
 # hal/core/jh_endian.h, an alias header of jb/endian.h. Only these targets see
@@ -98,7 +100,7 @@ target_include_directories(jh_device PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/device"
 # reach the other tool sources.
 set(_jh_hal_source_root "${CMAKE_CURRENT_SOURCE_DIR}/../../src")
 target_include_directories(jh_device PRIVATE "${_jh_hal_source_root}")
-target_link_libraries(jh_device PUBLIC jh_files)
+target_link_libraries(jh_device PUBLIC jh_files PRIVATE jh_network)
 jh_tool_target(jh_device)
 # The library builds of the targets with a linkable-library provider. C11.
 add_library(jh_build STATIC build/jh_library_build.c build/jh_build_support.c)
@@ -122,7 +124,7 @@ endif()
 add_executable(jh src/main.c src/jh_cli_result.c src/jh_cli_json.c
   src/jh_cli_repository.c src/jh_cli_features.c src/jh_cli_boards.c
   src/jh_cli_config.c src/jh_cli_firmware.c src/jh_cli_hardware.c
-  src/jh_cli_library.c src/jh_cli_esp.c src/jh_cli_compile.c)
+  src/jh_cli_library.c src/jh_cli_esp.c src/jh_cli_compile.c src/jh_cli_ota.c)
 target_link_libraries(jh PRIVATE jh_host jh_device jh_build)
 target_compile_features(jh PRIVATE c_std_11)
 jh_tool_target(jh)
@@ -158,6 +160,11 @@ if(BUILD_TESTING)
   add_test(NAME jh_firmware COMMAND jh_firmware_test "${CMAKE_CURRENT_BINARY_DIR}"
     "$<TARGET_FILE:jh_firmware_test>" "$<TARGET_FILE:jh>")
   set_tests_properties(jh_firmware PROPERTIES LABELS memcheck TIMEOUT 60)
+  add_executable(jh_ota_discovery_test tests/test_ota_discovery.c)
+  target_link_libraries(jh_ota_discovery_test PRIVATE jh_device jh_network)
+  jh_tool_target(jh_ota_discovery_test)
+  add_test(NAME jh_ota_discovery COMMAND jh_ota_discovery_test)
+  set_tests_properties(jh_ota_discovery PROPERTIES LABELS memcheck TIMEOUT 20)
   find_package(Python3 REQUIRED COMPONENTS Interpreter)
   add_test(NAME jh_schema_compat COMMAND "${CMAKE_COMMAND}" -E env
       "JH_TEST_PROGRAM=$<TARGET_FILE:jh>" "JH_SCHEMA_TOOL=${_jh_test_tool}" "${Python3_EXECUTABLE}"
@@ -238,7 +245,7 @@ if(BUILD_TESTING)
   include("${CMAKE_CURRENT_LIST_DIR}/../../cmake/jh_test_memory_limit.cmake")
   jh_limit_test_memory(jh_schema_test jh_firmware_test jh_settings_test jh_settings_probe
     jh_config_test jh_c_layer_test jh_clocks_test jh_cli_failures_test jh_hardware_test
-    jh_library_test)
+    jh_library_test jh_ota_discovery_test)
   set_tests_properties(jh_schema jh_schema_compat jh_device_defaults jh_settings
     jh_settings_compat jh_config jh_c_layer jh_cli_failures jh_library_api PROPERTIES TIMEOUT 120)
   # jh_clocks under Valgrind in the gate took 117.7 s of the former 120 s.
