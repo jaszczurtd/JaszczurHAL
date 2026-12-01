@@ -25,6 +25,16 @@ for an explicit destination. `--port` and `--listen-port` default to UDP/8266.
 access to the fixed port is denied or the port is busy. `--timeout-ms` sets the
 reply window and defaults to 1000 ms. `--json` returns a versioned object with a
 `devices` array, which is empty if no devices reply.
+`jh ota upload --file <path> --target <id> --host <name|IPv4>` sends a
+built firmware image to a selected device. It signs RP `.ota` containers and
+can save the signed bytes with `--output`. For ESP-IDF, supply the application
+BIN. The command checks its application descriptor and chip ID before upload.
+`--sha256` checks the input against the build artifact manifest and
+`--slot-size` limits the image to the advertised capacity. The password
+comes from the variable named by `--password-env`. A device configured for
+passwordless OTA requires an explicit `--allow-empty-password`. `--port`
+and `--listen-port` default to UDP/8266 and TCP/8266 respectively. A
+successful JSON result includes the device `address` and accepted `bytes`.
 `jh target` lists the targets with a linkable library and their build facts;
 `jh library` builds, installs and inspects that library, and `jh esp` builds
 and revalidates ESP-IDF firmware. `jh compile` builds the firmware of a VS

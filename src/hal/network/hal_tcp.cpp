@@ -11,6 +11,9 @@
 #include "hal/network/jh_network_backend.h"
 #include "hal/network/jh_network_handle_pool.h"
 #include "hal/network/jh_network_runtime.h"
+#if defined(HAL_NETWORK_BACKEND_HOST)
+#include "hal/network/native_sockets/jh_native_sockets.h"
+#endif
 #include "hal/serial/hal_serial.h"
 #include "hal/system/hal_sync.h"
 
@@ -362,7 +365,12 @@ hal_tcp_listener_t hal_tcp_listener_open(void) {
 
 hal_status_t hal_tcp_listener_bind_ex(hal_tcp_listener_t listener,
                                       const hal_net_endpoint_t *local) {
+#if defined(HAL_NETWORK_BACKEND_HOST)
+  const hal_status_t endpoint_status =
+      jh_net_validate_supported_endpoint(local, false, true);
+#else
   const hal_status_t endpoint_status = validate_endpoint(local, true);
+#endif
   if (endpoint_status != HAL_OK) {
     return endpoint_status;
   }
@@ -383,6 +391,23 @@ hal_status_t hal_tcp_listener_bind_ex(hal_tcp_listener_t listener,
   finish_listener_operation(&lease);
   return status;
 }
+
+#if defined(HAL_NETWORK_BACKEND_HOST)
+hal_status_t hal_tcp_listener_port_ex(hal_tcp_listener_t listener,
+                                      uint16_t *out_port) {
+  if (out_port == nullptr)
+    return HAL_EINVAL;
+  *out_port = 0u;
+  jh_network_handle_lease_t lease = {};
+  const hal_status_t acquired = acquire_listener(listener, &lease);
+  if (acquired != HAL_OK)
+    return acquired;
+  const hal_status_t status =
+      jh_native_sockets_tcp_listener_port(lease.backend_token, out_port);
+  finish_listener_operation(&lease);
+  return status;
+}
+#endif
 
 bool hal_tcp_listener_bind(hal_tcp_listener_t listener,
                            const hal_net_endpoint_t *local) {

@@ -904,6 +904,33 @@ extern "C" hal_status_t jh_native_sockets_shutdown_all(void) {
 extern "C" const jh_network_tcp_ops_t *jh_native_sockets_tcp_ops(void) {
   return &s_tcp_ops;
 }
+#if defined(HAL_NETWORK_BACKEND_HOST)
+extern "C" hal_status_t
+jh_native_sockets_tcp_listener_port(void *listener, uint16_t *out_port) {
+  auto *token = static_cast<NativeSocket *>(listener);
+  const hal_status_t lock_status = ensure_pool();
+  if (lock_status != HAL_OK)
+    return lock_status;
+  hal_mutex_lock(s_socket_pool_mutex);
+  hal_status_t status = HAL_EINVAL;
+  if (token_is_valid_locked(token, SocketKind::kTcpListener) &&
+      has_descriptor(token)) {
+    sockaddr_storage address = {};
+    jh_native_socklen_t length = sizeof(address);
+    auto *native_address = reinterpret_cast<sockaddr *>(&address);
+    if (getsockname(token->descriptor, native_address, &length) == 0) {
+      hal_net_endpoint_t endpoint = {};
+      status = endpoint_from_sockaddr(native_address, length, &endpoint);
+      if (status == HAL_OK)
+        *out_port = endpoint.port;
+    } else {
+      status = status_from_last_error(false, 0u);
+    }
+  }
+  hal_mutex_unlock(s_socket_pool_mutex);
+  return status;
+}
+#endif
 #endif
 
 #if defined(HAL_ENABLE_UDP)

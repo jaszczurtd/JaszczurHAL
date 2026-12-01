@@ -290,6 +290,11 @@ wybiera `HAL_HOST_REAL_TIME`, a w Windows linkuje `ws2_32`. Narzędzie podnosi
 statyczne limity na swoim targecie biblioteki, na przykład
 `target_compile_definitions(my_tool_hal PUBLIC HAL_WEBSOCKET_MAX_PAYLOAD_SIZE=8192u)`.
 
+Host może ustawić `local.port = 0` przy przypisywaniu gniazda nasłuchującego
+TCP, żeby system wybrał wolny port. Po udanym przypisaniu wywołaj
+`hal_tcp_listener_port_ex(listener, &port)`, aby odczytać go w kolejności
+bajtów hosta.
+
 Aby wysłać rozgłoszenie IPv4, przypisz gniazdo UDP do lokalnego portu i
 wywołaj `hal_udp_socket_set_broadcast_ex(socket, true)` przed wysłaniem.
 `hal_net_host_visit_ipv4_broadcasts()` przekazuje do callbacku adresy

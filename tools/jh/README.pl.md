@@ -27,6 +27,16 @@ wybiera go także wtedy, gdy stały port jest zajęty lub system odmawia do nieg
 dostępu. `--timeout-ms` ustala czas zbierania odpowiedzi i domyślnie wynosi 1000 ms.
 `--json` zwraca wersjonowany obiekt z tablicą `devices`, która jest pusta przy
 braku odpowiedzi.
+`jh ota upload --file <ścieżka> --target <id> --host <nazwa|IPv4>` wysyła
+gotowy obraz firmware do wybranego urządzenia. Polecenie podpisuje kontener
+`.ota` dla RP i może go zapisać przez `--output`. Dla ESP-IDF przyjmuje plik
+BIN aplikacji. Przed wysłaniem sprawdza deskryptor aplikacji i identyfikator
+układu. `--sha256` sprawdza plik według manifestu artefaktów, a
+`--slot-size` ogranicza obraz do pojemności podanej przez urządzenie. Hasło
+pochodzi ze zmiennej wskazanej przez `--password-env`. Urządzenie z OTA bez
+hasła wymaga jawnego `--allow-empty-password`. Domyślne wartości `--port` i
+`--listen-port` to odpowiednio UDP/8266 i TCP/8266. Po zaakceptowaniu obrazu
+wynik JSON zawiera adres urządzenia (`address`) i liczbę bajtów (`bytes`).
 `jh target` wypisuje targety z biblioteką linkowalną i ich fakty builda,
 a `jh library` kompiluje, instaluje i sprawdza tę bibliotekę; `jh esp`
 kompiluje i ponownie sprawdza firmware ESP-IDF. `jh compile` kompiluje

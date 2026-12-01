@@ -53,6 +53,16 @@ hal_status_t hal_tcp_socket_recv_ex(hal_tcp_socket_t socket, void *buffer,
                                     size_t *out_received);
 hal_status_t hal_tcp_listener_bind_ex(hal_tcp_listener_t listener,
                                       const hal_net_endpoint_t *local);
+#if defined(HAL_NETWORK_BACKEND_HOST)
+/**
+ * @brief Read the port of a bound host TCP listener.
+ *
+ * A host listener can bind to port zero to request an available port.
+ * @param out_port Assigned port in host byte order, or zero on failure.
+ */
+hal_status_t hal_tcp_listener_port_ex(hal_tcp_listener_t listener,
+                                      uint16_t *out_port);
+#endif
 hal_status_t hal_tcp_listener_listen_ex(hal_tcp_listener_t listener,
                                         uint8_t backlog);
 hal_status_t hal_tcp_listener_accept_ex(hal_tcp_listener_t listener,

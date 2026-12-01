@@ -92,15 +92,24 @@ jh_tool_target(jh_host)
 include("${CMAKE_CURRENT_LIST_DIR}/../../cmake/jh_host_network.cmake")
 jh_add_host_network_library(jh_network)
 add_library(jh_device STATIC device/jh_firmware_build.c device/jh_firmware_read.c
-  device/jh_build_metadata.c device/jh_ota_discovery.c)
+  device/jh_build_metadata.c device/jh_ota_discovery.c device/jh_ota_upload.c)
 target_include_directories(jh_device PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/device")
 # The firmware tools and their test read integers through HAL's
 # hal/core/jh_endian.h, an alias header of jb/endian.h. Only these targets see
 # the HAL source root: its wrappers of system headers (unistd.h) must not
 # reach the other tool sources.
 set(_jh_hal_source_root "${CMAKE_CURRENT_SOURCE_DIR}/../../src")
+list(TRANSFORM JH_OTA_HOST_SOURCES PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/../../")
+add_library(jh_ota_support STATIC ${JH_OTA_HOST_SOURCES})
+target_include_directories(jh_ota_support PRIVATE "${_jh_hal_source_root}")
+target_compile_definitions(jh_ota_support PUBLIC HAL_ENABLE_CRYPTO HAL_ENABLE_CRC)
+target_link_libraries(jh_ota_support PRIVATE jh_network jb::base)
+target_compile_features(jh_ota_support PRIVATE c_std_11 cxx_std_11)
 target_include_directories(jh_device PRIVATE "${_jh_hal_source_root}")
-target_link_libraries(jh_device PUBLIC jh_files PRIVATE jh_network)
+target_link_libraries(jh_device PUBLIC jh_files PRIVATE jh_network jh_ota_support)
+if(WIN32)
+  target_link_libraries(jh_device PRIVATE bcrypt)
+endif()
 jh_tool_target(jh_device)
 # The library builds of the targets with a linkable-library provider. C11.
 add_library(jh_build STATIC build/jh_library_build.c build/jh_build_support.c)
@@ -165,6 +174,11 @@ if(BUILD_TESTING)
   jh_tool_target(jh_ota_discovery_test)
   add_test(NAME jh_ota_discovery COMMAND jh_ota_discovery_test)
   set_tests_properties(jh_ota_discovery PROPERTIES LABELS memcheck TIMEOUT 20)
+  add_executable(jh_ota_upload_test tests/test_ota_upload.c)
+  target_link_libraries(jh_ota_upload_test PRIVATE jh_device jh_network jh_ota_support)
+  jh_tool_target(jh_ota_upload_test)
+  add_test(NAME jh_ota_upload COMMAND jh_ota_upload_test "${CMAKE_CURRENT_BINARY_DIR}")
+  set_tests_properties(jh_ota_upload PROPERTIES LABELS memcheck TIMEOUT 35)
   find_package(Python3 REQUIRED COMPONENTS Interpreter)
   add_test(NAME jh_schema_compat COMMAND "${CMAKE_COMMAND}" -E env
       "JH_TEST_PROGRAM=$<TARGET_FILE:jh>" "JH_SCHEMA_TOOL=${_jh_test_tool}" "${Python3_EXECUTABLE}"
@@ -245,7 +259,7 @@ if(BUILD_TESTING)
   include("${CMAKE_CURRENT_LIST_DIR}/../../cmake/jh_test_memory_limit.cmake")
   jh_limit_test_memory(jh_schema_test jh_firmware_test jh_settings_test jh_settings_probe
     jh_config_test jh_c_layer_test jh_clocks_test jh_cli_failures_test jh_hardware_test
-    jh_library_test jh_ota_discovery_test)
+    jh_library_test jh_ota_discovery_test jh_ota_upload_test)
   set_tests_properties(jh_schema jh_schema_compat jh_device_defaults jh_settings
     jh_settings_compat jh_config jh_c_layer jh_cli_failures jh_library_api PROPERTIES TIMEOUT 120)
   # jh_clocks under Valgrind in the gate took 117.7 s of the former 120 s.

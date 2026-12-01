@@ -48,6 +48,10 @@ hal_status_t jh_native_sockets_shutdown_all(void);
 #if defined(HAL_ENABLE_TCP)
 /** @brief TCP client and listener operations of the shared socket pool. */
 const jh_network_tcp_ops_t *jh_native_sockets_tcp_ops(void);
+#if defined(HAL_NETWORK_BACKEND_HOST)
+hal_status_t jh_native_sockets_tcp_listener_port(void *listener,
+                                                 uint16_t *out_port);
+#endif
 #endif
 
 #if defined(HAL_ENABLE_UDP)

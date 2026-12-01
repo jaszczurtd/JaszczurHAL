@@ -521,11 +521,24 @@ Or bypass discovery for a known address:
   upload-ota --project "$PWD" --host 192.168.2.200
 ```
 
-`upload-ota` always builds first, locates the unsigned `.ota` artifact, reads
-the password, creates `firmware.signed.ota`, authenticates the invitation,
-transfers the image, waits for device acceptance, and reports that the device
-is rebooting. It automatically selects a device only when exactly one
-discovery result matches the active target and configured hostname.
+`upload-ota` builds the project and finds the upload artifact. It uses
+`jh ota discover` and automatically selects a device only when exactly one
+result matches the active target and configured hostname. The adapter passes
+the image and device to `jh ota upload`, which signs an RP container, saves
+`firmware.signed.ota`, completes AUTH2 when the device requires it, and waits
+for the device to accept the image.
+
+To send a previously built image directly, run this from JaszczurHAL with the
+password already set in `OTA_PASSWORD`:
+
+```bash
+scripts/jh ota upload --file firmware.ota --target rp2040 \
+  --host 192.168.2.200 --password-env OTA_PASSWORD
+```
+
+For ESP-IDF, pass the application BIN and its target. When uploading a
+discovered device, use its `slotSize` as `--slot-size` to check capacity before
+opening the connection. Add `--json` for the acceptance result.
 
 For multiple target/board builds, select the intended profile first or pass
 the override explicitly:

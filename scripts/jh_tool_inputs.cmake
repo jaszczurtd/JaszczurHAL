@@ -3,8 +3,31 @@
 # exports them into its stand-alone tree.
 include("${CMAKE_CURRENT_LIST_DIR}/../cmake/jh_host_network.cmake")
 jh_host_network_sources(_jh_host_network_sources)
+set(JH_OTA_HOST_SOURCES
+  src/hal/network/ota/jh_ota_image.cpp
+  src/hal/network/ota/jh_ota_protocol.cpp
+  src/hal/security/hal_crc.cpp
+  src/hal/security/hal_crypto.cpp
+  src/hal/security/jh_secure_random.cpp
+  src/hal/network/wireguard/core/crypto/chacha20.c
+  src/hal/network/wireguard/core/crypto/chacha20poly1305.c
+  src/hal/network/wireguard/core/crypto/crypto.c
+  src/hal/network/wireguard/core/crypto/poly1305-donna.c)
 set(JH_TOOL_INPUTS
   cmake/jh_host_network.cmake ${_jh_host_network_sources}
+  ${JH_OTA_HOST_SOURCES}
+  src/hal/network/ota/jh_ota_image.h
+  src/hal/network/ota/jh_ota_protocol.h
+  src/hal/security/hal_crc.h
+  src/hal/security/hal_crypto.h
+  src/hal/security/jh_secure_random.h
+  src/hal/network/wireguard/core/crypto/blake2s.h
+  src/hal/network/wireguard/core/crypto/chacha20.h
+  src/hal/network/wireguard/core/crypto/chacha20poly1305.h
+  src/hal/network/wireguard/core/crypto/crypto.h
+  src/hal/network/wireguard/core/crypto/poly1305-donna.h
+  src/hal/network/wireguard/core/crypto/poly1305-donna-32.h
+  src/hal/network/wireguard/core/crypto/x25519.h
   cmake/jh_jhbase.cmake cmake/jh_pcre2.cmake cmake/jh_verify_pcre2.cmake
   cmake/jh_build_dir_guard.cmake cmake/jh_sanitizers.cmake cmake/jh_memcheck.cmake
   third_party/jhbase_version.conf

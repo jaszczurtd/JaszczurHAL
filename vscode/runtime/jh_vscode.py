@@ -3434,6 +3434,54 @@ def managed_build_dir_allowed(build_dir: Path, project_dir: Path) -> bool:
     )
 
 
+def run_cancellable_jh(
+    command: list[str], environment: dict[str, str], *, capture_stdout: bool = False
+) -> tuple[int, str | None]:
+    """Forward task cancellation to jh and wait for it to exit."""
+    process = None
+    pending_signal = None
+
+    def forward(signum: int, _frame: Any) -> None:
+        nonlocal pending_signal
+        pending_signal = signum
+        if process is not None:
+            try:
+                process.send_signal(signum)
+            except ProcessLookupError:
+                pass
+
+    previous = {}
+    try:
+        if os.name != "nt":
+            for signum in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+                handler = signal.getsignal(signum)
+                if handler != signal.SIG_IGN or signum == signal.SIGINT:
+                    previous[signum] = signal.signal(signum, forward)
+        with subprocess.Popen(
+            command,
+            env=environment,
+            stdout=subprocess.PIPE if capture_stdout else None,
+            text=True,
+            encoding="utf-8",
+        ) as child:
+            process = child
+            if pending_signal is not None:
+                forward(pending_signal, None)
+            try:
+                output, _ = child.communicate()
+            except KeyboardInterrupt:
+                # Console cancellation also reaches the native Windows child.
+                output, _ = child.communicate()
+    finally:
+        for signum, handler in previous.items():
+            signal.signal(signum, handler)
+
+    rc = child.returncode
+    if pending_signal is not None and rc == -pending_signal:
+        rc = 130
+    return rc, output
+
+
 def compile_firmware(
     args: argparse.Namespace,
     project_dir: Path,
@@ -3472,50 +3520,12 @@ def compile_firmware(
     environment = os.environ.copy()
     if not show_memory_overview:
         environment["JH_VSCODE_MEMORY_OVERVIEW"] = "0"
-    process = None
-    pending_signal = None
-
-    def forward(signum: int, _frame: Any) -> None:
-        nonlocal pending_signal
-        pending_signal = signum
-        if process is not None:
-            try:
-                process.send_signal(signum)
-            except ProcessLookupError:
-                pass
-
-    previous = {}
     try:
-        if os.name != "nt":
-            for signum in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
-                handler = signal.getsignal(signum)
-                if handler != signal.SIG_IGN or signum == signal.SIGINT:
-                    previous[signum] = signal.signal(signum, forward)
-        with subprocess.Popen(
-            command,
-            env=environment,
-            stdout=subprocess.PIPE if read_plan else None,
-            text=True,
-            encoding="utf-8",
-        ) as child:
-            process = child
-            if pending_signal is not None:
-                forward(pending_signal, None)
-            try:
-                output, _ = child.communicate()
-            except KeyboardInterrupt:
-                # Console cancellation also reaches the native Windows child.
-                output, _ = child.communicate()
+        rc, output = run_cancellable_jh(command, environment, capture_stdout=read_plan)
     except OSError as exc:
         print(f"error: failed to run jh compile: {exc}", file=sys.stderr)
         return EXIT_CONFIG, {}
-    finally:
-        for signum, handler in previous.items():
-            signal.signal(signum, handler)
 
-    rc = child.returncode
-    if pending_signal is not None and rc == -pending_signal:
-        rc = 130
     if rc != 0:
         # The adapter reports CMake plan errors as configuration errors.
         # ESP runner setup errors have always counted as failed builds.
@@ -4426,6 +4436,19 @@ def print_ota_devices(devices: list[dict[str, Any]], *, as_json: bool) -> None:
         )
 
 
+def native_ota_devices(
+    port: int, destination: str | None, listen_port: int
+) -> list[dict[str, Any]]:
+    command = ["ota", "discover", "--port", str(port),
+               "--listen-port", str(listen_port)]
+    if destination:
+        command.extend(["--host", str(destination)])
+    status, response = hal_script("project_config").run_jh(command)
+    if status != 0:
+        raise RuntimeError(str(response.get("message", status)))
+    return response["devices"]
+
+
 def command_ota_discover(args: argparse.Namespace) -> int:
     _, config, status = load_config_for_action(args)
     if status != 0:
@@ -4433,20 +4456,12 @@ def command_ota_discover(args: argparse.Namespace) -> int:
     ota = resolved_ota_config(config)
     port = int(ota.get("port") or DEFAULT_OTA_PORT)
     destination = args.host or ota.get("host") or ota.get("broadcast")
-    command = ["ota", "discover", "--port", str(port),
-               "--listen-port", str(ota_listen_port(ota))]
-    if destination:
-        command.extend(["--host", str(destination)])
-    project_config = hal_script("project_config")
     try:
-        status, response = project_config.run_jh(command)
-    except (OSError, project_config.ProjectConfigError) as exc:
+        devices = native_ota_devices(port, destination, ota_listen_port(ota))
+    except (OSError, RuntimeError, ValueError) as exc:
         print(f"error: OTA discovery failed: {exc}", file=sys.stderr)
         return EXIT_UPLOAD
-    if status != 0:
-        print(f"error: OTA discovery failed: {response.get('message', status)}", file=sys.stderr)
-        return EXIT_UPLOAD
-    print_ota_devices(response["devices"], as_json=args.json)
+    print_ota_devices(devices, as_json=args.json)
     return 0
 
 
@@ -4712,17 +4727,17 @@ def command_upload_ota(args: argparse.Namespace) -> int:
         )
         return EXIT_CONFIG
     port = int(ota.get("port") or DEFAULT_OTA_PORT)
-    broadcast = str(ota.get("broadcast") or "255.255.255.255")
+    broadcast = ota.get("broadcast")
     configured_host = str(args.host or ota.get("host") or "")
     listen_port = ota_listen_port(ota)
     try:
         devices = (
             []
             if configured_host
-            else discover_ota_devices(port, broadcast, reply_port=listen_port)
+            else native_ota_devices(port, broadcast, listen_port)
         )
         device = choose_ota_device(devices, config, ota, args)
-    except OSError as exc:
+    except (OSError, RuntimeError, ValueError) as exc:
         print(f"error: OTA discovery failed: {exc}", file=sys.stderr)
         return EXIT_UPLOAD
     if device is None:
@@ -4733,8 +4748,10 @@ def command_upload_ota(args: argparse.Namespace) -> int:
         return EXIT_UNSAFE_DEVICE
     try:
         build_dir = get_build_dir(config, project_dir)
+        artifact_options: list[str]
         if esp_idf:
             source, container = esp_idf_ota_image(config, project_dir)
+            artifact_options = ["--sha256", hashlib.sha256(container).hexdigest()]
         else:
             source = find_configured_ota(config) or find_ota(build_dir)
             if source is None:
@@ -4742,15 +4759,31 @@ def command_upload_ota(args: argparse.Namespace) -> int:
                     f"no unique OTA artifact found in {build_dir}"
                 )
             signed = build_dir / f"{source.stem}.signed.ota"
-            container = sign_ota_container(source, password, signed)
+            artifact_options = ["--output", str(signed)]
+        environment = cmake_process_environment()
+        executable = hal_script("project_config").jh_executable(
+            cmake_program(config), environment
+        )
+        command = [
+            executable, "ota", "upload", "--file", str(source),
+            "--target", target, "--host", str(device["address"]),
+            "--port", str(device["port"]), "--listen-port", str(listen_port),
+            *artifact_options,
+        ]
         slot_size = device.get("slotSize")
-        if isinstance(slot_size, int) and len(container) > slot_size:
-            raise ValueError(
-                f"OTA image is {len(container)} bytes but the device slot is "
-                f"only {slot_size} bytes"
-            )
-        upload_ota_container(device, container, password, listen_port)
-    except (OSError, RuntimeError, ValueError, socket.timeout) as exc:
+        if isinstance(slot_size, int):
+            command.extend(["--slot-size", str(slot_size)])
+        child_environment = dict(environment if environment is not None else os.environ)
+        if password:
+            password_name = "JH_OTA_UPLOAD_PASSWORD"
+            child_environment[password_name] = password
+            command.extend(["--password-env", password_name])
+        else:
+            command.append("--allow-empty-password")
+        status, _ = run_cancellable_jh(command, child_environment)
+        if status != 0:
+            return 130 if status == 130 else EXIT_UPLOAD
+    except (OSError, RuntimeError, ValueError) as exc:
         print(f"error: OTA upload failed: {exc}", file=sys.stderr)
         return EXIT_UPLOAD
     print_memory_map_overview(config, project_dir)

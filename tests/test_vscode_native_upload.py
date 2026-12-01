@@ -8,6 +8,7 @@ import hashlib
 import hmac
 import inspect
 import json
+import os
 from pathlib import Path
 import struct
 import sys
@@ -1147,6 +1148,7 @@ with TemporaryDirectory(prefix="jh-esp-ota-") as temporary_dir:
             raise AssertionError("ESP OTA accepted an application hash mismatch")
 
     esp_upload_args = SimpleNamespace(host=None, interactive=False)
+    jh_path = str(esp_project / "jh")
     with patch.object(
         module,
         "load_config_for_action",
@@ -1160,7 +1162,9 @@ with TemporaryDirectory(prefix="jh-esp-ota-") as temporary_dir:
     ), patch.object(
         module, "sign_ota_container"
     ) as rp_sign_mock, patch.object(
-        module, "upload_ota_container"
+        module.hal_script("project_config"), "jh_executable", return_value=jh_path,
+    ), patch.object(
+        module, "run_cancellable_jh", return_value=(0, None)
     ) as esp_upload_mock, patch.object(
         module, "print_memory_map_overview"
     ):
@@ -1168,30 +1172,27 @@ with TemporaryDirectory(prefix="jh-esp-ota-") as temporary_dir:
 
     esp_build_mock.assert_called_once()
     rp_sign_mock.assert_not_called()
-    esp_upload_mock.assert_called_once_with(
-        {
-            "address": "192.0.2.32",
-            "hostname": "192.0.2.32",
-            "target": "esp32s3",
-            "port": 8266,
-        },
-        esp_payload,
-        "",
-        8266,
-    )
+    esp_upload_mock.assert_called_once()
+    assert esp_upload_mock.call_args.args[0] == [
+        jh_path, "ota", "upload", "--file", str(esp_application),
+        "--target", "esp32s3", "--host", "192.0.2.32", "--port", "8266",
+        "--listen-port", "8266", "--sha256", hashlib.sha256(esp_payload).hexdigest(),
+        "--allow-empty-password",
+    ]
 
     discovered_config = json.loads(json.dumps(esp_config))
     discovered_config["ota"] = {
         "broadcast": "192.0.2.255",
         "port": 8266,
         "listenPort": 9100,
-        "allowEmptyPassword": True,
+        "passwordEnv": "TEST_JH_OTA_UPLOAD_SECRET",
     }
     discovered_device = {
         "address": "192.0.2.33",
         "hostname": "esp-kitchen",
         "target": "esp32s3",
         "port": 8266,
+        "slotSize": 4096,
     }
     with patch.object(
         module,
@@ -1201,17 +1202,25 @@ with TemporaryDirectory(prefix="jh-esp-ota-") as temporary_dir:
         module,
         "esp_idf_ota_image",
         return_value=(esp_application, esp_payload),
-    ), patch.object(
-        module, "discover_ota_devices", return_value=[discovered_device]
+    ), patch.dict(os.environ, {"TEST_JH_OTA_UPLOAD_SECRET": "fake-secret"}), patch.object(
+        module, "native_ota_devices", return_value=[discovered_device]
     ) as discovered_mock, patch.object(
-        module, "upload_ota_container"
+        module.hal_script("project_config"), "jh_executable", return_value=jh_path,
+    ), patch.object(
+        module, "run_cancellable_jh", return_value=(0, None)
     ) as discovered_upload_mock, patch.object(
         module, "print_memory_map_overview"
     ):
         assert module.command_upload_ota(esp_upload_args) == 0
 
     # The callback and the discovery replies share the configured host port.
-    discovered_mock.assert_called_once_with(8266, "192.0.2.255", reply_port=9100)
-    discovered_upload_mock.assert_called_once_with(
-        discovered_device, esp_payload, "", 9100
-    )
+    discovered_mock.assert_called_once_with(8266, "192.0.2.255", 9100)
+    discovered_upload_mock.assert_called_once()
+    discovered_command = discovered_upload_mock.call_args.args[0]
+    assert discovered_command == [
+        jh_path, "ota", "upload", "--file", str(esp_application),
+        "--target", "esp32s3", "--host", "192.0.2.33", "--port", "8266",
+        "--listen-port", "9100", "--sha256", hashlib.sha256(esp_payload).hexdigest(),
+        "--slot-size", "4096", "--password-env", "JH_OTA_UPLOAD_PASSWORD",
+    ]
+    assert discovered_upload_mock.call_args.args[1]["JH_OTA_UPLOAD_PASSWORD"] == "fake-secret"

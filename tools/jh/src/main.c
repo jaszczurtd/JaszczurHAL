@@ -148,8 +148,15 @@ static const option_spec_t options[] = {
      "Python3_EXECUTABLE of the configure (compile; default: "
      "JH_COMPONENT_PYTHON, then python3 or python from PATH)"},
     {"bootsel-volume", "<path>", "BOOTSEL volume of the upload (compile)"},
-    {"host", "<name|IPv4>", "Explicit destination for OTA discovery"},
-    {"listen-port", "<port>", "OTA reply port (0 selects an ephemeral port)"},
+    {"host", "<name|IPv4>", "Explicit destination for OTA discovery or upload"},
+    {"listen-port", "<port>",
+     "OTA discovery reply or upload TCP callback port (0 selects a free port)"},
+    {"password-env", "<name>", "Environment variable holding the OTA password"},
+    {"allow-empty-password", NULL,
+     "Authorize an OTA upload with an empty password"},
+    {"slot-size", "<bytes>",
+     "Maximum OTA image length advertised by the device"},
+    {"sha256", "<hex>", "Expected SHA-256 of the OTA input file"},
     {"verbose", NULL, "Set the verbose flag of the project (compile)"},
     {"json", NULL, "Write a versioned JSON result on stdout"},
     {"json-version", "<major>",
@@ -345,6 +352,12 @@ static const jh_command_spec_t commands[] = {
      "discover",
      "ota.discover",
      {opt_host, opt_port, opt_listen_port, opt_timeout_ms, opt_count}},
+    {"ota",
+     "upload",
+     "ota.upload",
+     {opt_file, opt_target, opt_host, opt_port, opt_listen_port, opt_timeout_ms,
+      opt_password_env, opt_allow_empty_password, opt_slot_size, opt_sha256,
+      opt_output, opt_count}},
 };
 
 static const char usage[] =
@@ -405,7 +418,12 @@ static const char usage[] =
     " [--dry-run | --configure-only] [--compile-db | --neutral-identity]"
     " [options]\n\n"
     "       jh ota discover [--host <name|IPv4>] [--port <port>]\n"
-    "          [--listen-port <port>] [--timeout-ms <count>] [--json]\n\n"
+    "          [--listen-port <port>] [--timeout-ms <count>] [--json]\n"
+    "       jh ota upload --file <path> --target <id> --host <name|IPv4>\n"
+    "          [--password-env <name>] [--allow-empty-password] [--port "
+    "<port>]\n"
+    "          [--listen-port <port>] [--slot-size <bytes>] [--sha256 <hex>]\n"
+    "          [--output <signed.ota>] [--timeout-ms <count>] [--json]\n\n"
     "Read JSON, select a value and optionally compare or write it,\n"
     "generate the C defaults of the HAL component types or the feature\n"
     "registry artifacts, evaluate a project's hal_project_config.h as\n"
@@ -705,6 +723,8 @@ static int dispatch(jh_cli_t *ctx, size_t argc, const char *const *argv) {
     return jh_cli_compile(ctx);
   case cmd_ota_discover:
     return jh_cli_ota_discover(ctx);
+  case cmd_ota_upload:
+    return jh_cli_ota_upload(ctx);
   }
   (void)jh_cli_require(ctx, HAL_EINTERNAL, 3, "unexpected failure");
   return 0;

@@ -534,12 +534,24 @@ Jeśli znasz adres urządzenia, możesz pominąć wykrywanie:
   upload-ota --project "$PWD" --host 192.168.2.200
 ```
 
-`upload-ota` zawsze najpierw kompiluje projekt. Następnie znajduje niepodpisany
-artefakt `.ota`, odczytuje hasło, tworzy `firmware.signed.ota`, uwierzytelnia
-zaproszenie, przesyła obraz, czeka na jego zaakceptowanie przez urządzenie i
-informuje o ponownym uruchomieniu urządzenia. Automatyczny wybór następuje
-tylko wtedy, gdy dokładnie jedno wykryte urządzenie pasuje do aktywnego targetu
-i skonfigurowanej nazwy hosta.
+`upload-ota` kompiluje projekt i znajduje artefakt do wgrania. Wywołuje
+`jh ota discover` i automatycznie wybiera urządzenie tylko wtedy, gdy dokładnie
+jeden wynik pasuje do aktywnego targetu i skonfigurowanej nazwy hosta. Adapter
+przekazuje obraz i urządzenie do `jh ota upload`. To polecenie podpisuje
+kontener RP, zapisuje `firmware.signed.ota`, wykonuje AUTH2, jeśli urządzenie
+go wymaga, i czeka na zaakceptowanie obrazu.
+
+Aby wysłać gotowy obraz bezpośrednio, uruchom polecenie z JaszczurHAL.
+Wcześniej ustaw hasło w zmiennej `OTA_PASSWORD`.
+
+```bash
+scripts/jh ota upload --file firmware.ota --target rp2040 \
+  --host 192.168.2.200 --password-env OTA_PASSWORD
+```
+
+Dla ESP-IDF podaj plik BIN aplikacji i jej target. Jeśli urządzenie zostało
+wykryte, przekaż jego `slotSize` jako `--slot-size`, aby sprawdzić pojemność
+przed otwarciem połączenia. Dodaj `--json`, aby odczytać wynik wgrania.
 
 W projekcie z kilkoma platformami lub płytkami najpierw wybierz właściwy profil. Możesz też jawnie nadpisać wybór w poleceniu:
 

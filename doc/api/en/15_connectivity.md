@@ -277,6 +277,10 @@ selects `HAL_HOST_REAL_TIME` and links `ws2_32` on Windows. A tool raises the
 static limits on its library target, for example
 `target_compile_definitions(my_tool_hal PUBLIC HAL_WEBSOCKET_MAX_PAYLOAD_SIZE=8192u)`.
 
+A host TCP listener can bind with `local.port = 0` to let the system choose
+an available port. After binding, call
+`hal_tcp_listener_port_ex(listener, &port)` to read it in host byte order.
+
 To send an IPv4 broadcast, bind a UDP socket and call
 `hal_udp_socket_set_broadcast_ex(socket, true)` before sending the datagram.
 `hal_net_host_visit_ipv4_broadcasts()` visits the broadcast addresses of the
