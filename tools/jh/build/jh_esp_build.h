@@ -46,8 +46,9 @@ typedef struct {
   bool log_to_stderr; /**< Progress and child stdout go to stderr. */
   bool verbose;       /**< Echo each command on the progress stream. */
   FILE *log;          /**< Optional override for the progress stream. */
-  const char *component_python; /**< Optional JH_COMPONENT_PYTHON override. */
-  jb_cancel_fn canceled;        /**< Polled while child processes run. */
+  const char *component_python;   /**< Optional JH_COMPONENT_PYTHON override. */
+  const char *managed_build_root; /**< Overrides JH_MANAGED_BUILD_ROOT. */
+  jb_cancel_fn canceled;          /**< Polled while child processes run. */
   void *cancel_context;
 } jh_esp_options_t;
 

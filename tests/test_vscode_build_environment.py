@@ -427,11 +427,9 @@ with tempfile.TemporaryDirectory(prefix="jh ESP-IDF VS Code ") as temporary_text
         raise AssertionError("ESP-IDF artifact manifest accepted an escaped path")
     write_esp_idf_artifacts(build_dir)
 
-    runner_commands = []
-
-    def fake_esp_runner(command, **_options):
-        runner_commands.append(command)
-        return 0
+    managed_root = temporary / "windows-build-root"
+    managed_output = managed_root / "esp"
+    esp_upload_config = dict(esp_config, buildDir=str(managed_output))
     upload_args = runtime.build_parser().parse_args(
         [
             "upload",
@@ -444,9 +442,12 @@ with tempfile.TemporaryDirectory(prefix="jh ESP-IDF VS Code ") as temporary_text
     with mock.patch.object(
         runtime,
         "load_config_for_action",
-        return_value=(project, esp_config, 0),
+        return_value=(project, esp_upload_config, 0),
     ), mock.patch.object(
         runtime, "get_platform_adapter", return_value=matching_adapter
+    ), mock.patch.object(
+        runtime, "load_windows_host_environment",
+        return_value={"buildRoot": str(managed_root), "tools": {"cmake": "cmake"}},
     ), mock.patch.object(
         runtime, "release_port_for_upload", return_value=0
     ) as release_port, mock.patch.object(
@@ -454,16 +455,22 @@ with tempfile.TemporaryDirectory(prefix="jh ESP-IDF VS Code ") as temporary_text
     ) as end_release, mock.patch.object(
         runtime, "compile_firmware", return_value=(0, {})
     ) as upload_compile, mock.patch.object(
-        runtime, "run_command", side_effect=fake_esp_runner
-    ):
+        runtime, "run_command", return_value=0
+    ) as run_flash:
         require(runtime.command_upload(upload_args) == 0, "ESP-IDF upload failed")
+    run_flash.assert_called_once()
+    command = run_flash.call_args.args[0]
     require(
-        [command[2] for command in runner_commands]
-        == ["flash"]
-        and Path(runner_commands[0][1]).name == "build_esp_idf.py"
-        and runner_commands[0][runner_commands[0].index("--port") + 1]
-        == "/dev/ttyACM7",
+        command[2] == "flash"
+        and Path(command[1]).name == "build_esp_idf.py"
+        and command[command.index("--port") + 1] == "/dev/ttyACM7"
+        and command[command.index("--output") + 1] == str(managed_output),
         "ESP-IDF upload did not rebuild or hand the resolved port to the runner",
+    )
+    require(
+        (run_flash.call_args.kwargs.get("environment") or {}).get("JH_MANAGED_BUILD_ROOT")
+        == str(managed_root),
+        "ESP-IDF flash did not receive the managed build root",
     )
     upload_compile.assert_called_once()
     release_port.assert_called_once_with("/dev/ttyACM7", project)

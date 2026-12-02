@@ -1003,13 +1003,18 @@ done:
 static bool external_build_dir_allowed(jh_esp_t *e, const char *resolved,
                                        const char *project_dir) {
   jb_string_t value = {0};
-  bool present = false, allowed = false;
-  if (esp_storage(e, jb_string_init(&value, jb_heap_allocator())) &&
-      esp_storage(e, jh_process_environment("JH_MANAGED_BUILD_ROOT", &value,
-                                            &present)) &&
-      present && esp_absolute(jb_string_data(&value))) {
-    const char *managed =
-        esp_resolve(e, jb_string_data(&value), e->options->base);
+  const char *managed = e->options->managed_build_root;
+  if (managed == NULL || managed[0] == '\0') {
+    bool present = false;
+    if (esp_storage(e, jb_string_init(&value, jb_heap_allocator())) &&
+        esp_storage(e, jh_process_environment("JH_MANAGED_BUILD_ROOT", &value,
+                                              &present)) &&
+        present)
+      managed = jb_string_data(&value);
+  }
+  bool allowed = false;
+  if (managed != NULL && esp_absolute(managed)) {
+    managed = esp_resolve(e, managed, e->options->base);
     allowed = esp_ok(e) &&
               jh_build_external_output(resolved, managed, e->repo_root) &&
               jh_build_external_output(resolved, managed, project_dir);

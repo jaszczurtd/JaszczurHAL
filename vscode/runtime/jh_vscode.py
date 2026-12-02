@@ -3001,7 +3001,10 @@ def run_esp_idf_action(
     except ValueError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return EXIT_CONFIG
-    return run_command(command, verbose=as_bool(config.get("verbose")))
+    return run_command(
+        command, verbose=as_bool(config.get("verbose")),
+        environment=cmake_process_environment(),
+    )
 
 
 def _esp_idf_artifact_path(

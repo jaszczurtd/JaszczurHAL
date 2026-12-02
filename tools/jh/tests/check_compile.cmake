@@ -538,6 +538,23 @@ if(NOT CMAKE_HOST_WIN32)
     "ESP component interpreter")
   contains("${stderr}" "+ " "ESP verbose logs the dependency command")
   contains("${stderr}" "'--repo-root'" "ESP verbose quotes command arguments")
+
+  set(esp_manifest "${esp_project}/.vscode/jaszczurhal.project.json")
+  file(READ "${esp_manifest}" esp_json)
+  string(JSON esp_json SET "${esp_json}" buildDir "\"${work}/winroot/esp\"")
+  file(WRITE "${esp_manifest}" "${esp_json}")
+  set(ENV{JH_TEST_WINDOWS_HOST} 1)
+  set(ENV{JH_WINDOWS_HOST_ENVIRONMENT} "${work}/host-environment.json")
+  unset(ENV{JH_MANAGED_BUILD_ROOT})
+  invoke(5 compile --root "${root}" --project "${esp_project}" --python "${esp_python}"
+    --json)
+  string(JSON message GET "${stdout}" message)
+  contains("${message}" "stage=prepare-feature-dependencies failed: selected interpreter: bearssl"
+    "ESP backend accepts the buildRoot from the Windows host configuration")
+  invoke(0 compile --root "${root}" --project "${esp_project}" --dry-run --json)
+  text_at("${work}/winroot" "ESP managed root" plan buildEnvironment JH_MANAGED_BUILD_ROOT)
+  unset(ENV{JH_TEST_WINDOWS_HOST})
+  set(ENV{JH_WINDOWS_HOST_ENVIRONMENT} "${work}/no-host-environment.json")
 endif()
 
 invoke(0 compile --root "${root}" --project "${example}" --assembly pico --python

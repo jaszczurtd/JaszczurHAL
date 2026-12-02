@@ -41,6 +41,7 @@ function(bootstrap expected prefix)
   set(result "${JH_WORK}/${prefix}-result.txt")
   file(REMOVE "${result}")
   execute_process(COMMAND "${CMAKE_COMMAND}" -E env "JH_DEPENDENCY_ROOT=${JH_HAL_SOURCE}" --unset=JH_JHBASE_DIR
+      ${bootstrap_environment}
       "${CMAKE_COMMAND}" "-DJH_ROOT=${copy}" "-DJH_OUTPUT_ROOT=${output}" "-DJH_RESULT_FILE=${result}" ${ARGN}
       -P "${copy}/scripts/jh_bootstrap.cmake"
     RESULT_VARIABLE code OUTPUT_VARIABLE out ERROR_VARIABLE err)
@@ -136,6 +137,18 @@ endif()
 bootstrap(0 verify_other -DJH_VERIFY_ONLY=ON -DJH_BUILD_TYPE=Debug -DJH_GENERATOR=Ninja)
 if(NOT verify_other_exe STREQUAL first_exe OR verify_other_output MATCHES "Building jh")
   message(FATAL_ERROR "verify-only did not match the sources of the ready executable: ${verify_other_output}")
+endif()
+if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux")
+  find_program(git_program NAMES git REQUIRED)
+  set(verify_path "${JH_WORK}/git only")
+  file(MAKE_DIRECTORY "${verify_path}")
+  file(CREATE_LINK "${git_program}" "${verify_path}/git" SYMBOLIC)
+  set(bootstrap_environment "PATH=${verify_path}")
+  bootstrap(0 verify_no_compiler -DJH_VERIFY_ONLY=ON)
+  unset(bootstrap_environment)
+  if(NOT verify_no_compiler_exe STREQUAL first_exe OR verify_no_compiler_output MATCHES "Building jh")
+    message(FATAL_ERROR "verify-only did not find the ready executable without a compiler: ${verify_no_compiler_output}")
+  endif()
 endif()
 
 # 3. A damaged executable and an interrupted work tree are rebuilt cleanly.

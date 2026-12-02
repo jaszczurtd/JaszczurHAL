@@ -280,6 +280,7 @@ static bool run_esp(jh_compile_ctx_t *c, jb_json_tree_view_t config,
   jb_vector_t includes = {0}, libraries = {0};
   static const jb_vector_t empty = {0};
   const jb_json_tree_view_t inputs = cc_get(plan, "espInputs");
+  const jb_json_tree_view_t environment = cc_get(plan, "buildEnvironment");
   const char *assembly = plan_text(c, config, "assembly");
   const jh_esp_options_t options = {
       .root = c->options->root,
@@ -301,8 +302,8 @@ static bool run_esp(jh_compile_ctx_t *c, jb_json_tree_view_t config,
       .defines = &empty,
       .log = c->e.log,
       .verbose = plan_flag(plan, "verbose"),
-      .component_python =
-          plan_text(c, cc_get(plan, "buildEnvironment"), "JH_COMPONENT_PYTHON"),
+      .component_python = plan_text(c, environment, "JH_COMPONENT_PYTHON"),
+      .managed_build_root = plan_text(c, environment, "JH_MANAGED_BUILD_ROOT"),
       .canceled = c->options->canceled,
       .cancel_context = c->options->cancel_context,
   };

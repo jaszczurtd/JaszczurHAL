@@ -977,9 +977,16 @@ static bool esp_plan(jh_compile_ctx_t *c, jb_json_tree_view_t config,
   cc_set_text(c, plan, "artifactDir", output);
   cc_set_text(c, plan, "lockFile", esp_join(&c->e, output, ".jh-build.lock"));
   const char *python = cc_environment(c, "JH_COMPONENT_PYTHON");
-  if ((python == NULL || python[0] == '\0') && c->options->python[0] != '\0') {
+  const bool use_project_python =
+      (python == NULL || python[0] == '\0') && c->options->python[0] != '\0';
+  const char *managed = managed_root(c);
+  if (use_project_python || managed != NULL) {
     jb_json_tree_t *env = cc_object(c);
-    cc_set_text(c, env, "JH_COMPONENT_PYTHON", c->options->python);
+    if (use_project_python)
+      cc_set_text(c, env, "JH_COMPONENT_PYTHON", c->options->python);
+    if (managed != NULL)
+      cc_set_text(c, env, "JH_MANAGED_BUILD_ROOT",
+                  cc_purepath(c, esp_expand_user(&c->e, managed)));
     cc_set(c, plan, "buildEnvironment", cc_root(env));
     jb_json_tree_destroy(env);
   }
