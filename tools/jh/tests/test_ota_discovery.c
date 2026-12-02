@@ -34,8 +34,7 @@ static void test_parser(void) {
       "JHOTA 1 node rp2040 8266 1024 4294967296 1",
       "JHOTA 1 node rp2040 8266 1024 5 5",
       "JHOTA 1 node rp2040 8266 1024 5 1\r",
-      "JHOTA 1 no\x1b"
-      "de rp2040 8266 1024 5 1",
+      "JHOTA 1 no\033de rp2040 8266 1024 5 1",
       "JHOTA 1 node rp2040 8266 1024 5 1 "};
   for (size_t i = 0; i < sizeof invalid / sizeof invalid[0]; ++i)
     expect(!jh_ota_discovery_parse(invalid[i], strlen(invalid[i]), &parsed),
