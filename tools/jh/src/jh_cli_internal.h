@@ -103,6 +103,11 @@ typedef enum {
   opt_allow_empty_password,
   opt_slot_size,
   opt_sha256,
+  opt_mode,
+  opt_lock_policy,
+  opt_follow_identity,
+  opt_identity_token,
+  opt_identity_json,
   opt_verbose,
   opt_machine,
   opt_json_version,
@@ -149,7 +154,9 @@ typedef enum {
   cmd_esp_artifacts,
   cmd_compile,
   cmd_ota_discover,
-  cmd_ota_upload
+  cmd_ota_upload,
+  cmd_serial_list,
+  cmd_monitor
 } jh_command_id_t;
 
 typedef struct {
@@ -263,6 +270,8 @@ int jh_cli_esp(jh_cli_t *ctx, jh_command_id_t command);
 int jh_cli_compile(jh_cli_t *ctx);
 int jh_cli_ota_discover(jh_cli_t *ctx);
 int jh_cli_ota_upload(jh_cli_t *ctx);
+int jh_cli_serial_list(jh_cli_t *ctx);
+int jh_cli_monitor(jh_cli_t *ctx);
 
 const char *jh_cli_load_boards(jh_cli_t *ctx, const char *command,
                                jh_board_registry_t *registry);

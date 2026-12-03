@@ -4633,10 +4633,16 @@ def command_monitor(args: argparse.Namespace, mode: str) -> int:
                     )
                 port = detected_port
 
-    runtime = get_platform_adapter().persistent_monitor_path()
+    project_config = hal_script("project_config")
+    environment = cmake_process_environment()
+    try:
+        executable = project_config.jh_executable(cmake_program(config), environment)
+    except project_config.ProjectConfigError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return EXIT_CONFIG
     cmd = [
-        sys.executable,
-        str(runtime),
+        executable,
+        "monitor",
         "--project",
         str(project_dir),
         "--baud",
@@ -4661,8 +4667,16 @@ def command_monitor(args: argparse.Namespace, mode: str) -> int:
         for token in identity_tokens:
             cmd.extend(["--identity-token", token])
     if port:
-        cmd.append(str(port))
-    rc = run_command(cmd, verbose=as_bool(config.get("verbose")))
+        cmd.extend(["--port", str(port)])
+    if as_bool(config.get("verbose")):
+        print("+ " + " ".join(cmd), flush=True)
+    try:
+        rc, _ = run_cancellable_jh(
+            cmd, environment if environment is not None else os.environ.copy()
+        )
+    except OSError as exc:
+        print(f"error: cannot run {executable}: {exc}", file=sys.stderr)
+        return EXIT_MONITOR
     return 0 if rc == 0 else EXIT_MONITOR
 
 

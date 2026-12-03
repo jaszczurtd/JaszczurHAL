@@ -166,6 +166,16 @@ hal_status_t jh_json_tree_from_text(jb_json_span_t text, jb_json_tree_t **out) {
   return jb_json_tree_parse(text, &limits, &tree_limits, 0, out, NULL);
 }
 
+hal_status_t jh_json_loads_text(jb_json_span_t text, jb_json_tree_t **out) {
+  const jb_json_limits_t limits = file_limits(text.length);
+  const jb_json_tree_limits_t tree_limits = {limits.max_nodes, limits.max_depth,
+                                             limits.max_input_bytes,
+                                             limits.max_key_compare_bytes};
+  return jb_json_tree_parse(
+      text, &limits, &tree_limits,
+      JB_JSON_TREE_LAST_DUPLICATE | JB_JSON_TREE_NONFINITE, out, NULL);
+}
+
 /* HAL_OK, or the parse failure located in bytes. */
 static hal_status_t parsed(jh_json_location_t *where, jb_json_span_t bytes,
                            hal_status_t status, jh_failure_t *failure) {

@@ -67,6 +67,38 @@ hal_status_t jh_process_lock_directory(const char *directory,
 /** Release and null a lock of jh_process_lock_directory; NULL and a NULL
  * lock are allowed. @return HAL_OK or the system error of the release. */
 hal_status_t jh_process_unlock_directory(jh_process_directory_lock_t **lock);
+
+/** tempfile.gettempdir() of Python: the first of TMPDIR, TEMP, TMP (when
+ * nonempty), the platform directories (Windows ~\AppData\Local\Temp,
+ * %SYSTEMROOT%\Temp, c:\temp, c:\tmp, \temp, \tmp; POSIX /tmp, /var/tmp,
+ * /usr/tmp) and the working directory that accepts a new entry, made
+ * absolute lexically as os.path.abspath does. "." becomes the working
+ * directory, which Python keeps as ".". Python probes with a file and this
+ * function with a private directory, removed at once. out must be
+ * initialized. HAL_ENOENT when no candidate accepts an entry. */
+hal_status_t jh_process_temp_directory(jb_string_t *out, jh_failure_t *failure);
+/** The ID of the calling process. */
+uint32_t jh_process_id(void);
+/** process_start_identity() of the Python adapters, which tells a process
+ * from a later one with the same ID: "linux:<boot_id>:<start time>" of
+ * /proc/<pid>/stat and /proc/sys/kernel/random/boot_id, or
+ * "windows:<creation FILETIME>". out (initialized) is empty for a process
+ * that cannot be queried, also when its stat is not valid UTF-8.
+ * @return HAL_OK or the status of the string. */
+hal_status_t jh_process_start_identity(uint32_t pid, jb_string_t *out);
+/** process_cmdline() of the Python adapters: Linux /proc/<pid>/cmdline with
+ * NUL bytes as spaces, stripped and decoded with replacement; Windows the
+ * full image name. out (initialized) is empty when unavailable.
+ * @return HAL_OK or the status of the string. */
+hal_status_t jh_process_command_line(uint32_t pid, jb_string_t *out);
+/** Ask a process to release its devices: SIGUSR1 on POSIX. Windows has no
+ * such signal and returns HAL_EUNSUPPORTED. @return HAL_OK, HAL_ENOENT for a
+ * process that does not exist, HAL_EPERM without permission. */
+hal_status_t jh_process_request_release(uint32_t pid);
+/** SIGTERM on POSIX, TerminateProcess() with exit code 1 on Windows.
+ * @return HAL_OK, HAL_ENOENT for a process that does not exist, HAL_EPERM
+ * without permission or another system error. */
+hal_status_t jh_process_terminate(uint32_t pid);
 #ifdef __cplusplus
 }
 #endif

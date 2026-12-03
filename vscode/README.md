@@ -12,8 +12,10 @@ It deliberately does not treat the repository root as a firmware project.
 The stable public surface is `entry/`. Project `.vscode/tasks.json` files should
 call `entry/jh-vscode` on Unix and `entry/jh-vscode.cmd` on Windows, and keep
 project-specific behavior in configuration.
-Portable CLI, configuration, CMake, artifact, OTA, and persistent-monitor logic
-lives under `runtime/`. Host operations use a lazy platform adapter; the Linux
+Portable CLI, configuration, CMake, artifact, and OTA logic lives under
+`runtime/`; the persistent serial monitor is `jh monitor` of the
+[jh host CLI](../tools/jh/README.md#serial-ports-and-monitor).
+Host operations use a lazy platform adapter; the Linux
 implementation and compatibility entrypoints live under `linux/runtime/`.
 The native Windows adapter provides COM identity, process ownership, BOOTSEL
 volume discovery, durable UF2 upload, and build locks. These runtime directories
@@ -471,6 +473,8 @@ sections by FLASH/XIP, SRAM, PSRAM, and OTHER, and shows VMA/LMA placement,
 section sizes, and short notes. Set `JH_VSCODE_MEMORY_OVERVIEW=0` to suppress
 this extra console output.
 
+The `monitor` actions run `jh monitor` with the project, its configured port
+and, when the monitor follows the project USB identity, that identity.
 The serial monitor defaults to `--lock-policy wait`. `replace-own` may stop only
 another JaszczurHAL monitor for the same project after validating its versioned
 ownership marker, PID, and process start identity. The legacy `replace-any`
@@ -670,14 +674,14 @@ CYW43 network backend for that ISA.
 4   Ambiguous or unsafe device selection.
 5   Build failed.
 6   Upload failed.
-7   Monitor failed, including a host without pyserial.
+7   Monitor failed.
 8   Unsupported action, platform path, or incomplete launcher dependencies.
 130 Firmware build canceled.
 ```
 
-Exit code 7 also covers a host without pyserial: the monitor core stays
-importable and reports the missing dependency instead of failing at import
-time. Exit code 8 covers every host operation the active platform adapter does
+Exit code 7 covers every `jh monitor` run that does not end with Ctrl+C or a
+replacement by another JaszczurHAL monitor, including one stopped by task
+cancellation. Exit code 8 covers every host operation the active platform adapter does
 not implement and a Windows launcher without a suitable Python 3 interpreter.
 
 ## Generated Files And Build Cache

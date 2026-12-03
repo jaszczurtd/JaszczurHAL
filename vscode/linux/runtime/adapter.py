@@ -3,14 +3,11 @@
 from __future__ import annotations
 
 from dataclasses import replace
-import fcntl
-import glob
 import json
 import os
 from pathlib import Path
 import shutil
 import signal
-import struct
 import subprocess
 import sys
 import tempfile
@@ -201,9 +198,6 @@ class LinuxPlatformAdapter:
                 continue
         return matches
 
-    def serial_fallback_candidates(self) -> list[str]:
-        return sorted(glob.glob("/dev/ttyACM*") + glob.glob("/dev/ttyUSB*"))
-
     def is_serial_candidate(self, port: str) -> bool:
         return port.startswith("/dev/ttyACM") or port.startswith("/dev/ttyUSB")
 
@@ -255,25 +249,6 @@ class LinuxPlatformAdapter:
 
     def terminate_process(self, pid: int) -> None:
         os.kill(pid, signal.SIGTERM)
-
-    def configure_serial_fd(self, fd: int) -> None:
-        try:
-            buf = bytearray(60)
-            fcntl.ioctl(fd, 0x5401, buf)
-            cflag = struct.unpack_from("I", buf, 8)[0] & ~0x0400
-            struct.pack_into("I", buf, 8, cflag)
-            fcntl.ioctl(fd, 0x5402, buf)
-        except Exception:
-            pass
-
-    def install_monitor_signal_handlers(
-        self,
-        interrupt_handler: Callable[[int, Any], None],
-        release_handler: Callable[[int, Any], None],
-    ) -> None:
-        signal.signal(signal.SIGINT, interrupt_handler)
-        if hasattr(signal, "SIGUSR1"):
-            signal.signal(signal.SIGUSR1, release_handler)
 
     def find_bootsel_mounts(self, labels: set[str]) -> list[Path]:
         user = os.environ.get("USER", "")
@@ -349,9 +324,6 @@ class LinuxPlatformAdapter:
 
     def temporary_directory(self) -> Path:
         return Path(tempfile.gettempdir())
-
-    def persistent_monitor_path(self) -> Path:
-        return Path(__file__).resolve().parent / "serial_persistent.py"
 
 
 PLATFORM = LinuxPlatformAdapter()

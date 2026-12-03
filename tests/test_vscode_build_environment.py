@@ -808,13 +808,6 @@ with tempfile.TemporaryDirectory(prefix="jh ESP-IDF VS Code ") as temporary_text
         ["monitor", "--project", str(project)]
     )
     monitor_adapter = serial_adapter([matching_record])
-    monitor_adapter.persistent_monitor_path = lambda: (
-        ROOT
-        / "vscode"
-        / "linux"
-        / "runtime"
-        / "serial_persistent.py"
-    )
     with mock.patch.object(
         runtime,
         "load_config_for_action",
@@ -822,12 +815,16 @@ with tempfile.TemporaryDirectory(prefix="jh ESP-IDF VS Code ") as temporary_text
     ), mock.patch.object(
         runtime, "get_platform_adapter", return_value=monitor_adapter
     ), mock.patch.object(
+        runtime.hal_script("project_config"),
+        "jh_executable",
+        return_value="fixture-jh",
+    ), mock.patch.object(
         runtime,
-        "run_command",
-        side_effect=lambda command, **kwargs: monitor_commands.append(
+        "run_cancellable_jh",
+        side_effect=lambda command, environment: monitor_commands.append(
             list(command)
         )
-        or 0,
+        or (0, None),
     ):
         require(
             runtime.command_monitor(monitor_args, "pico") == 0,
@@ -835,9 +832,10 @@ with tempfile.TemporaryDirectory(prefix="jh ESP-IDF VS Code ") as temporary_text
         )
     monitor_command = monitor_commands[0]
     require(
-        monitor_command[monitor_command.index("--mode") + 1] == "esp"
+        monitor_command[:2] == ["fixture-jh", "monitor"]
+        and monitor_command[monitor_command.index("--mode") + 1] == "esp"
         and "--follow-identity" in monitor_command
-        and monitor_command[-1] == "/dev/ttyACM7",
+        and monitor_command[-2:] == ["--port", "/dev/ttyACM7"],
         "ESP-IDF monitor did not inherit the upload port and provider mode",
     )
     monitor_identity = json.loads(
@@ -881,11 +879,3 @@ with tempfile.TemporaryDirectory(prefix="jh ESP-IDF VS Code ") as temporary_text
         and patched_path.read_bytes() == original_database,
         "ESP-IDF IntelliSense replaced Xtensa compile commands with an Arm mode",
     )
-
-from vscode.runtime.monitor import core as monitor_core
-
-require(
-    monitor_core.classify_port(SimpleNamespace(vid=0x303A, pid=0x1001))
-    == "esp",
-    "Espressif USB JTAG/serial was not classified for the persistent monitor",
-)

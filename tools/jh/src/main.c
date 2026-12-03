@@ -89,14 +89,14 @@ static const option_spec_t options[] = {
      "CMake build directory (default: discover below project/.build)"},
     {"serial", "<id>", "Exact picotool device or OpenOCD probe serial"},
     {"port", "<path|port>",
-     "ESP serial device path or OTA UDP destination port"},
+     "Serial device (ESP flash read, monitor) or OTA UDP destination port"},
     {"tool", "<path>", "Reader executable override (ESP: ESP-IDF Python)"},
     {"address", "<number>",
      "Flash start address, decimal or 0x; requires --size"},
     {"size", "<number>",
      "Bytes to read inside the build map; requires --address"},
     {"reset", NULL, "Allow resetting the selected device for flash read"},
-    {"baud", "<count>", "ESP reader baud rate (default: 115200)"},
+    {"baud", "<count>", "ESP reader or monitor baud rate (default: 115200)"},
     {"hardware", "<path>", "Resolved jh_hardware_resolved.json to finalize"},
     {"compiler", "<path>", "GCC or Clang compiler for hardware ABI probes"},
     {"compiler-flag", "<flag>", "Compiler ABI flag; repeatable"},
@@ -157,6 +157,16 @@ static const option_spec_t options[] = {
     {"slot-size", "<bytes>",
      "Maximum OTA image length advertised by the device"},
     {"sha256", "<hex>", "Expected SHA-256 of the OTA input file"},
+    {"mode", "<pico|probe|esp|any>",
+     "Port class the monitor waits for without a port (default: pico)"},
+    {"lock-policy", "<wait|replace-own|replace-any>",
+     "What the monitor does with a busy port (default: wait)"},
+    {"follow-identity", NULL,
+     "Monitor only the one port matching the project USB identity"},
+    {"identity-token", "<text>",
+     "Normalized USB identity text the monitor accepts; repeatable"},
+    {"identity-json", "<json>",
+     "Project USB identity object (usbVid, usbPid, usbProduct, ...)"},
     {"verbose", NULL, "Set the verbose flag of the project (compile)"},
     {"json", NULL, "Write a versioned JSON result on stdout"},
     {"json-version", "<major>",
@@ -358,6 +368,12 @@ static const jh_command_spec_t commands[] = {
      {opt_file, opt_target, opt_host, opt_port, opt_listen_port, opt_timeout_ms,
       opt_password_env, opt_allow_empty_password, opt_slot_size, opt_sha256,
       opt_output, opt_count}},
+    {"serial", "list", "serial.list", {opt_identity_json, opt_count}},
+    {"monitor",
+     "",
+     "monitor",
+     {opt_port, opt_project, opt_baud, opt_mode, opt_lock_policy,
+      opt_follow_identity, opt_identity_token, opt_identity_json, opt_count}},
 };
 
 static const char usage[] =
@@ -423,7 +439,12 @@ static const char usage[] =
     "          [--password-env <name>] [--allow-empty-password] [--port "
     "<port>]\n"
     "          [--listen-port <port>] [--slot-size <bytes>] [--sha256 <hex>]\n"
-    "          [--output <signed.ota>] [--timeout-ms <count>] [--json]\n\n"
+    "          [--output <signed.ota>] [--timeout-ms <count>] [--json]\n"
+    "       jh serial list [--identity-json <json>] [--json]\n"
+    "       jh monitor [--port <port>] [--project <path>] [--baud <count>]\n"
+    "          [--mode <pico|probe|esp|any>] [--lock-policy <policy>]\n"
+    "          [--follow-identity] [--identity-json <json>]\n"
+    "          [--identity-token <text>]...\n\n"
     "Read JSON, select a value and optionally compare or write it,\n"
     "generate the C defaults of the HAL component types or the feature\n"
     "registry artifacts, evaluate a project's hal_project_config.h as\n"
@@ -496,7 +517,7 @@ static void parse_arguments(jh_cli_t *ctx, size_t argc,
                             id == opt_required_feature ||
                             id == opt_input_root || id == opt_esp_sdkconfig ||
                             id == opt_feature_option || id == opt_include_dir ||
-                            id == opt_link_library;
+                            id == opt_link_library || id == opt_identity_token;
     if (parsed.present[id] && !repeatable) {
       (void)jh_cli_error(
           ctx, HAL_EINVAL, 2,
@@ -725,6 +746,10 @@ static int dispatch(jh_cli_t *ctx, size_t argc, const char *const *argv) {
     return jh_cli_ota_discover(ctx);
   case cmd_ota_upload:
     return jh_cli_ota_upload(ctx);
+  case cmd_serial_list:
+    return jh_cli_serial_list(ctx);
+  case cmd_monitor:
+    return jh_cli_monitor(ctx);
   }
   (void)jh_cli_require(ctx, HAL_EINTERNAL, 3, "unexpected failure");
   return 0;

@@ -1289,11 +1289,6 @@ add_test(NAME test_vscode_native_upload
         ${CMAKE_CURRENT_SOURCE_DIR}/test_vscode_native_upload.py
         ${CMAKE_CURRENT_SOURCE_DIR}/..
 )
-add_test(NAME test_vscode_serial_persistent
-    COMMAND ${Python3_EXECUTABLE}
-        ${CMAKE_CURRENT_SOURCE_DIR}/test_vscode_serial_persistent.py
-        ${CMAKE_CURRENT_SOURCE_DIR}/..
-)
 add_test(NAME test_vscode_platform_adapter
     COMMAND ${Python3_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/test_vscode_platform_adapter.py

@@ -879,50 +879,7 @@ size_t esp_tail(jb_json_span_t text, size_t tail) {
 }
 
 bool esp_decode_text(jh_esp_t *e, jb_json_span_t input, jb_string_t *out) {
-  hal_status_t status = HAL_OK;
-  jb_string_clear(out);
-  for (size_t i = 0; i < input.length && status == HAL_OK;) {
-    const char c = input.data[i];
-    if (c == '\r') {
-      /* Universal newlines: \r\n and a lone \r both read as \n. */
-      status = jh_append(out, "\n");
-      i += (i + 1 < input.length && input.data[i + 1] == '\n') ? 2 : 1;
-      continue;
-    }
-    uint32_t scalar = 0;
-    size_t consumed = 0;
-    if (jb_utf8_decode(input.data + i, input.length - i, &scalar, &consumed) ==
-        HAL_OK) {
-      status = jb_string_append(out, input.data + i, consumed);
-      i += consumed;
-      continue;
-    }
-    /* errors="replace": one U+FFFD for each maximal invalid subpart. */
-    size_t skip = 1;
-    const unsigned char lead = (unsigned char)c;
-    size_t need = lead >= 0xF0 && lead <= 0xF4   ? 3
-                  : lead >= 0xE0 && lead <= 0xEF ? 2
-                  : lead >= 0xC2 && lead <= 0xDF ? 1
-                                                 : 0;
-    for (size_t k = 1; k <= need && i + k < input.length; ++k) {
-      const unsigned char next = (unsigned char)input.data[i + k];
-      unsigned char low = 0x80, high = 0xBF;
-      if (k == 1 && lead == 0xE0)
-        low = 0xA0;
-      else if (k == 1 && lead == 0xED)
-        high = 0x9F;
-      else if (k == 1 && lead == 0xF0)
-        low = 0x90;
-      else if (k == 1 && lead == 0xF4)
-        high = 0x8F;
-      if (next < low || next > high)
-        break;
-      skip = k + 1;
-    }
-    status = jh_append(out, "\xEF\xBF\xBD");
-    i += skip;
-  }
-  return esp_storage(e, status);
+  return esp_storage(e, jh_python_decode(input, true, out));
 }
 
 jb_json_span_t esp_strip(jb_json_span_t text) {

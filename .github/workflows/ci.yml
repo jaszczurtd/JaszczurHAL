@@ -70,7 +70,6 @@ jobs:
             'tests/test_vscode_native_workflow.py',
             'tests/test_vscode_library_workspace.py',
             'tests/test_vscode_native_upload.py',
-            'tests/test_vscode_serial_persistent.py',
             'tests/test_vscode_windows_serial.py',
             'tests/test_vscode_windows_bootsel.py',
             'tests/test_ota_firewall_config.py',

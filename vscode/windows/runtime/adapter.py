@@ -6,7 +6,6 @@ from dataclasses import replace
 import os
 from pathlib import Path
 import re
-import signal
 import sys
 import tempfile
 from typing import Any, Callable
@@ -175,9 +174,6 @@ class WindowsPlatformAdapter:
     def resolve_serial_port(self, port: str) -> str:
         return normalize_com_port(port)
 
-    def serial_fallback_candidates(self) -> list[str]:
-        return [record.device for record in self.list_serial_ports()]
-
     def is_serial_candidate(self, port: str) -> bool:
         return bool(_COM_PORT.fullmatch(str(port or "").strip().replace("/", "\\")))
 
@@ -292,17 +288,6 @@ class WindowsPlatformAdapter:
                 raise OSError(error, "TerminateProcess failed")
         finally:
             kernel32.CloseHandle(handle)
-
-    def configure_serial_fd(self, fd: int) -> None:
-        del fd
-
-    def install_monitor_signal_handlers(
-        self,
-        interrupt_handler: Callable[[int, Any], None],
-        release_handler: Callable[[int, Any], None],
-    ) -> None:
-        del release_handler
-        signal.signal(signal.SIGINT, interrupt_handler)
 
     @staticmethod
     def _volume_kernel32():
@@ -477,9 +462,6 @@ class WindowsPlatformAdapter:
 
     def temporary_directory(self) -> Path:
         return Path(tempfile.gettempdir())
-
-    def persistent_monitor_path(self) -> Path:
-        return Path(__file__).resolve().parent / "serial_persistent.py"
 
 
 PLATFORM = WindowsPlatformAdapter()

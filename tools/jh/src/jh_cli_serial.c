@@ -1,0 +1,716 @@
+#ifndef _WIN32
+#define _POSIX_C_SOURCE 200809L /* sigaction */
+#endif
+#include "jh_cli_internal.h"
+#include "jh_monitor.h"
+#include "jh_process_support.h"
+#include "jh_serial.h"
+#include <jb/filesystem.h>
+#include <jb/serial.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#ifdef _WIN32
+#define NOMINMAX
+/* Without objbase.h, whose interface macro would rename
+ * jh_serial_record_t.interface. The console API stays. */
+#define WIN32_LEAN_AND_MEAN
+#include <io.h>
+#include <windows.h>
+#else
+#include <signal.h>
+#endif
+
+/* The project identity of --identity-json, or an unconfigured one. */
+static bool load_expectation(jh_cli_t *ctx, jh_serial_expectation_t *expected) {
+  if (!jh_cli_ok(ctx, jh_serial_expectation_init(expected)))
+    return false;
+  if (!ctx->args.present[opt_identity_json])
+    return true;
+  jb_string_t error = {0};
+  if (!jh_cli_ok(ctx, jb_string_init(&error, jb_heap_allocator())))
+    return false;
+  const char *text = ctx->args.values[opt_identity_json];
+  const hal_status_t status =
+      jh_serial_expectation_parse(text, strlen(text), expected, &error);
+  if (status != HAL_OK)
+    (void)jh_cli_error(
+        ctx, status, 2,
+        JH_PARTS(jh_span("invalid --identity-json: "), jh_string_span(&error)));
+  jb_string_destroy(&error);
+  return status == HAL_OK;
+}
+
+static void result_optional(jh_cli_t *ctx, const char *name,
+                            const jb_string_t *value) {
+  if (jb_string_size(value) != 0)
+    jh_result_string(ctx, name, jh_string_span(value));
+  else
+    jh_result_null(ctx, name);
+}
+
+static void result_id(jh_cli_t *ctx, const char *name, bool present,
+                      uint16_t value) {
+  if (present)
+    jh_result_number(ctx, name, value);
+  else
+    jh_result_null(ctx, name);
+}
+
+static size_t record_bytes(const jh_serial_record_t *record) {
+  size_t bytes = 1024;
+  const jb_string_t *texts[] = {
+      &record->device,  &record->serial_number, &record->manufacturer,
+      &record->product, &record->interface,     &record->location,
+      &record->hwid,    &record->description,   &record->platform_identity};
+  for (size_t i = 0; i < COUNTOF(texts); ++i)
+    bytes += jb_string_size(texts[i]);
+  return bytes + jh_cli_list_bytes(&record->aliases);
+}
+
+/* The text lines of one port, as jh-vscode list-ports prints them. */
+static bool print_record(jh_cli_t *ctx, const jh_serial_record_t *record,
+                         const jh_serial_match_t *match,
+                         const jb_string_t *reason, bool configured) {
+  jb_string_t text = {0};
+  if (!jh_cli_ok(ctx, jb_string_init(&text, jb_heap_allocator())))
+    return false;
+  hal_status_t status = HAL_OK;
+  jh_put(&text, &status, "  ");
+  jh_put_span(&text, &status, jh_string_span(&record->device));
+  jh_put(&text, &status, " [");
+  jh_put(&text, &status,
+         configured ? jh_identity_status_name(match->status) : "detected");
+  jh_put(&text, &status, "]\n");
+  for (size_t i = 0; i < jb_vector_size(&record->aliases); ++i) {
+    jh_put(&text, &status, "    alias: ");
+    jh_put_span(&text, &status,
+                jh_string_span(jh_list_at(&record->aliases, i)));
+    jh_put(&text, &status, "\n");
+  }
+  if (jb_string_size(&record->platform_identity) != 0) {
+    jh_put(&text, &status, "    platform identity: ");
+    jh_put_span(&text, &status, jh_string_span(&record->platform_identity));
+    jh_put(&text, &status, "\n");
+  }
+  char usb[16] = "?:????";
+  if (record->has_vid && record->has_pid)
+    (void)snprintf(usb, sizeof usb, "%04x:%04x", (unsigned)record->vid,
+                   (unsigned)record->pid);
+  jh_put(&text, &status, "    USB ");
+  jh_put(&text, &status, usb);
+  const struct {
+    const char *name;
+    const jb_string_t *value;
+  } metadata[] = {{"serial", &record->serial_number},
+                  {"manufacturer", &record->manufacturer},
+                  {"product", &record->product},
+                  {"interface", &record->interface},
+                  {"location", &record->location}};
+  for (size_t i = 0; i < COUNTOF(metadata); ++i) {
+    if (jb_string_size(metadata[i].value) == 0)
+      continue;
+    jh_put(&text, &status, ", ");
+    jh_put(&text, &status, metadata[i].name);
+    jh_put(&text, &status, "=");
+    jh_put_span(&text, &status, jh_string_span(metadata[i].value));
+  }
+  jh_put(&text, &status, "\n");
+  if (configured && match->status != JH_IDENTITY_VERIFIED) {
+    jh_put(&text, &status, "    identity: ");
+    jh_put_span(&text, &status, jh_string_span(reason));
+    jh_put(&text, &status, "\n");
+  }
+  const bool ok =
+      jh_cli_ok(ctx, status) && jh_cli_stdout(ctx, jh_string_span(&text));
+  jb_string_destroy(&text);
+  return ok;
+}
+
+int jh_cli_serial_list(jh_cli_t *ctx) {
+  jh_serial_expectation_t expected;
+  jb_vector_t records = {0};
+  jb_string_t reason = {0};
+  if (!load_expectation(ctx, &expected) ||
+      !jh_cli_ok(ctx, jh_serial_records_init(&records)) ||
+      !jh_cli_ok(ctx, jb_string_init(&reason, jb_heap_allocator()))) {
+    jh_serial_expectation_destroy(&expected);
+    jh_serial_records_destroy(&records);
+    return 0;
+  }
+  const bool configured = jh_serial_expectation_configured(&expected);
+  const hal_status_t listed = jh_serial_list(NULL, &records);
+  if (listed != HAL_OK)
+    (void)jh_cli_require(ctx, listed, 4, "cannot list serial ports");
+  const size_t count = jb_vector_size(&records);
+  size_t bytes = 256;
+  for (size_t i = 0; i < count; ++i)
+    bytes += record_bytes(jb_vector_const_at(&records, i));
+  if (ctx->json && ctx->failure.status == HAL_OK) {
+    jh_result_begin(ctx, bytes, 32);
+    jh_result_text(ctx, "command", "serial.list");
+    jh_result_text(ctx, "status", "HAL_OK");
+    jh_result_text(ctx, "platform",
+                   jh_serial_platform_name(jh_serial_platform(NULL)));
+    jh_result_array(ctx, "ports");
+  } else if (ctx->failure.status == HAL_OK) {
+    (void)jh_cli_stdout(
+        ctx, jh_span(count ? "Serial ports:\n" : "Serial ports: none\n"));
+  }
+  for (size_t i = 0; ctx->failure.status == HAL_OK && i < count; ++i) {
+    const jh_serial_record_t *record = jb_vector_const_at(&records, i);
+    jh_serial_match_t match;
+    if (!jh_cli_ok(ctx, jh_serial_match(record, &expected, &match)) ||
+        !jh_cli_ok(ctx, jh_serial_match_reason(&match, &reason)))
+      break;
+    if (!ctx->json) {
+      if (!print_record(ctx, record, &match, &reason, configured))
+        break;
+      continue;
+    }
+    jh_result_object(ctx, NULL);
+    jh_result_string(ctx, "port", jh_string_span(&record->device));
+    jh_result_text(ctx, "platform", jh_serial_platform_name(record->platform));
+    jh_result_list(ctx, "aliases", &record->aliases);
+    result_optional(ctx, "platformIdentity", &record->platform_identity);
+    result_id(ctx, "vid", record->has_vid, record->vid);
+    result_id(ctx, "pid", record->has_pid, record->pid);
+    result_optional(ctx, "serialNumber", &record->serial_number);
+    result_optional(ctx, "manufacturer", &record->manufacturer);
+    result_optional(ctx, "product", &record->product);
+    result_optional(ctx, "interface", &record->interface);
+    result_optional(ctx, "location", &record->location);
+    result_optional(ctx, "hwid", &record->hwid);
+    result_optional(ctx, "description", &record->description);
+    jh_result_text(ctx, "identityStatus",
+                   jh_identity_status_name(match.status));
+    jh_result_number(ctx, "identityScore", match.score);
+    jh_result_string(ctx, "identityReason", jh_string_span(&reason));
+    jh_result_boolean(ctx, "verifiedForProject",
+                      match.status == JH_IDENTITY_VERIFIED);
+    jh_result_object_end(ctx);
+  }
+  if (ctx->json && ctx->failure.status == HAL_OK) {
+    jh_result_array_end(ctx);
+    (void)jh_result_finish(ctx);
+  }
+  jh_serial_expectation_destroy(&expected);
+  jh_serial_records_destroy(&records);
+  jb_string_destroy(&reason);
+  return 0;
+}
+
+#define CYAN "\033[0;36m"
+#define GREEN "\033[0;32m"
+#define YELLOW "\033[1;33m"
+#define RED "\033[0;31m"
+#define DIM "\033[2m"
+#define BOLD "\033[1m"
+#define NC "\033[0m"
+#define RULE                                                                   \
+  "------------------------------------------------------------------------"   \
+  "--------"
+
+/* Ctrl+C, and on POSIX the SIGUSR1 of release_port_for_upload(). SIGTERM
+ * and SIGHUP keep their default action, as for the Python monitor, so that
+ * terminating an unresponsive monitor stops it at once. */
+#ifdef _WIN32
+static volatile LONG monitor_interrupted = 0;
+static BOOL WINAPI monitor_console(DWORD event) {
+  if (event != CTRL_C_EVENT)
+    return FALSE;
+  InterlockedExchange(&monitor_interrupted, 1);
+  return TRUE;
+}
+static bool interrupted(void) {
+  return InterlockedCompareExchange(&monitor_interrupted, 0, 0) != 0;
+}
+static bool release_requested(void) { return false; }
+static void clear_release_request(void) {}
+static bool install_signals(void) {
+  return SetConsoleCtrlHandler(monitor_console, TRUE) != FALSE;
+}
+#else
+static volatile sig_atomic_t monitor_interrupted = 0, monitor_release = 0;
+static void on_interrupt(int signal_number) {
+  (void)signal_number;
+  monitor_interrupted = 1;
+}
+static void on_release(int signal_number) {
+  (void)signal_number;
+  monitor_release = 1;
+}
+static bool interrupted(void) { return monitor_interrupted != 0; }
+static bool release_requested(void) { return monitor_release != 0; }
+static void clear_release_request(void) { monitor_release = 0; }
+static bool install_signals(void) {
+  struct sigaction action = {0};
+  (void)sigemptyset(&action.sa_mask);
+  /* Writes to a blocked stdout resume after the signal, as Python retries
+   * them; the waits and reads poll the flags anyway. */
+  action.sa_flags = SA_RESTART;
+  action.sa_handler = on_interrupt;
+  bool installed = sigaction(SIGINT, &action, NULL) == 0;
+  action.sa_handler = on_release;
+  return sigaction(SIGUSR1, &action, NULL) == 0 && installed;
+}
+#endif
+
+static bool host_canceled(void *context) {
+  (void)context;
+  return interrupted();
+}
+
+typedef enum {
+  RESULT_QUIT,
+  RESULT_REPLACED,
+  RESULT_UPLOAD,
+  RESULT_DISCONNECTED,
+  RESULT_ERROR,
+  RESULT_FAILED /* ctx->failure holds the reason */
+} monitor_result_t;
+
+typedef struct {
+  jh_cli_t *ctx;
+  jh_monitor_host_t host;
+  jh_monitor_selection_t selection;
+  jh_monitor_policy_t policy;
+  uint32_t baud;
+  const char *project; /* NULL without --project */
+  jb_string_t text, scratch;
+} monitor_t;
+
+/* print(): the console takes UTF-16 on Windows, as Python writes it. */
+static bool print_text(monitor_t *m, jb_json_span_t text) {
+#ifdef _WIN32
+  const HANDLE handle = (HANDLE)_get_osfhandle(_fileno(stdout));
+  DWORD mode = 0;
+  if (text.length != 0 && text.length <= INT32_MAX &&
+      GetConsoleMode(handle, &mode) != FALSE) {
+    const int count =
+        MultiByteToWideChar(CP_UTF8, 0, text.data, (int)text.length, NULL, 0);
+    wchar_t *wide = count > 0 ? malloc((size_t)count * sizeof *wide) : NULL;
+    bool ok = wide != NULL &&
+              MultiByteToWideChar(CP_UTF8, 0, text.data, (int)text.length, wide,
+                                  count) == count;
+    for (DWORD done = 0, written = 0; ok && done < (DWORD)count;
+         done += written)
+      ok = WriteConsoleW(handle, wide + done, (DWORD)count - done, &written,
+                         NULL) != FALSE &&
+           written != 0;
+    free(wide);
+    return jh_cli_require(m->ctx, ok ? HAL_OK : HAL_EIO, 3,
+                          "cannot write stdout");
+  }
+#endif
+  return jh_cli_stdout(m->ctx, text);
+}
+
+static bool print_parts(monitor_t *m, const jb_json_span_t *parts,
+                        size_t count) {
+  jb_string_clear(&m->text);
+  hal_status_t status = HAL_OK;
+  for (size_t i = 0; i < count; ++i)
+    jh_put_span(&m->text, &status, parts[i]);
+  return jh_cli_ok(m->ctx, status) && print_text(m, jh_string_span(&m->text));
+}
+#define PRINT(m, ...) print_parts((m), JH_PARTS(__VA_ARGS__))
+
+static jb_json_span_t status_text(hal_status_t status) {
+  return jh_span(hal_status_to_string(status));
+}
+
+/* wait_for_device(): port receives the found port, or stays empty when
+ * Ctrl+C or a failure ends the wait. */
+static bool wait_for_device(monitor_t *m, jb_string_t *port) {
+  static const char spinner[] = "|/-\\";
+  jb_string_t reason = {0}, suffix = {0};
+  bool ok = jh_cli_ok(m->ctx, jb_string_init(&reason, jb_heap_allocator())) &&
+            jh_cli_ok(m->ctx, jb_string_init(&suffix, jb_heap_allocator()));
+  for (size_t i = 0; ok && !interrupted(); ++i) {
+    ok = jh_cli_require(
+        m->ctx,
+        jh_monitor_find_port(m->host.serial, &m->selection, port, &reason), 4,
+        "cannot list serial ports");
+    if (ok && jb_string_size(port) != 0) {
+      char blank[142];
+      memset(blank, ' ', sizeof blank);
+      blank[0] = blank[141] = '\r';
+      ok = print_text(m, (jb_json_span_t){blank, sizeof blank});
+      jh_monitor_pause(&m->host, 300);
+      bool exists = false;
+      if (ok)
+        ok = jh_cli_require(m->ctx,
+                            jh_monitor_port_exists(
+                                m->host.serial, jb_string_data(port), &exists),
+                            4, "cannot list serial ports");
+      if (ok && exists && !interrupted()) {
+        ok =
+            PRINT(m, jh_span(GREEN "Found port: "), jh_string_span(port),
+                  jh_span(" ["), jh_string_span(&reason), jh_span("]" NC "\n"));
+        break;
+      }
+      jb_string_clear(port);
+    }
+    if (ok)
+      ok = jh_cli_require(m->ctx,
+                          jh_monitor_waiting_ports(m->host.serial, &suffix), 4,
+                          "cannot list serial ports");
+    if (ok)
+      ok = PRINT(m, jh_span("\r" YELLOW "Waiting for device ["),
+                 jh_span(jh_monitor_mode_name(m->selection.mode)),
+                 jh_span("]... " DIM), (jb_json_span_t){spinner + i % 4, 1},
+                 jh_string_span(&suffix), jh_span(NC "   "));
+    if (ok)
+      jh_monitor_pause(&m->host, 500);
+  }
+  if (!ok || interrupted())
+    jb_string_clear(port);
+  jb_string_destroy(&reason);
+  jb_string_destroy(&suffix);
+  return ok;
+}
+
+static hal_status_t serial_read(void *context, void *data, size_t size,
+                                uint32_t timeout_ms, size_t *count) {
+  return jb_serial_read(context, data, size, timeout_ms, count);
+}
+
+/* open_serial(): 8N1 with an exclusive lock, HUPCL cleared on Linux, RTS
+ * low and DTR high, then 0.2 s and the input received meanwhile dropped.
+ * Python ignores failures of the line settings, and so does this. */
+static hal_status_t open_serial(monitor_t *m, const char *port,
+                                jb_serial_t **serial) {
+  /* jb_serial_open takes COMn, where pyserial also opens \\.\COMn, and an
+   * absolute Linux path, where pyserial also opens a relative one. */
+  jb_string_t name = {0};
+  hal_status_t status = jb_string_init(&name, jb_heap_allocator());
+  if (status == HAL_OK)
+    status = jh_serial_open_name(m->host.serial, port, &name);
+  if (status == HAL_OK)
+    status = jb_serial_open(jb_string_data(&name), m->baud, serial);
+  jb_string_destroy(&name);
+  if (status != HAL_OK)
+    return status;
+#ifndef _WIN32
+  (void)jb_serial_set_hangup(*serial, false);
+#endif
+  (void)jb_serial_set_lines(*serial, true, false);
+  jh_monitor_pause(&m->host, 200);
+  unsigned char discard[256];
+  size_t count = 0, dropped = 0;
+  /* reset_input_buffer(): what came so far, bounded under a flood. */
+  while (dropped < 1024u * 1024u &&
+         jb_serial_read(*serial, discard, sizeof discard, 0, &count) ==
+             HAL_OK &&
+         count != 0)
+    dropped += count;
+  return HAL_OK;
+}
+
+/* monitor(): hold port until Ctrl+C, a release request or a failure. */
+static monitor_result_t monitor_port(monitor_t *m, const char *port) {
+  jb_serial_t *serial = NULL;
+  clear_release_request();
+  const char *project = m->project != NULL ? m->project : "";
+  for (;;) {
+    if (interrupted())
+      return RESULT_QUIT;
+    bool free = false;
+    if (!jh_cli_ok(m->ctx,
+                   jh_monitor_lock_policy(&m->host, project, port, m->policy,
+                                          &m->scratch, &free)))
+      return RESULT_FAILED;
+    if (!free) {
+      if (!print_text(m, jh_string_span(&m->scratch)))
+        return RESULT_FAILED;
+      jh_monitor_pause(&m->host, 1000);
+      continue;
+    }
+    const hal_status_t opened = open_serial(m, port, &serial);
+    if (opened == HAL_OK)
+      break;
+    if (opened != HAL_EBUSY) {
+      return PRINT(m, jh_span(RED "Cannot open "), jh_span(port),
+                   jh_span(": could not open port "), jh_span(port),
+                   jh_span(": "), status_text(opened), jh_span(NC "\n"))
+                 ? RESULT_ERROR
+                 : RESULT_FAILED;
+    }
+    if (!PRINT(m, jh_span(YELLOW "Cannot lock "), jh_span(port),
+               jh_span(": Could not exclusively lock port "), jh_span(port),
+               jh_span(": HAL_EBUSY" NC "\n")) ||
+        !jh_cli_ok(m->ctx, jh_monitor_owner_lines(&m->host, project, port,
+                                                  &m->scratch)) ||
+        (jb_string_size(&m->scratch) != 0 &&
+         (!PRINT(m, jh_span(YELLOW "Port owners:" NC "\n")) ||
+          !print_text(m, jh_string_span(&m->scratch)))))
+      return RESULT_FAILED;
+    jh_monitor_pause(&m->host, 1000);
+  }
+  char baud[16];
+  (void)snprintf(baud, sizeof baud, "%lu", (unsigned long)m->baud);
+  jh_monitor_owner_t owner;
+  jb_string_t error = {0};
+  hal_status_t status = jh_monitor_owner_init(&owner);
+  if (status == HAL_OK)
+    status = jb_string_init(&error, jb_heap_allocator());
+  if (!jh_cli_ok(m->ctx, status) ||
+      !PRINT(m, jh_span(GREEN "Connected to "), jh_span(port), jh_span(" @ "),
+             jh_span(baud), jh_span(NC "\n" DIM RULE NC "\n"))) {
+    jb_serial_close(serial);
+    jh_monitor_owner_destroy(&owner);
+    jb_string_destroy(&error);
+    return RESULT_FAILED;
+  }
+  status = jh_monitor_owner_register(&m->host, project, port, jh_process_id(),
+                                     &owner, &error);
+  if (status != HAL_OK) {
+    jb_serial_close(serial);
+    const bool printed =
+        status != HAL_ENOMEM &&
+        PRINT(m, jh_span(RED "Cannot register monitor ownership for "),
+              jh_span(port), jh_span(": "),
+              jb_string_size(&error) != 0 ? jh_string_span(&error)
+                                          : status_text(status),
+              jh_span(NC "\n"));
+    if (status == HAL_ENOMEM)
+      (void)jh_cli_ok(m->ctx, status);
+    jh_monitor_owner_destroy(&owner);
+    jb_string_destroy(&error);
+    return printed ? RESULT_ERROR : RESULT_FAILED;
+  }
+  jh_monitor_reader_t reader;
+  jh_monitor_reader_init(&reader, serial_read, serial);
+  jh_monitor_release_t action = JH_MONITOR_RELEASE_NONE;
+  monitor_result_t result = RESULT_DISCONNECTED;
+  /* A line cut short by a release request is dropped, as Python drops the
+   * line it read when it finds the request. */
+  jb_string_clear(&m->scratch);
+  for (;;) {
+    status = jh_monitor_release_action(&owner, &action);
+    if (status != HAL_OK || action != JH_MONITOR_RELEASE_NONE ||
+        release_requested() || interrupted())
+      break;
+    bool complete = false;
+    const hal_status_t read =
+        jh_monitor_readline(&reader, &m->host, &m->scratch, &complete);
+    if (read != HAL_OK) {
+      /* A failed read is a disconnect; no memory is a failure. */
+      if (read == HAL_ENOMEM)
+        (void)jh_cli_ok(m->ctx, read);
+      break;
+    }
+    status = jh_monitor_release_action(&owner, &action);
+    if (status != HAL_OK || action != JH_MONITOR_RELEASE_NONE ||
+        release_requested() || interrupted())
+      break;
+    if (!complete)
+      continue;
+    status = jh_monitor_line_text(jh_string_span(&m->scratch), &error);
+    jb_string_clear(&m->scratch);
+    jh_put(&error, &status, "\n");
+    if (!jh_cli_ok(m->ctx, status) ||
+        (jb_string_size(&error) > 1 && !print_text(m, jh_string_span(&error))))
+      break;
+  }
+  jb_serial_close(serial);
+  (void)jh_monitor_owner_unregister(&owner);
+  if (m->ctx->failure.status != HAL_OK)
+    result = RESULT_FAILED;
+  else if (interrupted())
+    result = RESULT_QUIT;
+  else if (action == JH_MONITOR_RELEASE_REPLACE)
+    result = RESULT_REPLACED;
+  else if (action == JH_MONITOR_RELEASE_UPLOAD || release_requested())
+    result = RESULT_UPLOAD;
+  else if (status != HAL_OK)
+    result = jh_cli_ok(m->ctx, status) ? RESULT_DISCONNECTED : RESULT_FAILED;
+  jh_monitor_owner_destroy(&owner);
+  jb_string_destroy(&error);
+  return result;
+}
+
+/* wait_for_upload_marker(). */
+static bool wait_for_upload(monitor_t *m) {
+  if (m->project == NULL)
+    return true;
+  if (!jh_cli_ok(m->ctx, jh_monitor_upload_marker(m->project, &m->scratch)))
+    return false;
+  for (;;) {
+    jb_fs_info_t info = {0};
+    if (interrupted() ||
+        jb_fs_status(jb_string_data(&m->scratch), true, &info) != HAL_OK)
+      return true;
+    jh_monitor_pause(&m->host, 500);
+  }
+}
+
+/* main() of core.py after its arguments. */
+static void monitor_loop(monitor_t *m) {
+  jb_string_t port = {0}, reason = {0};
+  bool ok = jh_cli_ok(m->ctx, jb_string_init(&port, jb_heap_allocator())) &&
+            jh_cli_ok(m->ctx, jb_string_init(&reason, jb_heap_allocator()));
+  while (ok && !interrupted()) {
+    ok = jh_cli_require(
+        m->ctx,
+        jh_monitor_find_port(m->host.serial, &m->selection, &port, &reason), 4,
+        "cannot list serial ports");
+    if (ok && jb_string_size(&port) == 0)
+      ok = wait_for_device(m, &port);
+    if (!ok || interrupted())
+      break;
+    const monitor_result_t result = monitor_port(m, jb_string_data(&port));
+    if (result == RESULT_FAILED || result == RESULT_QUIT) {
+      ok = result == RESULT_QUIT;
+      break;
+    }
+    if (result == RESULT_REPLACED) {
+      ok = PRINT(m, jh_span("\n" CYAN "Monitor replaced by another "
+                            "JaszczurHAL session." NC "\n"));
+      break;
+    }
+    if (result == RESULT_DISCONNECTED) {
+      ok = PRINT(m,
+                 jh_span("\n" DIM RULE NC "\n" YELLOW "Device disconnected: "),
+                 jh_string_span(&port), jh_span(NC "\n\n"));
+      jh_monitor_pause(&m->host, 500);
+    } else if (result == RESULT_UPLOAD) {
+      ok = PRINT(
+               m,
+               jh_span("\n" DIM RULE NC "\n" YELLOW "Serial monitor released "),
+               jh_string_span(&port),
+               jh_span(" for upload; waiting to reconnect." NC "\n\n")) &&
+           wait_for_upload(m);
+      jh_monitor_pause(&m->host, 500);
+    } else {
+      jh_monitor_pause(&m->host, 2000);
+    }
+  }
+  if (ok && interrupted())
+    (void)PRINT(m, jh_span("\n" CYAN "Done." NC "\n"));
+  jb_string_destroy(&port);
+  jb_string_destroy(&reason);
+}
+
+static bool print_banner(monitor_t *m, const jb_string_t *preferred,
+                         const char *policy) {
+  char baud[16];
+  (void)snprintf(baud, sizeof baud, "%lu", (unsigned long)m->baud);
+  return PRINT(m,
+               jh_span("\n" BOLD CYAN "Persistent Serial Monitor" NC
+                       "\n  Baud:        " GREEN),
+               jh_span(baud), jh_span(NC "\n  Mode:        " GREEN),
+               jh_span(jh_monitor_mode_name(m->selection.mode)),
+               jh_span(NC "\n  Port:        " GREEN),
+               jb_string_size(preferred) != 0 ? jh_string_span(preferred)
+                                              : jh_span("auto"),
+               jh_span(NC "\n")) &&
+         (!m->selection.follow_identity ||
+          PRINT(m, jh_span("  Follow USB:  " GREEN
+                           "verified project identity" NC "\n"))) &&
+         PRINT(m, jh_span("  Lock policy: " GREEN), jh_span(policy),
+               jh_span(NC "\n")) &&
+         (m->project == NULL || PRINT(m, jh_span("  Project:     " GREEN),
+                                      jh_span(m->project), jh_span(NC "\n"))) &&
+         PRINT(m, jh_span("  " YELLOW "Ctrl+C" NC " to stop\n\n"));
+}
+
+int jh_cli_monitor(jh_cli_t *ctx) {
+  const jh_arguments_t *a = &ctx->args;
+  monitor_t m = {0};
+  m.ctx = ctx;
+  m.host.canceled = host_canceled;
+  m.host.working_directory = ctx->base;
+  m.selection.mode = JH_MONITOR_PICO;
+  m.policy = JH_MONITOR_WAIT;
+  if (ctx->json)
+    (void)jh_cli_require(ctx, HAL_EINVAL, 2,
+                         "monitor does not write a JSON result");
+  if (a->present[opt_mode] &&
+      !jh_monitor_mode_parse(a->values[opt_mode], &m.selection.mode))
+    (void)jh_cli_require(ctx, HAL_EINVAL, 2,
+                         "--mode requires pico, probe, esp or any");
+  if (a->present[opt_lock_policy] &&
+      !jh_monitor_policy_parse(a->values[opt_lock_policy], &m.policy))
+    (void)jh_cli_require(ctx, HAL_EINVAL, 2,
+                         "--lock-policy requires wait, replace-own or "
+                         "replace-any");
+  m.baud = (uint32_t)jh_cli_count(
+      ctx, opt_baud, 115200, UINT32_MAX,
+      "--baud requires an integer between 1 and 4294967295");
+  if (m.baud == 0)
+    (void)jh_cli_require(ctx, HAL_EINVAL, 2, "--baud must be positive");
+  if (ctx->failure.status != HAL_OK)
+    return 0;
+  /* Path(args.project).resolve() if args.project else None. */
+  if (a->present[opt_project] && a->values[opt_project][0] != '\0') {
+    m.project = jh_cli_path(ctx, a->values[opt_project], ctx->base, true);
+    if (ctx->failure.status != HAL_OK)
+      return 0;
+  }
+  jh_serial_expectation_t expected;
+  jb_vector_t tokens = {0};
+  jb_string_t preferred = {0}, token = {0}, temporary = {0};
+  const jb_vector_t *given = &a->lists[opt_identity_token];
+  bool ok = load_expectation(ctx, &expected) &&
+            jh_cli_ok(ctx, jh_list_init(&tokens)) &&
+            jh_cli_ok(ctx, jb_string_init(&preferred, jb_heap_allocator())) &&
+            jh_cli_ok(ctx, jb_string_init(&token, jb_heap_allocator())) &&
+            jh_cli_ok(ctx, jb_string_init(&temporary, jb_heap_allocator())) &&
+            jh_cli_ok(ctx, jb_string_init(&m.text, jb_heap_allocator())) &&
+            jh_cli_ok(ctx, jb_string_init(&m.scratch, jb_heap_allocator()));
+  /* tempfile.gettempdir() probes once and keeps the result. Without a usable
+   * directory every marker operation probes again and reports the failure,
+   * as each Python call raises. */
+  if (ok) {
+    jh_failure_t failure;
+    jh_failure_init(&failure);
+    const hal_status_t status = jh_process_temp_directory(&temporary, &failure);
+    jh_failure_destroy(&failure);
+    if (status == HAL_OK)
+      m.host.temporary = jb_string_data(&temporary);
+    else if (status == HAL_ENOMEM)
+      ok = jh_cli_ok(ctx, status);
+  }
+  /* [normalize_identity_text(token) for token in args.identity_token if
+   * token]: a token without alphanumerics still enables following. */
+  for (size_t i = 0; ok && i < jb_vector_size(given); ++i) {
+    const jb_string_t *raw = jh_list_at(given, i);
+    if (jb_string_size(raw) == 0)
+      continue;
+    const hal_status_t status =
+        jh_identity_normalize(jb_string_data(raw), jb_string_size(raw), &token);
+    ok = status == HAL_OK
+             ? jh_cli_ok(ctx, jh_list_push(&tokens, jh_string_span(&token)))
+             : jh_cli_require(ctx, status, 2,
+                              "--identity-token must be UTF-8 text");
+  }
+  if (ok)
+    ok = jh_cli_ok(ctx, jh_monitor_preferred_port(
+                            a->present[opt_port] ? a->values[opt_port] : "",
+                            m.project, &preferred));
+  m.selection.preferred = jb_string_data(&preferred);
+  m.selection.preferred_cut =
+      ok && strlen(m.selection.preferred) != jb_string_size(&preferred);
+  m.selection.tokens = &tokens;
+  m.selection.expected = &expected;
+  m.selection.follow_identity = a->present[opt_follow_identity] &&
+                                (jb_vector_size(&tokens) != 0 ||
+                                 jh_serial_expectation_configured(&expected));
+  if (ok)
+    ok = jh_cli_require(ctx, install_signals() ? HAL_OK : HAL_EIO, 3,
+                        "cannot install the monitor signal handlers");
+  if (ok)
+    ok = print_banner(&m, &preferred, jh_monitor_policy_name(m.policy));
+  if (ok)
+    monitor_loop(&m);
+  jh_serial_expectation_destroy(&expected);
+  jh_list_destroy(&tokens);
+  jb_string_destroy(&preferred);
+  jb_string_destroy(&token);
+  jb_string_destroy(&temporary);
+  jb_string_destroy(&m.text);
+  jb_string_destroy(&m.scratch);
+  return 0;
+}

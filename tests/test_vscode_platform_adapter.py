@@ -75,35 +75,6 @@ subprocess.run(
 )
 
 
-# The monitor core stays importable without pyserial and reports the missing
-# dependency through the monitor exit code instead of exiting during import.
-monitor_probe = """
-import sys
-
-class MissingPySerial:
-    def find_spec(self, name, path=None, target=None):
-        if name == "serial" or name.startswith("serial."):
-            raise ImportError("pyserial intentionally unavailable")
-        return None
-
-sys.meta_path.insert(0, MissingPySerial())
-from vscode.runtime.monitor import core
-from vscode.runtime.exit_codes import EXIT_MONITOR
-
-assert core.serial is None
-assert core.run() == EXIT_MONITOR
-"""
-monitor_result = subprocess.run(
-    [sys.executable, "-c", monitor_probe],
-    cwd=ROOT,
-    check=False,
-    capture_output=True,
-    text=True,
-)
-assert monitor_result.returncode == 0, monitor_result.stderr
-assert "pyserial is not installed" in monitor_result.stderr
-
-
 # Unsupported host operations surface as the documented exit code, never as a
 # traceback.
 set_platform_adapter(UnsupportedPlatformAdapter())
@@ -203,9 +174,6 @@ class FakePlatformAdapter:
     def resolve_serial_port(self, port: str) -> str:
         return "COM17" if port else port
 
-    def serial_fallback_candidates(self) -> list[str]:
-        return [str(self.mixed_port)]
-
     def is_serial_candidate(self, port: str) -> bool:
         return port.upper().startswith("COM")
 
@@ -223,16 +191,6 @@ class FakePlatformAdapter:
 
     def terminate_process(self, pid: int) -> None:
         del pid
-
-    def configure_serial_fd(self, fd: int) -> None:
-        del fd
-
-    def install_monitor_signal_handlers(
-        self,
-        interrupt_handler: Callable[[int, Any], None],
-        release_handler: Callable[[int, Any], None],
-    ) -> None:
-        del interrupt_handler, release_handler
 
     def find_bootsel_mounts(self, labels: set[str]) -> list[Path]:
         assert "RPI-RP2" in labels
@@ -258,9 +216,6 @@ class FakePlatformAdapter:
 
     def temporary_directory(self) -> Path:
         return self.root / "temp dir modułu"
-
-    def persistent_monitor_path(self) -> Path:
-        return self.root / "runtime dir" / "serial_persistent.py"
 
 
 with TemporaryDirectory(prefix="jh platform modułu ") as temp_dir:

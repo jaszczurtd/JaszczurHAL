@@ -1,10 +1,12 @@
 #ifndef _WIN32
-#define _POSIX_C_SOURCE 200809L /* link, fsync, O_DIRECTORY */
+#define _POSIX_C_SOURCE 200809L /* link, fsync, O_DIRECTORY, kill */
 #endif
 #include "jh_process_support.h"
 #include "jh_json_digest.h"
 #include "jh_json_file.h"
+#include "jh_python_repr.h"
 #include <jb/filesystem.h>
+#include <jb/utf8.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -12,6 +14,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <pwd.h>
+#include <signal.h>
 #include <sys/file.h>
 #include <unistd.h>
 #endif
@@ -567,4 +570,290 @@ hal_status_t jh_process_unlock_directory(jh_process_directory_lock_t **lock) {
   free(*lock);
   *lock = NULL;
   return status;
+}
+
+/* One entry of tempfile._candidate_tempdir_list() in out, made absolute
+ * against cwd (NULL keeps it), and whether it accepts a new entry. Python
+ * keeps "." relative; the working directory is the same directory, and
+ * jb_temp_dir_create takes absolute paths only. */
+static hal_status_t temp_candidate(const char *candidate, const char *cwd,
+                                   jb_string_t *out, bool *usable) {
+  *usable = false;
+  jh_failure_t failure;
+  jh_failure_init(&failure);
+  hal_status_t status =
+      cwd == NULL ? jb_string_assign(out, candidate, strlen(candidate))
+                  : jh_absolute_path(candidate, cwd, out, &failure);
+  jh_failure_destroy(&failure);
+  if (status != HAL_OK)
+    return status == HAL_ENOMEM ? status : HAL_OK;
+  /* normpath() drops trailing separators, but not those of a root. */
+  const char *data = jb_string_data(out);
+  size_t length = jb_string_size(out);
+#ifdef _WIN32
+  while (length > 1 && (data[length - 1] == '/' || data[length - 1] == '\\') &&
+         data[length - 2] != ':')
+    --length;
+#else
+  while (length > 1 && data[length - 1] == '/')
+    --length;
+#endif
+  status = jb_string_resize(out, length, '\0');
+  if (status != HAL_OK)
+    return status;
+  jb_temp_dir_t *probe = NULL;
+  if (jb_temp_dir_create(jb_string_data(out), &probe) == HAL_OK) {
+    *usable = true;
+    (void)jb_temp_dir_remove(&probe);
+  }
+  return HAL_OK;
+}
+
+hal_status_t jh_process_temp_directory(jb_string_t *out,
+                                       jh_failure_t *failure) {
+  if (out == NULL || failure == NULL)
+    return jh_fail_arguments(failure);
+  jb_vector_t candidates = {0};
+  jb_string_t value = {0}, cwd = {0};
+  bool found = false, has_cwd = false;
+  hal_status_t status = jh_list_init(&candidates);
+  if (status == HAL_OK)
+    status = jb_string_init(&value, jb_heap_allocator());
+  if (status == HAL_OK)
+    status = jb_string_init(&cwd, jb_heap_allocator());
+  static const char *const names[] = {"TMPDIR", "TEMP", "TMP"};
+  for (size_t i = 0; status == HAL_OK && i < COUNTOF(names); ++i) {
+    status = jh_process_environment(names[i], &value, &found);
+    if (status == HAL_OK && found && jb_string_size(&value) != 0)
+      status = jh_list_push(&candidates, jh_string_span(&value));
+  }
+#ifdef _WIN32
+  if (status == HAL_OK) {
+    jh_failure_t home_failure;
+    jh_failure_init(&home_failure);
+    status = jh_process_user_home("", &value, &found, &home_failure);
+    jh_failure_destroy(&home_failure);
+    if (status == HAL_OK && !found)
+      status = jb_string_assign(&value, "~", 1);
+    if (status == HAL_OK)
+      status = jh_append(&value, "\\AppData\\Local\\Temp");
+    if (status == HAL_OK)
+      status = jh_list_push(&candidates, jh_string_span(&value));
+  }
+  if (status == HAL_OK)
+    status = jh_process_environment("SYSTEMROOT", &value, &found);
+  if (status == HAL_OK && !found)
+    status = jb_string_assign(&value, "%SYSTEMROOT%", 12);
+  if (status == HAL_OK)
+    status = jh_append(&value, "\\Temp");
+  if (status == HAL_OK)
+    status = jh_list_push(&candidates, jh_string_span(&value));
+  static const char *const platform[] = {"c:\\temp", "c:\\tmp", "\\temp",
+                                         "\\tmp"};
+#else
+  static const char *const platform[] = {"/tmp", "/var/tmp", "/usr/tmp"};
+#endif
+  for (size_t i = 0; status == HAL_OK && i < COUNTOF(platform); ++i)
+    status = jh_list_push(&candidates, jh_span(platform[i]));
+  if (status == HAL_OK) {
+    jh_failure_t cwd_failure;
+    jh_failure_init(&cwd_failure);
+    has_cwd = jh_working_directory(&cwd, &cwd_failure) == HAL_OK;
+    jh_failure_destroy(&cwd_failure);
+    status = jh_list_push(&candidates,
+                          has_cwd ? jh_string_span(&cwd) : jh_span("."));
+  }
+  bool usable = false;
+  for (size_t i = 0;
+       status == HAL_OK && !usable && i < jb_vector_size(&candidates); ++i)
+    status =
+        temp_candidate(jb_string_data(jh_list_at(&candidates, i)),
+                       has_cwd ? jb_string_data(&cwd) : NULL, out, &usable);
+  if (status == HAL_OK && !usable)
+    status = jh_fail(failure, HAL_ENOENT, 3,
+                     JH_PARTS(jh_span("no usable temporary directory found")));
+  else if (status != HAL_OK)
+    status = jh_fail_storage(failure, status);
+  jh_list_destroy(&candidates);
+  jb_string_destroy(&value);
+  jb_string_destroy(&cwd);
+  return status;
+}
+
+uint32_t jh_process_id(void) {
+#ifdef _WIN32
+  return (uint32_t)GetCurrentProcessId();
+#else
+  return (uint32_t)getpid();
+#endif
+}
+
+#ifndef _WIN32
+/* The bytes of a /proc file up to limit, or none when it cannot be read. */
+static bool proc_read(uint32_t pid, const char *name, size_t limit,
+                      jb_file_data_t *data) {
+  char path[64];
+  (void)snprintf(path, sizeof path, "/proc/%lu/%s", (unsigned long)pid, name);
+  return pid != 0 && jb_file_read(path, limit, data) == HAL_OK;
+}
+
+static bool ascii_space(char c) { return c == ' ' || (c >= '\t' && c <= '\r'); }
+#endif
+
+hal_status_t jh_process_start_identity(uint32_t pid, jb_string_t *out) {
+  if (out == NULL)
+    return HAL_EINVAL;
+  jb_string_clear(out);
+#ifdef _WIN32
+  HANDLE process =
+      pid != 0 ? OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid)
+               : NULL;
+  if (process == NULL)
+    return HAL_OK;
+  FILETIME creation, exited, kernel, user;
+  const BOOL timed =
+      GetProcessTimes(process, &creation, &exited, &kernel, &user);
+  CloseHandle(process);
+  if (!timed)
+    return HAL_OK;
+  char text[48];
+  (void)snprintf(text, sizeof text, "windows:%llu",
+                 ((unsigned long long)creation.dwHighDateTime << 32) |
+                     creation.dwLowDateTime);
+  return jb_string_assign(out, text, strlen(text));
+#else
+  jb_file_data_t stat = {0};
+  if (!proc_read(pid, "stat", 1024u * 1024u, &stat))
+    return HAL_OK;
+  const char *text = (const char *)stat.data;
+  size_t length = stat.length, close = length, error = 0;
+  /* read_text() fails on bytes that are not UTF-8: no identity. */
+  if (jb_utf8_validate(text, length, &error) == HAL_OK)
+    for (size_t i = length; i-- > 0;)
+      if (text[i] == ')') {
+        close = i;
+        break;
+      }
+  /* Field 22, the start time: the 20th after "<pid> (<comm>) ". */
+  jb_json_span_t field = {NULL, 0};
+  size_t index = 0;
+  for (size_t i = close + 2;
+       close < length && i < length && field.data == NULL;) {
+    while (i < length && ascii_space(text[i]))
+      ++i;
+    const size_t start = i;
+    while (i < length && !ascii_space(text[i]))
+      ++i;
+    if (i > start && index++ == 19)
+      field = (jb_json_span_t){text + start, i - start};
+  }
+  hal_status_t status = HAL_OK;
+  if (field.data != NULL) {
+    jb_file_data_t boot = {0};
+    jb_string_t decoded = {0};
+    jb_json_span_t boot_id = {"", 0};
+    status = jb_string_init(&decoded, jb_heap_allocator());
+    if (status == HAL_OK &&
+        jb_file_read("/proc/sys/kernel/random/boot_id", 4096u, &boot) == HAL_OK)
+      status = jh_python_decode(
+          (jb_json_span_t){(const char *)boot.data, boot.length}, true,
+          &decoded);
+    if (status == HAL_OK &&
+        !jh_python_strip(jh_string_span(&decoded), &boot_id))
+      boot_id = (jb_json_span_t){"", 0};
+    jh_put(out, &status, "linux:");
+    jh_put_span(out, &status, boot_id);
+    jh_put(out, &status, ":");
+    jh_put_span(out, &status, field);
+    if (status != HAL_OK)
+      jb_string_clear(out);
+    jb_string_destroy(&decoded);
+    jb_file_release(&boot);
+  }
+  jb_file_release(&stat);
+  return status;
+#endif
+}
+
+hal_status_t jh_process_command_line(uint32_t pid, jb_string_t *out) {
+  if (out == NULL)
+    return HAL_EINVAL;
+  jb_string_clear(out);
+#ifdef _WIN32
+  HANDLE process =
+      pid != 0 ? OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid)
+               : NULL;
+  if (process == NULL)
+    return HAL_OK;
+  DWORD capacity = 32768;
+  wchar_t *name = malloc(capacity * sizeof *name);
+  hal_status_t status = name == NULL ? HAL_ENOMEM : HAL_OK;
+  if (status == HAL_OK &&
+      QueryFullProcessImageNameW(process, 0, name, &capacity)) {
+    status = wide_text(name, out);
+    if (status == HAL_EPROTO) {
+      jb_string_clear(out);
+      status = HAL_OK;
+    }
+  }
+  free(name);
+  CloseHandle(process);
+  return status;
+#else
+  jb_file_data_t data = {0};
+  /* execve() takes at most 6 MiB of arguments and environment together. */
+  if (!proc_read(pid, "cmdline", 8u * 1024u * 1024u, &data))
+    return HAL_OK;
+  char *bytes = (char *)data.data;
+  size_t start = 0, end = data.length;
+  for (size_t i = 0; i < data.length; ++i)
+    if (bytes[i] == '\0')
+      bytes[i] = ' ';
+  while (start < end && ascii_space(bytes[start]))
+    ++start;
+  while (end > start && ascii_space(bytes[end - 1]))
+    --end;
+  const hal_status_t status = jh_python_decode(
+      (jb_json_span_t){bytes + start, end - start}, false, out);
+  jb_file_release(&data);
+  return status;
+#endif
+}
+
+#ifndef _WIN32
+static hal_status_t signal_process(uint32_t pid, int number) {
+  /* kill() of 0 or a negative ID would reach a process group. */
+  if (pid == 0 || pid > (uint32_t)INT32_MAX)
+    return HAL_ENOENT;
+  if (kill((pid_t)pid, number) == 0)
+    return HAL_OK;
+  return errno == ESRCH ? HAL_ENOENT : errno == EPERM ? HAL_EPERM : HAL_EIO;
+}
+#endif
+
+hal_status_t jh_process_request_release(uint32_t pid) {
+#ifdef _WIN32
+  (void)pid;
+  return HAL_EUNSUPPORTED;
+#else
+  return signal_process(pid, SIGUSR1);
+#endif
+}
+
+hal_status_t jh_process_terminate(uint32_t pid) {
+#ifdef _WIN32
+  if (pid == 0)
+    return HAL_ENOENT;
+  HANDLE process = OpenProcess(
+      PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+  if (process == NULL)
+    return GetLastError() == ERROR_ACCESS_DENIED ? HAL_EPERM : HAL_ENOENT;
+  hal_status_t status = HAL_OK;
+  if (!TerminateProcess(process, 1))
+    status = GetLastError() == ERROR_ACCESS_DENIED ? HAL_EPERM : HAL_EIO;
+  CloseHandle(process);
+  return status;
+#else
+  return signal_process(pid, SIGTERM);
+#endif
 }

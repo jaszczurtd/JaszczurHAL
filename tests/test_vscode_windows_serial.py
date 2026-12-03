@@ -21,7 +21,6 @@ ROOT = repo_root(sys.argv, __file__)
 sys.path.insert(0, str(ROOT))
 
 from vscode.runtime import jh_vscode as runtime
-from vscode.runtime.monitor import core as monitor
 from vscode.runtime.monitor.ownership import (
     MONITOR_OWNERSHIP_VERSION,
     RELEASE_UPLOAD,
@@ -274,22 +273,6 @@ finally:
     set_platform_adapter(None)
 
 
-with TemporaryDirectory(prefix="jh local port ") as temporary:
-    project = Path(temporary)
-    vscode_dir = project / ".vscode"
-    vscode_dir.mkdir()
-    (vscode_dir / "settings.json").write_text(
-        json.dumps({"jaszczurhal.uploadPort": "COM3"}),
-        encoding="utf-8",
-    )
-    (vscode_dir / "jaszczurhal.local.json").write_text(
-        json.dumps({"uploadPort": "COM11"}),
-        encoding="utf-8",
-    )
-    assert monitor.get_preferred_port("", project) == "COM11"
-    assert monitor.get_preferred_port("COM20", project) == "COM20"
-
-
 class OwnershipAdapter(WindowsPlatformAdapter):
     def __init__(self, temporary_root: Path):
         super().__init__(lambda: [])
@@ -380,64 +363,6 @@ with TemporaryDirectory(prefix="jh ownership ") as temporary:
 
     set_platform_adapter(ownership_adapter)
     try:
-        ownership_adapter.processes[os.getpid()] = "live-monitor-start"
-
-        ownership_adapter.processes[304] = "busy-monitor-start"
-        busy_owner = register_monitor_ownership(
-            ownership_adapter,
-            project,
-            "COM25",
-            pid=304,
-        )
-        ownership_adapter.owners = []
-        busy_lines = monitor.format_port_owners("COM25", project)
-        assert busy_lines == [
-            "  PID 304: managed monitor 304 [JaszczurHAL monitor marker]"
-        ]
-        assert monitor.is_lock_error(
-            OSError(13, "could not open port COM25: PermissionError(13, 'Access is denied.', None, 5)")
-        )
-        unregister_monitor_ownership(busy_owner)
-        assert "PID unavailable" in monitor.format_port_owners("COM25", project)[0]
-
-        class CooperativeSerial:
-            def __init__(self):
-                self.closed = False
-
-            def readline(self):
-                live_owner = load_monitor_ownership(
-                    ownership_adapter,
-                    project,
-                    "COM20",
-                )
-                assert live_owner is not None
-                request_monitor_release(
-                    ownership_adapter,
-                    live_owner,
-                    RELEASE_UPLOAD,
-                )
-                return b""
-
-            def close(self):
-                self.closed = True
-
-        cooperative_serial = CooperativeSerial()
-        with patch.object(
-            monitor,
-            "open_serial",
-            return_value=cooperative_serial,
-        ):
-            assert (
-                monitor.monitor("COM20", 115200, "wait", project)
-                == "released-for-upload"
-            )
-        assert cooperative_serial.closed
-        assert load_monitor_ownership(
-            ownership_adapter,
-            project,
-            "COM20",
-        ) is None
-
         ownership_adapter.processes[202] = "foreign-start"
         ownership_adapter.owners = [202]
         foreign_error = io.StringIO()

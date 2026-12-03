@@ -40,6 +40,30 @@ foreach(ota_command "ota;discover" "${ota_upload}")
     message(FATAL_ERROR "jh ${ota_command} hid the --port diagnostic: ${stdout}")
   endif()
 endforeach()
+# The project identity is checked before any port is listed.
+invoke(2 serial list --identity-json "[]" --json)
+status(HAL_ETYPE)
+string(JSON serial_message GET "${stdout}" message)
+contains("${serial_message}" "invalid --identity-json: --identity-json must contain an object"
+  "jh serial list")
+invoke(2 serial list --identity-json "{\"usbVid\":\"zz\"}")
+contains("${stderr}"
+  "invalid --identity-json: usbVid must be an integer or a USB hexadecimal identifier"
+  "jh serial list")
+# The monitor rejects its arguments before it lists or opens a port.
+invoke(2 monitor --json)
+contains("${stdout}" "monitor does not write a JSON result" "jh monitor --json")
+invoke(2 monitor --mode Pico)
+contains("${stderr}" "--mode requires pico, probe, esp or any" "jh monitor")
+invoke(2 monitor --lock-policy replace)
+contains("${stderr}" "--lock-policy requires wait, replace-own or replace-any"
+  "jh monitor")
+invoke(2 monitor --baud 0)
+contains("${stderr}" "--baud must be positive" "jh monitor")
+invoke(2 monitor --baud 12x)
+contains("${stderr}" "--baud requires an integer" "jh monitor")
+invoke(2 monitor --follow-identity --identity-json "{\"usbPid\":-1}")
+contains("${stderr}" "invalid --identity-json: usbPid" "jh monitor")
 # Unsupported majors must fail before writing the requested output.
 invoke(0 --version --json --json-version 1)
 status(HAL_OK)

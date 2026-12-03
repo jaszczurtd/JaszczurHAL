@@ -1,4 +1,5 @@
 #include "jh_python_repr.h"
+#include "jh_failure.h"
 #include <jb/json_number.h>
 #include <jb/json_writer.h>
 #include <jb/unicode.h>
@@ -541,4 +542,121 @@ bool jh_python_strip(jb_json_span_t text, jb_json_span_t *out) {
   out->data = text.data + begin;
   out->length = content ? end - begin : 0;
   return true;
+}
+
+hal_status_t jh_python_decode(jb_json_span_t input, bool universal_newlines,
+                              jb_string_t *out) {
+  hal_status_t status = HAL_OK;
+  jb_string_clear(out);
+  for (size_t i = 0; i < input.length && status == HAL_OK;) {
+    const char c = input.data[i];
+    if (universal_newlines && c == '\r') {
+      /* Universal newlines: \r\n and a lone \r both read as \n. */
+      status = jb_string_append(out, "\n", 1);
+      i += (i + 1 < input.length && input.data[i + 1] == '\n') ? 2 : 1;
+      continue;
+    }
+    uint32_t scalar = 0;
+    size_t consumed = 0;
+    if (jb_utf8_decode(input.data + i, input.length - i, &scalar, &consumed) ==
+        HAL_OK) {
+      status = jb_string_append(out, input.data + i, consumed);
+      i += consumed;
+      continue;
+    }
+    /* errors="replace": one U+FFFD for each maximal invalid subpart. */
+    size_t skip = 1;
+    const unsigned char lead = (unsigned char)c;
+    size_t need = lead >= 0xF0 && lead <= 0xF4   ? 3
+                  : lead >= 0xE0 && lead <= 0xEF ? 2
+                  : lead >= 0xC2 && lead <= 0xDF ? 1
+                                                 : 0;
+    for (size_t k = 1; k <= need && i + k < input.length; ++k) {
+      const unsigned char next = (unsigned char)input.data[i + k];
+      unsigned char low = 0x80, high = 0xBF;
+      if (k == 1 && lead == 0xE0)
+        low = 0xA0;
+      else if (k == 1 && lead == 0xED)
+        high = 0x9F;
+      else if (k == 1 && lead == 0xF0)
+        low = 0x90;
+      else if (k == 1 && lead == 0xF4)
+        high = 0x8F;
+      if (next < low || next > high)
+        break;
+      skip = k + 1;
+    }
+    status = jb_string_append(out, "\xEF\xBF\xBD", 3);
+    i += skip;
+  }
+  return status;
+}
+
+hal_status_t jh_python_casefold(jb_json_span_t text, jb_string_t *out) {
+  jb_string_clear(out);
+  for (size_t i = 0; i < text.length;) {
+    uint32_t scalar = 0;
+    size_t width = 0;
+    if (jb_utf8_decode(text.data + i, text.length - i, &scalar, &width) !=
+        HAL_OK)
+      return HAL_EPROTO;
+    i += width;
+    uint32_t folded[JB_UNICODE_CASE_MAX];
+    size_t count = 0;
+    hal_status_t status = jb_unicode_casefold(scalar, folded, &count);
+    for (size_t k = 0; status == HAL_OK && k < count; ++k) {
+      char encoded[4];
+      size_t used = 0;
+      status = jb_utf8_encode(folded[k], encoded, sizeof encoded, &used);
+      if (status == HAL_OK)
+        status = jb_string_append(out, encoded, used);
+    }
+    if (status != HAL_OK)
+      return status;
+  }
+  return HAL_OK;
+}
+
+bool jh_python_int(jb_json_span_t text, unsigned base, uint64_t ceiling,
+                   bool *negative, uint64_t *magnitude) {
+  *negative = false;
+  *magnitude = 0;
+  /* int() strips only the ASCII whitespace of C isspace(), not the
+   * separators U+001C to U+001F that str.isspace() includes; anywhere else
+   * they are no digits either. */
+  for (size_t k = 0; k < text.length; ++k)
+    if (text.data[k] >= '\x1c' && text.data[k] <= '\x1f')
+      return false;
+  if (!jh_python_strip(text, &text))
+    return false;
+  size_t i = 0;
+  if (i < text.length && (text.data[i] == '+' || text.data[i] == '-'))
+    *negative = text.data[i++] == '-';
+  bool underscore_ok = false, digits = false, trailing = false;
+  if (base == 16 && i + 1 < text.length && text.data[i] == '0' &&
+      (text.data[i + 1] == 'x' || text.data[i + 1] == 'X')) {
+    i += 2;
+    underscore_ok = true;
+  }
+  for (; i < text.length; ++i) {
+    const char c = text.data[i];
+    if (c == '_') {
+      if (!underscore_ok)
+        return false;
+      underscore_ok = false;
+      trailing = true;
+      continue;
+    }
+    const int digit = jh_hex_digit(c);
+    if (digit < 0 || (unsigned)digit >= base)
+      return false;
+    digits = underscore_ok = true;
+    trailing = false;
+    if (ceiling < (unsigned)digit ||
+        *magnitude > (ceiling - (unsigned)digit) / base)
+      *magnitude = ceiling;
+    else
+      *magnitude = *magnitude * base + (unsigned)digit;
+  }
+  return digits && !trailing;
 }

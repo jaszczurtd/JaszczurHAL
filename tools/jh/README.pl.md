@@ -41,6 +41,9 @@ wynik JSON zawiera adres urządzenia (`address`) i liczbę bajtów (`bytes`).
 a `jh library` kompiluje, instaluje i sprawdza tę bibliotekę; `jh esp`
 kompiluje i ponownie sprawdza firmware ESP-IDF. `jh compile` kompiluje
 firmware projektu VS Code albo tylko planuje lub konfiguruje ten build.
+`jh serial list` wypisuje porty szeregowe z ich tożsamością USB, a
+`jh monitor` uruchamia trwały monitor portu szeregowego zadań VS Code; zob.
+[Porty szeregowe i monitor](#porty-szeregowe-i-monitor).
 
 Przed konfiguracją przygotuj zależności hosta w wersjach wskazanych przez repozytorium:
 
@@ -209,6 +212,75 @@ Klient może podać `--json --json-version 1`. Nieobsługiwana wersja główna d
 kopercie wyniku. Brak opcji wybiera wersję 1. W obrębie wersji głównej klient
 musi ignorować nieznane pola; znaczenia i typy istniejących pól pozostają
 stałe. Zmiana zrywająca zgodność wymaga nowej wersji głównej.
+
+## Porty szeregowe i monitor
+
+`jh serial list` wypisuje porty, spośród których wybiera runtime VS Code:
+w Linuksie istniejące urządzenia `/dev/ttyACM*` i `/dev/ttyUSB*` z ich
+nazwami w `/dev/serial/by-id` i metadanymi USB z sysfs, a w Windows porty
+`COMn`. W Linuksie pomija wpisy o nazwach, które nie są UTF-8, oraz katalog,
+którego nie da się odczytać. Polecenie odczytuje tylko metadane i nie otwiera
+żadnego portu.
+`--identity-json` przyjmuje obiekt tożsamości USB projektu (`usbVid`,
+`usbPid`, `usbManufacturer`, `usbProduct`, `usbSerialNumber`, `usbInterface`,
+`usbLocation`, `byIdHint`) i dla każdego portu podaje wynik dopasowania.
+Wynik `--json` zawiera `command: "serial.list"`, `platform` i tablicę
+`ports`. Każdy port ma pola `port`, `platform`, `aliases`, znane pola USB
+(`vid`, `pid`, `serialNumber`, `manufacturer`, `product`, `interface`,
+`location`, `hwid`, `description`, `platformIdentity`), `identityStatus`
+(`verified`, `mismatch`, `missing-metadata` lub `not-configured`),
+`identityScore`, `identityReason` i `verifiedForProject`.
+
+`jh monitor` to trwały monitor portu szeregowego uruchamiany przez akcje
+`monitor` skryptu `jh-vscode`. Wypisuje linie wysyłane przez port aż do
+Ctrl+C. Po odłączeniu urządzenia lub wgraniu firmware czeka na urządzenie
+i łączy się ponownie. Nie zapisuje wyniku JSON. Portem preferowanym jest
+`--port`; bez tej opcji `uploadPort` z `.vscode/jaszczurhal.local.json`
+katalogu `--project`, a w dalszej kolejności pierwszy ustawiony klucz
+spośród `jaszczurhal.uploadPort`, `persistentSerialMonitor.port` i
+`serial.port` w jego `.vscode/settings.json`.
+
+- Bez `--follow-identity` monitor otwiera port preferowany, gdy ten istnieje,
+  a w przeciwnym razie na niego czeka. Bez portu preferowanego otwiera
+  pierwszy wypisany port klasy `--mode`: `pico` (urządzenia USB Raspberry Pi
+  inne niż sonda debugowa, wartość domyślna), `probe` (Raspberry Pi Debug
+  Probe), `esp` (USB Espressif) lub `any`.
+- Z `--follow-identity` i tożsamością z `--identity-json` lub
+  `--identity-token` monitor otwiera port preferowany tylko wtedy, gdy pasuje
+  on do tej tożsamości. W przeciwnym razie otwiera jedyny pasujący port i
+  czeka, dopóki nie pasuje żaden port albo pasuje kilka.
+
+Przy `--lock-policy wait`, czyli domyślnie, monitor zgłasza zajęty port
+razem z procesami, które go trzymają, i co sekundę próbuje ponownie.
+`replace-own`, zapisywane też jako `replace-any`, zastępuje wyłącznie monitor
+JaszczurHAL tego samego projektu i portu, zweryfikowany przez jego znacznik
+właściciela. Prosi ten monitor o zwolnienie portu, a jeśli po 2 s nadal
+działa ten sam proces, kończy go. Inni właściciele portu nigdy nie są
+zatrzymywani. W Linuksie właścicieli wskazują `fuser` i `lsof`; w Windows
+znany jest tylko PID ze zweryfikowanego znacznika.
+
+Gdy port jest otwarty, monitor utrzymuje znacznik właściciela z PID
+i identyfikatorem uruchomienia procesu w katalogu `jaszczurhal-monitor`
+katalogu tymczasowego, w formacie `vscode/runtime/monitor/ownership.py`.
+`jh-vscode upload` korzysta z tego znacznika, aby poprosić monitor
+o zwolnienie portu; w Linuksie ten sam skutek ma SIGUSR1. Monitor czeka
+wtedy, aż zniknie znacznik `.vscode/.jh-upload-in-progress` projektu,
+i łączy się ponownie.
+
+Monitor blokuje port na wyłączność, ustawia DTR, zeruje RTS, a w Linuksie
+także HUPCL, aby zamknięcie portu nie resetowało płytki. Czeka 0,2 s
+i odrzuca zaległe dane wejściowe. Tak jak `serial.readline()` kończy linię
+po odebraniu LF albo gdy przez 0,5 s nie nadejdzie żaden bajt, a także po
+1 MiB. CRLF i CR wewnątrz linii dzielą ją tak jak LF, niepoprawny UTF-8
+zastępuje U+FFFD, a puste linie są pomijane. W konsoli
+Windows tekst jest zapisywany jako UTF-16, niezależnie od strony kodowej
+konsoli.
+
+Ctrl+C wypisuje `Done.` i kończy monitor kodem 0, podobnie jak zastąpienie
+przez inny monitor JaszczurHAL. Nieprawidłowe argumenty dają kod 2,
+a pozostałe błędy niezerowy kod i komunikat na stderr. SIGTERM i SIGHUP
+kończą proces bez usuwania jego znacznika. Następny monitor lub upload usuwa
+znacznik po sprawdzeniu, że proces się zakończył.
 
 ## Konfiguracja sprzętu
 

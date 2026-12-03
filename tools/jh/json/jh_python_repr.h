@@ -2,13 +2,15 @@
 #define JH_PYTHON_REPR_H
 
 /** @file jh_python_repr.h
- * repr() of a Python str, which the diagnostics of the jh commands quote the
- * way the Python HAL tools did. C11.
+ * Python value semantics of the HAL tools for the jh commands: repr() of the
+ * values json.loads makes, float() and int() of text, str.strip(),
+ * bytes.decode() and str.casefold(). C11.
  */
 #include <jb/json.h>
 #include <jb/json_tree.h>
 #include <jb/string.h>
 #include <stdbool.h>
+#include <stdint.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -69,6 +71,26 @@ hal_status_t jh_python_float_append(jb_string_t *out, double value);
  * text that is not valid UTF-8, with out unchanged.
  */
 bool jh_python_strip(jb_json_span_t text, jb_json_span_t *out);
+/** bytes.decode("utf-8", errors="replace") into out, which is cleared first:
+ * one U+FFFD for each maximal invalid subpart. With universal_newlines,
+ * \r\n and a lone \r become \n, as text-mode reading does. Returns HAL_OK or
+ * the status of the string. */
+hal_status_t jh_python_decode(jb_json_span_t input, bool universal_newlines,
+                              jb_string_t *out);
+/** str.casefold() of UTF-8 text into out, which is cleared first, with the
+ * Unicode data pinned by jhbase. HAL_EPROTO for text that is not valid UTF-8.
+ */
+hal_status_t jh_python_casefold(jb_json_span_t text, jb_string_t *out);
+/** int(text, base) of Python, base 10 or 16, for ASCII digits: surrounding
+ * str.isspace() whitespace other than U+001C to U+001F, an optional sign, in
+ * base 16 an optional 0x
+ * prefix, and digits with single underscores between them and right after the
+ * prefix. negative receives the sign and magnitude the value, which saturates
+ * at ceiling. False where Python raises ValueError, and also for the
+ * non-ASCII decimal digits Python accepts.
+ */
+bool jh_python_int(jb_json_span_t text, unsigned base, uint64_t ceiling,
+                   bool *negative, uint64_t *magnitude);
 
 #ifdef __cplusplus
 }

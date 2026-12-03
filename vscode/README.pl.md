@@ -15,8 +15,10 @@ Stabilny interfejs publiczny znajduje się w `entry/`. Pliki
 `.vscode/tasks.json` w projektach powinny wywoływać `entry/jh-vscode` w
 systemach Unix i `entry/jh-vscode.cmd` w Windows, natomiast zachowanie właściwe
 dla projektu należy definiować w konfiguracji.
-Przenośna logika interfejsu CLI, konfiguracji, CMake, artefaktów, OTA i trwałego
-monitora znajduje się w `runtime/`. Operacje zależne od hosta korzystają z
+Przenośna logika interfejsu CLI, konfiguracji, CMake, artefaktów i OTA
+znajduje się w `runtime/`, a trwałym monitorem portu szeregowego jest
+`jh monitor` z [CLI hosta jh](../tools/jh/README.pl.md#porty-szeregowe-i-monitor).
+Operacje zależne od hosta korzystają z
 adaptera platformy ładowanego dopiero wtedy, gdy jest potrzebny. Implementacja
 dla Linuksa oraz punkty wejścia zgodności znajdują się w
 `linux/runtime/`. Natywny adapter Windows rozpoznaje tożsamość portów COM,
@@ -508,6 +510,8 @@ dostępny artefakt `firmware.elf`. Zestawienie powstaje na podstawie
 PSRAM i OTHER oraz pokazuje ich położenie VMA/LMA, rozmiary i krótkie uwagi.
 Dodatkowe dane można wyłączyć przez `JH_VSCODE_MEMORY_OVERVIEW=0`.
 
+Akcje `monitor` uruchamiają `jh monitor` z projektem, jego skonfigurowanym
+portem oraz tożsamością USB projektu, gdy monitor ją śledzi.
 Monitor portu szeregowego domyślnie używa `--lock-policy wait`. Tryb
 `replace-own` może zatrzymać wyłącznie inny monitor JaszczurHAL dla tego samego
 projektu po sprawdzeniu wersjonowanego znacznika właściciela portu, PID i
@@ -741,14 +745,14 @@ sieciowej CYW43 dla tej architektury.
 4   Niejednoznaczny lub niebezpieczny wybór urządzenia.
 5   Błąd builda.
 6   Błąd wgrywania.
-7   Błąd monitora, w tym brak pyserial na hoście.
+7   Błąd monitora.
 8   Nieobsługiwana akcja lub ścieżka platformy albo niepełne zależności skryptu.
 130 Anulowany build firmware.
 ```
 
-Kod 7 obejmuje również brak pyserial na hoście: podstawowy moduł monitora nadal
-można zaimportować, a brak zależności jest zgłaszany komunikatem zamiast błędem
-importu. Kod 8 obejmuje każdą operację hosta, której nie implementuje aktywny
+Kod 7 obejmuje każde uruchomienie `jh monitor`, które nie kończy się przez
+Ctrl+C ani zastąpieniem przez inny monitor JaszczurHAL, także zatrzymane przez
+anulowanie zadania. Kod 8 obejmuje każdą operację hosta, której nie implementuje aktywny
 adapter platformy, oraz skrypt uruchamiający w Windows bez działającego
 odpowiedniego interpretera Python 3.
 

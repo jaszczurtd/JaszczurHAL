@@ -161,6 +161,13 @@ void jh_json_document_destroy(jh_json_document_t *document);
  */
 hal_status_t jh_json_tree_from_text(jb_json_span_t text, jb_json_tree_t **out);
 
+/** Parse text as json.loads parses it, with the limits of jh_json_read_value:
+ * the last value of a repeated name and NaN/Infinity are accepted. *out must
+ * be NULL and receives the tree only on success; the status is that of
+ * jb_json_tree_parse.
+ */
+hal_status_t jh_json_loads_text(jb_json_span_t text, jb_json_tree_t **out);
+
 /** Read a file of at most limit bytes (path may point into where->source) as
  * load_json_file of the Python HAL tools reads VS Code files and project
  * manifests: comments outside strings,

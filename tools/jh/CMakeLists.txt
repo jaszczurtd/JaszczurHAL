@@ -92,7 +92,9 @@ jh_tool_target(jh_host)
 include("${CMAKE_CURRENT_LIST_DIR}/../../cmake/jh_host_network.cmake")
 jh_add_host_network_library(jh_network)
 add_library(jh_device STATIC device/jh_firmware_build.c device/jh_firmware_read.c
-  device/jh_build_metadata.c device/jh_ota_discovery.c device/jh_ota_upload.c)
+  device/jh_build_metadata.c device/jh_ota_discovery.c device/jh_ota_upload.c
+  device/jh_serial_ports.c device/jh_serial_identity.c
+  device/jh_monitor_ownership.c device/jh_monitor.c)
 target_include_directories(jh_device PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/device")
 # The firmware tools and their test read integers through HAL's
 # hal/core/jh_endian.h, an alias header of jb/endian.h. Only these targets see
@@ -133,7 +135,8 @@ endif()
 add_executable(jh src/main.c src/jh_cli_result.c src/jh_cli_json.c
   src/jh_cli_repository.c src/jh_cli_features.c src/jh_cli_boards.c
   src/jh_cli_config.c src/jh_cli_firmware.c src/jh_cli_hardware.c
-  src/jh_cli_library.c src/jh_cli_esp.c src/jh_cli_compile.c src/jh_cli_ota.c)
+  src/jh_cli_library.c src/jh_cli_esp.c src/jh_cli_compile.c src/jh_cli_ota.c
+  src/jh_cli_serial.c)
 target_link_libraries(jh PRIVATE jh_host jh_device jh_build)
 target_compile_features(jh PRIVATE c_std_11)
 jh_tool_target(jh)
@@ -179,6 +182,31 @@ if(BUILD_TESTING)
   jh_tool_target(jh_ota_upload_test)
   add_test(NAME jh_ota_upload COMMAND jh_ota_upload_test "${CMAKE_CURRENT_BINARY_DIR}")
   set_tests_properties(jh_ota_upload PROPERTIES LABELS memcheck TIMEOUT 35)
+  add_executable(jh_serial_test tests/test_serial.c)
+  target_link_libraries(jh_serial_test PRIVATE jh_device)
+  jh_tool_target(jh_serial_test)
+  add_test(NAME jh_serial COMMAND jh_serial_test "${CMAKE_CURRENT_BINARY_DIR}")
+  set_tests_properties(jh_serial PROPERTIES LABELS memcheck TIMEOUT 60)
+  # Its own copy of jh_monitor_ownership.c redirects the reads of markers,
+  # requests and settings and the publication of a marker, to fail them.
+  add_library(jh_monitor_test_objects OBJECT device/jh_monitor_ownership.c)
+  target_link_libraries(jh_monitor_test_objects PRIVATE jh_device)
+  target_compile_definitions(jh_monitor_test_objects PRIVATE
+    jb_file_read=jh_test_file_read jh_json_loads_text=jh_test_json_loads_text
+    jh_process_publish_new=jh_test_publish_new)
+  jh_tool_target(jh_monitor_test_objects)
+  add_executable(jh_monitor_test tests/test_monitor.c
+    $<TARGET_OBJECTS:jh_monitor_test_objects>)
+  target_link_libraries(jh_monitor_test PRIVATE jh_device)
+  jh_tool_target(jh_monitor_test)
+  add_test(NAME jh_monitor COMMAND jh_monitor_test "${CMAKE_CURRENT_BINARY_DIR}")
+  set_tests_properties(jh_monitor PROPERTIES LABELS memcheck TIMEOUT 60)
+  add_executable(jh_monitor_core_test tests/test_monitor_core.c)
+  target_link_libraries(jh_monitor_core_test PRIVATE jh_device)
+  jh_tool_target(jh_monitor_core_test)
+  add_test(NAME jh_monitor_core COMMAND jh_monitor_core_test
+    "${CMAKE_CURRENT_BINARY_DIR}")
+  set_tests_properties(jh_monitor_core PROPERTIES LABELS memcheck TIMEOUT 60)
   find_package(Python3 REQUIRED COMPONENTS Interpreter)
   add_test(NAME jh_schema_compat COMMAND "${CMAKE_COMMAND}" -E env
       "JH_TEST_PROGRAM=$<TARGET_FILE:jh>" "JH_SCHEMA_TOOL=${_jh_test_tool}" "${Python3_EXECUTABLE}"
@@ -270,11 +298,18 @@ if(BUILD_TESTING)
   include("${CMAKE_CURRENT_LIST_DIR}/../../cmake/jh_test_memory_limit.cmake")
   jh_limit_test_memory(jh_schema_test jh_firmware_test jh_settings_test jh_settings_probe
     jh_config_test jh_c_layer_test jh_clocks_test jh_cli_failures_test jh_hardware_test
-    jh_library_test jh_ota_discovery_test jh_ota_upload_test)
+    jh_library_test jh_ota_discovery_test jh_ota_upload_test jh_serial_test
+    jh_monitor_test jh_monitor_core_test)
   set_tests_properties(jh_schema jh_schema_compat jh_device_defaults jh_settings
     jh_settings_compat jh_config jh_c_layer jh_cli_failures jh_library_api PROPERTIES TIMEOUT 120)
   # jh_clocks under Valgrind in the gate took 117.7 s of the former 120 s.
   set_tests_properties(jh_clocks PROPERTIES TIMEOUT 300)
+  if(JH_TEST_VALGRIND)
+    # The in-process ESP-IDF manifest and Credentials configure cases took
+    # jh_cli_failures and jh_library_api past 120 s under Valgrind in CI;
+    # locally they took 55 s and 63 s. Leave room for slower CI hosts.
+    set_tests_properties(jh_cli_failures jh_library_api PROPERTIES TIMEOUT 600)
+  endif()
   if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
     add_test(NAME jh_config_preprocessor COMMAND jh_config_test
       "${CMAKE_CURRENT_BINARY_DIR}/preprocessor" "${CMAKE_C_COMPILER}"

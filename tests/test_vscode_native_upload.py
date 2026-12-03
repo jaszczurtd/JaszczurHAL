@@ -339,11 +339,7 @@ monitor_args = SimpleNamespace(
     lock_policy="replace-own",
     port=None,
 )
-monitor_platform = SimpleNamespace(
-    persistent_monitor_path=lambda: (
-        ROOT / "vscode" / "linux" / "runtime" / "serial_persistent.py"
-    )
-)
+monitor_jh = str(ROOT / ".build" / "fixture-jh")
 with patch.object(
     module,
     "load_config_for_action",
@@ -355,14 +351,19 @@ with patch.object(
     "select_verified_identity_port",
     return_value=(replacement_port, 0),
 ) as monitor_select, patch.object(
-    module, "run_command", return_value=0
-) as monitor_run, patch.object(
-    module, "get_platform_adapter", return_value=monitor_platform
-):
+    module.hal_script("project_config"), "jh_executable", return_value=monitor_jh
+), patch.object(
+    module, "run_cancellable_jh", return_value=(0, None)
+) as monitor_run:
     assert module.command_monitor(monitor_args, "pico") == 0
 
 monitor_select.assert_called_once_with(monitor_config)
 monitor_command = monitor_run.call_args.args[0]
+assert monitor_command[:8] == [
+    monitor_jh, "monitor", "--project", str(ROOT / "examples" / "01_core_runtime"),
+    "--baud", "115200", "--mode", "pico",
+]
+assert monitor_command[8:10] == ["--lock-policy", "replace-own"]
 assert "--follow-identity" in monitor_command
 assert "--identity-token" in monitor_command
 assert "--identity-json" in monitor_command
@@ -370,7 +371,7 @@ identity_json_index = monitor_command.index("--identity-json")
 monitor_identity = json.loads(monitor_command[identity_json_index + 1])
 assert monitor_identity["usbManufacturer"] == "Fixture"
 assert monitor_identity["usbProduct"] == "Named module"
-assert monitor_command[-1] == replacement_port
+assert monitor_command[-2:] == ["--port", replacement_port]
 
 explicit_monitor_args = SimpleNamespace(
     baud=115200,
@@ -386,17 +387,29 @@ with patch.object(
 ) as explicit_monitor_exists, patch.object(
     module, "select_verified_identity_port"
 ) as explicit_monitor_select, patch.object(
-    module, "run_command", return_value=0
-) as explicit_monitor_run, patch.object(
-    module, "get_platform_adapter", return_value=monitor_platform
-):
+    module.hal_script("project_config"), "jh_executable", return_value=monitor_jh
+), patch.object(
+    module, "run_cancellable_jh", return_value=(0, None)
+) as explicit_monitor_run:
     assert module.command_monitor(explicit_monitor_args, "pico") == 0
 
 explicit_monitor_exists.assert_not_called()
 explicit_monitor_select.assert_not_called()
 explicit_monitor_command = explicit_monitor_run.call_args.args[0]
 assert "--follow-identity" not in explicit_monitor_command
-assert explicit_monitor_command[-1] == explicit_monitor_args.port
+assert explicit_monitor_command[-2:] == ["--port", explicit_monitor_args.port]
+
+# A failed monitor maps to the monitor exit code, as the Python monitor did.
+with patch.object(
+    module,
+    "load_config_for_action",
+    return_value=(ROOT / "examples" / "01_core_runtime", monitor_config, 0),
+), patch.object(
+    module.hal_script("project_config"), "jh_executable", return_value=monitor_jh
+), patch.object(
+    module, "run_cancellable_jh", return_value=(1, None)
+):
+    assert module.command_monitor(explicit_monitor_args, "pico") == module.EXIT_MONITOR
 
 assert module.managed_build_dir_allowed(
     ROOT / ".build" / "examples" / "01_core_runtime",

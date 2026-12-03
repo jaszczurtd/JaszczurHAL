@@ -38,7 +38,10 @@ successful JSON result includes the device `address` and accepted `bytes`.
 `jh target` lists the targets with a linkable library and their build facts;
 `jh library` builds, installs and inspects that library, and `jh esp` builds
 and revalidates ESP-IDF firmware. `jh compile` builds the firmware of a VS
-Code project, or only plans or configures that build.
+Code project, or only plans or configures that build. `jh serial list` lists
+serial ports with their USB identity, and `jh monitor` runs the persistent
+serial monitor of the VS Code tasks; see
+[Serial ports and monitor](#serial-ports-and-monitor).
 
 Prepare the pinned host dependencies explicitly before configuring:
 
@@ -203,6 +206,71 @@ Clients may pass `--json --json-version 1`. An unsupported major gives
 supported result envelope. Omitting the option selects major 1. Within a
 major, clients must ignore unknown fields; existing field meanings and types
 are stable. A breaking change requires a new major.
+
+## Serial ports and monitor
+
+`jh serial list` lists the ports the VS Code runtime chooses from: on Linux
+the existing `/dev/ttyACM*` and `/dev/ttyUSB*` devices, with their
+`/dev/serial/by-id` names and USB metadata from sysfs, and on Windows the
+`COMn` ports. Linux entries whose names are not UTF-8 are skipped, and so is
+a directory that cannot be read. It reads metadata only and opens no port.
+`--identity-json`
+takes the project USB identity object (`usbVid`, `usbPid`, `usbManufacturer`,
+`usbProduct`, `usbSerialNumber`, `usbInterface`, `usbLocation`, `byIdHint`)
+and reports how each port matches it. The `--json` result has
+`command: "serial.list"`, `platform` and a `ports` array. Each port has
+`port`, `platform`, `aliases`, the known USB fields (`vid`, `pid`,
+`serialNumber`, `manufacturer`, `product`, `interface`, `location`, `hwid`,
+`description`, `platformIdentity`), `identityStatus` (`verified`, `mismatch`,
+`missing-metadata` or `not-configured`), `identityScore`, `identityReason` and
+`verifiedForProject`.
+
+`jh monitor` is the persistent serial monitor that the `monitor` actions of
+`jh-vscode` start. It prints the lines a port sends until Ctrl+C. After a
+disconnect or an upload it waits for the device and reconnects. It writes no
+JSON result. The preferred port is `--port`; without it, `uploadPort` in
+`.vscode/jaszczurhal.local.json` of the `--project` directory, otherwise the
+first of `jaszczurhal.uploadPort`, `persistentSerialMonitor.port` and
+`serial.port` set in its `.vscode/settings.json`.
+
+- Without `--follow-identity`, the monitor opens the preferred port when it
+  exists and otherwise waits for it. Without a preferred port, it opens the
+  first listed port of the `--mode` class: `pico` (Raspberry Pi USB devices
+  other than the debug probe, the default), `probe` (Raspberry Pi Debug Probe),
+  `esp` (Espressif USB) or `any`.
+- With `--follow-identity` and an identity from `--identity-json` or
+  `--identity-token`, the monitor opens the preferred port only when it
+  matches that identity. Otherwise it opens the single matching port, and it
+  waits while no port or several ports match.
+
+A busy port with `--lock-policy wait`, the default, is reported with the
+processes that hold it, and the monitor tries again every second. `replace-own`,
+also spelled `replace-any`, replaces only the JaszczurHAL monitor of the same
+project and port, verified by its ownership marker. It asks that monitor to
+release the port and terminates it if the same process still runs after 2 s.
+Other holders are never stopped. Linux finds the holders with `fuser` and
+`lsof`; on Windows only the PID of a verified marker is known.
+
+While a port is open, the monitor keeps an ownership marker with its PID and
+process start identity below `jaszczurhal-monitor` in the temporary directory,
+in the format of `vscode/runtime/monitor/ownership.py`. `jh-vscode upload`
+uses the marker to ask the monitor to release the port; on Linux SIGUSR1 has
+the same effect. The monitor then waits until the project's
+`.vscode/.jh-upload-in-progress` marker disappears and reconnects.
+
+The monitor locks the port exclusively, sets DTR, clears RTS and, on Linux,
+clears HUPCL so that closing the port does not reset the board. It waits
+0.2 s and discards pending input. Like `serial.readline()`, it ends a line
+when LF arrives or no byte comes for 0.5 s, and also after 1 MiB. CRLF and CR
+inside a line break it like LF, invalid UTF-8 becomes U+FFFD and empty lines
+are skipped. On a Windows console the
+text is written as UTF-16, independently of the console code page.
+
+Ctrl+C prints `Done.` and exits with 0, as does a monitor replaced by another
+JaszczurHAL monitor. Invalid arguments exit with 2, and other failures exit
+with a nonzero code and a diagnostic on stderr. SIGTERM and SIGHUP end the
+process without removing its marker. The next monitor or upload removes the
+marker after checking that the process has ended.
 
 ## Hardware configuration
 
