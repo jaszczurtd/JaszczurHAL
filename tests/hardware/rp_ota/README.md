@@ -93,9 +93,10 @@ pass the selected device's IP to `--broadcast`. The CDC status response
 includes and the verifier checks the assembly name, current IPv4 address,
 target, runtime and OTA boot state, plus the live `clk_sys`, requested and
 effective gSPI rates, 16.8 divider, selected PIO timing program, KV boot count
-and LittleFS mount/format state. The
-verifier creates signed A/B containers in the artifact directory and
-leaves the device in stable image A after proving rollback from image B.
+and LittleFS mount/format state. The verifier discovers and uploads with
+`jh ota discover` and `jh ota upload`, the client used by VS Code. It saves
+the signed A/B containers in the artifact directory and leaves the device in
+stable image A after proving rollback from image B.
 
 `hal_ota_begin()` also publishes the configured hostname through mDNS. While
 the probe is connected, verify the responder independently with, for example,
@@ -130,9 +131,10 @@ hardware verification uses the managed Python executable and accepts a COM
 port such as `--port COM3`.
 
 If the test network differs from the network selected during initial setup,
-re-run the helper with explicit `--interface` and `--network`. If
-limited-broadcast discovery is blocked but the device IP is known, use a
-unicast discovery destination:
+re-run the helper with explicit `--interface` and `--network`. Without
+`--broadcast`, discovery uses the broadcast address of each host interface. If
+broadcast discovery is blocked but the device IP is known, use a unicast
+discovery destination:
 
 ```sh
 python3 tests/hardware/rp_ota/verify_ota.py \

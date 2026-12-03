@@ -1,10 +1,18 @@
+#ifndef _WIN32
+#define _POSIX_C_SOURCE 200809L /* link, fsync, O_DIRECTORY */
+#endif
 #include "jh_process_support.h"
+#include "jh_json_digest.h"
 #include "jh_json_file.h"
 #include <jb/filesystem.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #ifndef _WIN32
+#include <errno.h>
+#include <fcntl.h>
 #include <pwd.h>
+#include <sys/file.h>
 #include <unistd.h>
 #endif
 #ifdef _WIN32
@@ -25,12 +33,11 @@ static hal_status_t wide_text(const wchar_t *wide, jb_string_t *out) {
     status = HAL_EPROTO;
   return status;
 }
-#endif
 
-hal_status_t jh_process_path_normcase(const char *path, jb_string_t *out) {
-  if (path == NULL || out == NULL)
-    return HAL_EINVAL;
-#ifdef _WIN32
+/* The NUL-terminated UTF-16 form of a UTF-8 path in *out, released with
+ * free() by the caller. */
+static hal_status_t wide_path(const char *path, wchar_t **out) {
+  *out = NULL;
   const int count =
       MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, NULL, 0);
   if (count == 0)
@@ -38,9 +45,24 @@ hal_status_t jh_process_path_normcase(const char *path, jb_string_t *out) {
   wchar_t *wide = malloc((size_t)count * sizeof *wide);
   if (wide == NULL)
     return HAL_ENOMEM;
-  hal_status_t status = HAL_EPROTO;
   if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, wide,
-                          count) == count) {
+                          count) != count) {
+    free(wide);
+    return HAL_EPROTO;
+  }
+  *out = wide;
+  return HAL_OK;
+}
+#endif
+
+hal_status_t jh_process_path_normcase(const char *path, jb_string_t *out) {
+  if (path == NULL || out == NULL)
+    return HAL_EINVAL;
+#ifdef _WIN32
+  wchar_t *wide = NULL;
+  hal_status_t status = wide_path(path, &wide);
+  if (status == HAL_OK) {
+    status = HAL_EPROTO;
     for (wchar_t *ch = wide; *ch != L'\0'; ++ch)
       if (*ch == L'/')
         *ch = L'\\';
@@ -294,5 +316,255 @@ hal_status_t jh_process_scratch(jb_temp_dir_t **out, jh_failure_t *failure) {
                               jh_span(": cannot create scratch directory: "),
                               jh_span(hal_status_to_string(status))));
   jb_string_destroy(&parent);
+  return status;
+}
+
+#ifdef _WIN32
+static hal_status_t windows_status(DWORD error) {
+  switch (error) {
+  case ERROR_FILE_NOT_FOUND:
+  case ERROR_PATH_NOT_FOUND:
+    return HAL_ENOENT;
+  case ERROR_ACCESS_DENIED:
+  case ERROR_WRITE_PROTECT:
+    return HAL_EPERM;
+  case ERROR_SHARING_VIOLATION:
+  case ERROR_LOCK_VIOLATION:
+    return HAL_EBUSY;
+  case ERROR_NOT_ENOUGH_MEMORY:
+  case ERROR_OUTOFMEMORY:
+    return HAL_ENOMEM;
+  case ERROR_NOT_SAME_DEVICE:
+  case ERROR_NOT_SUPPORTED:
+    return HAL_EUNSUPPORTED;
+  default:
+    return HAL_EIO;
+  }
+}
+
+/* Move from to path unless an entry exists there. */
+static hal_status_t publish_entry(const char *from, const char *path,
+                                  bool *created) {
+  wchar_t *source = NULL, *destination = NULL;
+  hal_status_t status = wide_path(from, &source);
+  if (status == HAL_OK)
+    status = wide_path(path, &destination);
+  if (status == HAL_OK) {
+    if (MoveFileExW(source, destination, MOVEFILE_WRITE_THROUGH))
+      *created = true;
+    else {
+      const DWORD error = GetLastError();
+      if (error != ERROR_ALREADY_EXISTS && error != ERROR_FILE_EXISTS)
+        status = windows_status(error);
+    }
+  }
+  free(destination);
+  free(source);
+  return status;
+}
+#else
+static hal_status_t errno_status(int error) {
+  switch (error) {
+  case ENOENT:
+  case ENOTDIR:
+    return HAL_ENOENT;
+  case EACCES:
+  case EPERM:
+  case EROFS:
+    return HAL_EPERM;
+  case ENOMEM:
+    return HAL_ENOMEM;
+  case ENAMETOOLONG:
+    return HAL_EOVERFLOW;
+  case EXDEV:
+  case EMLINK:
+  case ENOLCK:
+  case ENOTSUP:
+#if EOPNOTSUPP != ENOTSUP
+  case EOPNOTSUPP:
+#endif
+    return HAL_EUNSUPPORTED;
+  default:
+    return HAL_EIO;
+  }
+}
+
+/* Link from to path unless an entry exists there; flush the new entry of a
+ * created path, as jb_file_write_atomic flushes its parent directory. */
+static hal_status_t publish_entry(const char *from, const char *path,
+                                  bool *created) {
+  if (link(from, path) != 0)
+    return errno == EEXIST ? HAL_OK : errno_status(errno);
+  *created = true;
+  jb_string_t parent = {0};
+  jh_failure_t failure;
+  jh_failure_init(&failure);
+  hal_status_t status = jb_string_init(&parent, jb_heap_allocator());
+  if (status == HAL_OK)
+    status = jh_path_parent(path, &parent, &failure);
+  if (status == HAL_OK) {
+    const int directory =
+        open(jb_string_data(&parent), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (directory < 0)
+      status = errno_status(errno);
+    else {
+      if (fsync(directory) != 0)
+        status = errno_status(errno);
+      if (close(directory) != 0 && status == HAL_OK)
+        status = errno_status(errno);
+    }
+  }
+  jb_string_destroy(&parent);
+  jh_failure_destroy(&failure);
+  return status;
+}
+#endif
+
+hal_status_t jh_process_publish_new(const char *path, const void *data,
+                                    size_t length, bool *created) {
+  if (path == NULL || *path == '\0' || (data == NULL && length != 0) ||
+      created == NULL)
+    return HAL_EINVAL;
+  *created = false;
+#ifdef _WIN32
+  const unsigned long process = GetCurrentProcessId();
+#else
+  const unsigned long process = (unsigned long)getpid();
+#endif
+  char suffix[40];
+  (void)snprintf(suffix, sizeof suffix, ".%lu.jh-new", process);
+  jb_string_t staged = {0};
+  hal_status_t status = jb_string_init(&staged, jb_heap_allocator());
+  jh_put(&staged, &status, path);
+  jh_put(&staged, &status, suffix);
+  bool changed = false;
+  if (status == HAL_OK)
+    status = jb_file_write_atomic(jb_string_data(&staged), data, length, false,
+                                  &changed);
+  if (status == HAL_OK) {
+    status = publish_entry(jb_string_data(&staged), path, created);
+    /* A link leaves the staged name; a move consumed it. */
+    const hal_status_t removed = jb_fs_remove(jb_string_data(&staged), false);
+    if (status == HAL_OK && removed != HAL_OK && removed != HAL_ENOENT)
+      status = removed;
+  }
+  jb_string_destroy(&staged);
+  return status;
+}
+
+struct jh_process_directory_lock {
+#ifdef _WIN32
+  HANDLE mutex;
+#else
+  int descriptor;
+#endif
+};
+
+#ifdef _WIN32
+#define JH_DIRECTORY_MUTEX "Global\\jh-directory-"
+/* The prefix, 64 hex digits and the terminator. */
+#define JH_DIRECTORY_MUTEX_CHARS (sizeof JH_DIRECTORY_MUTEX + 64u)
+
+/* JH_DIRECTORY_MUTEX and the SHA-256 of the resolved, case-folded directory,
+ * so every spelling of one directory names the same mutex in every session. */
+static hal_status_t mutex_name(const char *directory,
+                               wchar_t name[JH_DIRECTORY_MUTEX_CHARS]) {
+  jb_string_t resolved = {0}, folded = {0};
+  hal_status_t status = jb_string_init(&resolved, jb_heap_allocator());
+  if (status == HAL_OK)
+    status = jb_string_init(&folded, jb_heap_allocator());
+  jb_fs_info_t info = {0};
+  if (status == HAL_OK)
+    status = jb_fs_status(directory, true, &info);
+  if (status == HAL_OK && info.kind != JB_FS_DIRECTORY)
+    status = HAL_ENOENT;
+  if (status == HAL_OK)
+    status = jh_resolved_path(directory, &resolved);
+  if (status == HAL_OK)
+    status = jh_process_path_normcase(jb_string_data(&resolved), &folded);
+  if (status == HAL_OK) {
+    char digest[65];
+    jh_sha256_data_hex(jb_string_data(&folded), jb_string_size(&folded),
+                       digest);
+    size_t length = 0;
+    for (const char *ch = JH_DIRECTORY_MUTEX; *ch != '\0'; ++ch)
+      name[length++] = (wchar_t)*ch;
+    for (const char *ch = digest; *ch != '\0'; ++ch)
+      name[length++] = (wchar_t)*ch;
+    name[length] = L'\0';
+  }
+  jb_string_destroy(&folded);
+  jb_string_destroy(&resolved);
+  return status;
+}
+#endif
+
+hal_status_t jh_process_lock_directory(const char *directory,
+                                       jh_process_directory_lock_t **out) {
+  if (directory == NULL || *directory == '\0' || out == NULL || *out != NULL)
+    return HAL_EINVAL;
+  jh_process_directory_lock_t *lock = malloc(sizeof *lock);
+  if (lock == NULL)
+    return HAL_ENOMEM;
+#ifdef _WIN32
+  wchar_t name[JH_DIRECTORY_MUTEX_CHARS];
+  hal_status_t status = mutex_name(directory, name);
+  lock->mutex = NULL;
+  while (status == HAL_OK) {
+    lock->mutex = CreateMutexW(NULL, FALSE, name);
+    if (lock->mutex == NULL) {
+      /* A mutex that a process with other rights created, for example of
+       * another user, denies access until that process closes it. */
+      if (GetLastError() != ERROR_ACCESS_DENIED)
+        status = windows_status(GetLastError());
+      else
+        Sleep(10);
+      continue;
+    }
+    /* An abandoned mutex belonged to a process that ended while holding it. */
+    const DWORD waited = WaitForSingleObject(lock->mutex, INFINITE);
+    if (waited != WAIT_OBJECT_0 && waited != WAIT_ABANDONED) {
+      status = windows_status(GetLastError());
+      (void)CloseHandle(lock->mutex);
+      lock->mutex = NULL;
+    }
+    break;
+  }
+#else
+  hal_status_t status = HAL_OK;
+  lock->descriptor = open(directory, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+  if (lock->descriptor < 0)
+    status = errno_status(errno);
+  while (status == HAL_OK && flock(lock->descriptor, LOCK_EX) != 0)
+    if (errno != EINTR)
+      status = errno == EBADF || errno == EINVAL ? HAL_EUNSUPPORTED
+                                                 : errno_status(errno);
+  if (status != HAL_OK && lock->descriptor >= 0)
+    (void)close(lock->descriptor);
+#endif
+  if (status != HAL_OK) {
+    free(lock);
+    return status;
+  }
+  *out = lock;
+  return HAL_OK;
+}
+
+hal_status_t jh_process_unlock_directory(jh_process_directory_lock_t **lock) {
+  if (lock == NULL || *lock == NULL)
+    return HAL_OK;
+  hal_status_t status = HAL_OK;
+#ifdef _WIN32
+  if (!ReleaseMutex((*lock)->mutex))
+    status = windows_status(GetLastError());
+  if (!CloseHandle((*lock)->mutex) && status == HAL_OK)
+    status = windows_status(GetLastError());
+#else
+  /* Closing the only descriptor releases the lock. */
+  if (close((*lock)->descriptor) != 0)
+    status = errno_status(errno);
+#endif
+  free(*lock);
+  *lock = NULL;
   return status;
 }

@@ -1,5 +1,6 @@
 #include "hal/network/hal_udp.h"
 #include "jh_ota_discovery.h"
+#include <jb/array.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -24,6 +25,8 @@ static void test_parser(void) {
          "preserve response fields");
 
   static const char *const invalid[] = {
+      "JHOTA DISCOVER 1", /* The host's own broadcast query. */
+      " JHOTA 1 node rp2040 8266 1024 5 1",
       "JHOTA 2 node rp2040 8266 1024 5 1",
       "JHOTA  1 node rp2040 8266 1024 5 1",
       "JHOTA 1 node rp2040 08266 1024 5 1",
@@ -36,7 +39,7 @@ static void test_parser(void) {
       "JHOTA 1 node rp2040 8266 1024 5 1\r",
       "JHOTA 1 no\033de rp2040 8266 1024 5 1",
       "JHOTA 1 node rp2040 8266 1024 5 1 "};
-  for (size_t i = 0; i < sizeof invalid / sizeof invalid[0]; ++i)
+  for (size_t i = 0; i < COUNTOF(invalid); ++i)
     expect(!jh_ota_discovery_parse(invalid[i], strlen(invalid[i]), &parsed),
            invalid[i]);
 
@@ -80,7 +83,7 @@ static bool answer_query(void *user) {
       "JHOTA 1 zeta rp2040 8266 1024 1 1",
       "JHOTA 1 alpha esp32s3 8267 2048 4 0\n",
       "JHOTA 1 zeta rp2040 8266 1024 2 0\r\n"};
-  for (size_t i = 0; i < sizeof responses / sizeof responses[0]; ++i)
+  for (size_t i = 0; i < COUNTOF(responses); ++i)
     expect(hal_udp_socket_sendto_ex(server->socket, responses[i],
                                     strlen(responses[i]), &client,
                                     &bytes) == HAL_OK,

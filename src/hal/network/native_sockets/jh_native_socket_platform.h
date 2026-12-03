@@ -36,6 +36,8 @@
 #endif
 #include <winsock2.h>
 #include <ws2tcpip.h>
+
+#include <mswsock.h> /* SIO_UDP_CONNRESET */
 #define JH_NATIVE_SOCKETS_WINSOCK 1
 #elif defined(HAL_NETWORK_BACKEND_HOST)
 /* The JaszczurHAL include root continues these lookups to the system headers
@@ -392,6 +394,23 @@ static inline void jh_native_prepare_bind(jh_native_fd_t fd, bool listener) {
   if (listener) {
     (void)setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &enable, sizeof(enable));
   }
+#endif
+}
+
+/**
+ * Keep the ICMP port unreachable of an earlier datagram from failing the next
+ * receive of a UDP socket. Winsock reports it as WSAECONNRESET also on an
+ * unconnected socket; POSIX and lwIP report ICMP errors only on connected
+ * sockets.
+ */
+static inline void jh_native_prepare_datagram(jh_native_fd_t fd) {
+#if defined(JH_NATIVE_SOCKETS_WINSOCK)
+  BOOL report = FALSE;
+  DWORD returned = 0;
+  (void)WSAIoctl(fd, SIO_UDP_CONNRESET, &report, (DWORD)sizeof(report), NULL, 0,
+                 &returned, NULL, NULL);
+#else
+  (void)fd;
 #endif
 }
 

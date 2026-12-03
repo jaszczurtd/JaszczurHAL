@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import re
+import subprocess
 import sys
 import time
 
@@ -18,13 +19,13 @@ ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import fixture_hardware  # noqa: E402
+import project_config  # noqa: E402
 from vscode.runtime.serial_io import (  # noqa: E402
     open_serial_port,
     read_line,
     serial_error_types,
 )
 
-RUNTIME_PATH = ROOT / "vscode" / "runtime" / "jh_vscode.py"
 ARTIFACT_SCRIPT_PATH = ROOT / "scripts" / "rp_ota_artifacts.py"
 HAL_OK = 1
 HAL_ENOENT = -6
@@ -33,6 +34,7 @@ BOOT_TRIAL = 2
 LOCAL_SECRETS = Path(__file__).with_name("ota_test_secrets.h")
 FIXTURE_DIR = Path(__file__).resolve().parent
 BUILD_DIR = ROOT / ".build" / "hardware" / "rp_ota"
+PASSWORD_ENV = "JH_OTA_HARDWARE_PASSWORD"
 
 STATUS_PATTERN = re.compile(rb"^JHOTA-HW1 (.+)\n$")
 CONFIRM_PATTERN = re.compile(rb"^JHOTA-CONFIRM status=(-?\d+)\n$")
@@ -128,20 +130,62 @@ def reboot(path: str) -> None:
         pass
 
 
+def jh_ota(arguments: list[str], password: str | None = None):
+    """Exit code and JSON result of `jh ota`, the client VS Code uses."""
+    environment = dict(os.environ)
+    if password is not None:
+        environment[PASSWORD_ENV] = password
+        arguments = [*arguments, "--password-env", PASSWORD_ENV]
+    result = subprocess.run(
+        [project_config.jh_executable(), "ota", *arguments, "--json"],
+        env=environment,
+        capture_output=True,
+        check=False,
+    )
+    try:
+        return result.returncode, json.loads(result.stdout)
+    except ValueError as error:
+        raise RuntimeError(
+            f"jh ota {arguments[0]} gave no result (exit {result.returncode}): "
+            f"{result.stderr.decode('utf-8', 'replace').strip()}"
+        ) from error
+
+
+def upload(
+    device: dict, image: Path, target: str, password: str, signed: Path | None = None
+) -> tuple[int, dict]:
+    """Sign @p image with @p password and upload it to the discovered device;
+    the signed container is kept in @p signed when given."""
+    command = [
+        "upload", "--file", str(image), "--target", target,
+        "--host", device["address"], "--port", str(device["port"]),
+        "--slot-size", str(device["slotSize"]),
+    ]
+    if signed is not None:
+        command += ["--output", str(signed)]
+    return jh_ota(command, password)
+
+
 def wait_for_device(
-    runtime,
     target: str,
     hostname: str,
     port: int,
-    broadcast: str,
+    broadcast: str | None,
     timeout_s: float,
 ):
     deadline = time.monotonic() + timeout_s
     last_matches = []
+    command = [
+        "discover", "--port", str(port),
+        "--timeout-ms", str(int(min(1.0, timeout_s) * 1000)),
+    ]
+    if broadcast:
+        command += ["--host", broadcast]
     while time.monotonic() < deadline:
-        devices = runtime.discover_ota_devices(
-            port, broadcast, timeout_s=min(1.0, timeout_s)
-        )
+        status, result = jh_ota(command)
+        if status != 0:
+            raise RuntimeError(f"OTA discovery failed: {result.get('message')}")
+        devices = result["devices"]
         last_matches = [
             device
             for device in devices
@@ -234,7 +278,10 @@ def main() -> int:
     )
     parser.add_argument("--password-env", default="JH_OTA_TEST_PASSWORD")
     parser.add_argument("--ota-port", type=int, default=8266)
-    parser.add_argument("--broadcast", default="255.255.255.255")
+    parser.add_argument(
+        "--broadcast",
+        help="discovery destination (default: the broadcast address of each interface)",
+    )
     parser.add_argument("--timeout", type=float, default=60.0)
     parser.add_argument(
         "--status-only",
@@ -301,7 +348,6 @@ def main() -> int:
         return 0
 
     password = ota_password(args.password_env)
-    runtime = load_module("jh_vscode_runtime", RUNTIME_PATH)
     artifacts = load_module("rp_ota_artifacts", ARTIFACT_SCRIPT_PATH)
     binary = args.artifact_dir / "firmware.bin"
     template = args.artifact_dir / "firmware.ota"
@@ -339,11 +385,7 @@ def main() -> int:
     artifacts.package_ota(
         binary, image_b, args.target, program_offset, generation_b, "hw-B"
     )
-    container_a = runtime.sign_ota_container(image_a, password, signed_a)
-    container_b = runtime.sign_ota_container(image_b, password, signed_b)
-
     device = wait_for_device(
-        runtime,
         args.target,
         expected_hostname,
         args.ota_port,
@@ -351,13 +393,10 @@ def main() -> int:
         args.timeout,
     )
     before_wrong_password = state_identity(ready)
-    wrong_password_rejected = False
-    try:
-        runtime.upload_ota_container(device, container_a, f"wrong-{password}")
-    except (OSError, RuntimeError, TimeoutError):
-        wrong_password_rejected = True
+    status, result = upload(device, image_a, args.target, f"wrong-{password}")
+    wrong_password_rejected = status != 0 and result.get("status") == "HAL_EAUTH"
     if not wrong_password_rejected:
-        raise RuntimeError("device accepted an OTA invitation with a wrong password")
+        raise RuntimeError(f"device did not refuse a wrong OTA password: {result}")
     after_wrong_password = query_status(args.port, args.timeout)
     if state_identity(after_wrong_password) != before_wrong_password:
         raise RuntimeError(
@@ -366,14 +405,15 @@ def main() -> int:
         )
 
     device = wait_for_device(
-        runtime,
         args.target,
         expected_hostname,
         args.ota_port,
         args.broadcast,
         args.timeout,
     )
-    runtime.upload_ota_container(device, container_a, password)
+    status, result = upload(device, image_a, args.target, password, signed_a)
+    if status != 0:
+        raise RuntimeError(f"upload of image A failed: {result}")
     trial_a = wait_for_status(
         args.port,
         args.timeout,
@@ -394,14 +434,15 @@ def main() -> int:
     validate_storage(stable_a, allow_format=False)
 
     device = wait_for_device(
-        runtime,
         args.target,
         expected_hostname,
         args.ota_port,
         args.broadcast,
         args.timeout,
     )
-    runtime.upload_ota_container(device, container_b, password)
+    status, result = upload(device, image_b, args.target, password, signed_b)
+    if status != 0:
+        raise RuntimeError(f"upload of image B failed: {result}")
     trial_b = wait_for_status(
         args.port,
         args.timeout,
@@ -415,18 +456,14 @@ def main() -> int:
     # During a trial the staging slot holds the rollback copy, so the device
     # must refuse a new image and keep its state.
     device = wait_for_device(
-        runtime,
         args.target,
         expected_hostname,
         args.ota_port,
         args.broadcast,
         args.timeout,
     )
-    trial_upload_rejected = False
-    try:
-        runtime.upload_ota_container(device, container_a, password)
-    except (OSError, RuntimeError, TimeoutError):
-        trial_upload_rejected = True
+    status, trial_upload = upload(device, image_a, args.target, password)
+    trial_upload_rejected = status != 0
     if not trial_upload_rejected:
         raise RuntimeError("device accepted an OTA upload during a trial boot")
     after_trial_upload = query_status(args.port, args.timeout)
@@ -461,7 +498,6 @@ def main() -> int:
         raise RuntimeError(f"automatic rollback failed: {rolled_back}")
 
     recovered_device = wait_for_device(
-        runtime,
         args.target,
         expected_hostname,
         args.ota_port,
@@ -479,6 +515,10 @@ def main() -> int:
                 "device": recovered_device,
                 "wrongPassword": {
                     "rejected": wrong_password_rejected,
+                    "stateUnchanged": True,
+                },
+                "trialUpload": {
+                    "status": trial_upload.get("status"),
                     "stateUnchanged": True,
                 },
                 "trialA": state_identity(trial_a),

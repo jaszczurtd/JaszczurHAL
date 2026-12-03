@@ -5,8 +5,14 @@
 uploads, trial boot, a refused upload during the trial, rollback of an
 unconfirmed image, confirmation, and the return to the first image. The board
 needs its native USB cable and a WiFi network; the host needs Python with
-`pyserial` and must accept the OTA callback on TCP/8266 and discovery replies
-on UDP/8266 (see the firewall section of [OTAWorkflow.md](../../../doc/en/OTAWorkflow.md)).
+`pyserial`, the `jh` tool prepared by `./runmefirst.sh`, and must accept the
+OTA callback on TCP/8266 and discovery replies on UDP/8266 (see the firewall
+section of [OTAWorkflow.md](../../../doc/en/OTAWorkflow.md)).
+
+The verifier finds the board with `jh ota discover` and installs image B and
+the final image A with `jh ota upload`, the client used by VS Code. The faulty
+uploads need control over each protocol step, so the verifier sends them
+itself.
 
 The firmware joins the network as `jh-ota-esp32s3`, starts the OTA service on
 UDP/8266 and answers single-byte commands on the debug serial port: `S`

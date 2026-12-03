@@ -240,7 +240,7 @@ Ustawienia w obiekcie `ota` sterują działaniem narzędzia po stronie hosta:
 | `passwordEnv` | Nazwa zmiennej środowiskowej hosta zawierającej hasło OTA. Ma pierwszeństwo przed `ota.password`. |
 | `password` | Hasło wpisane bezpośrednio w manifeście, przeznaczone wyłącznie do prac deweloperskich. Nie używaj go w manifeście produktu przechowywanym w repozytorium. |
 | `allowEmptyPassword` | Jawna wartość `true` zezwala na puste hasło. Domyślnie host takie hasła odrzuca. Nie włączaj tej opcji na wdrożonych urządzeniach. |
-| `broadcast` | Adres docelowy pakietów służących do wykrywania urządzeń. Wartość domyślna to `255.255.255.255`. Na hostach z wieloma interfejsami często pewniej działa adres rozgłoszeniowy konkretnej podsieci, na przykład `192.168.2.255`, albo bezpośredni adres urządzenia. |
+| `broadcast` | Adres docelowy pakietów służących do wykrywania urządzeń. Domyślnie host wysyła zapytanie na adres rozgłoszeniowy każdego aktywnego interfejsu IPv4 z obsługą rozgłaszania: adres podany dla interfejsu przez system albo, gdy go brak, adres rozgłoszeniowy podsieci (adres OR odwrócona maska). Na `255.255.255.255` wysyła je tylko wtedy, gdy nie udało się wysłać żadnego takiego zapytania. Pomija interfejsy pętli zwrotnej i punkt-punkt oraz prefiksy /31 i /32. Aby ograniczyć wykrywanie do jednej sieci, podaj adres rozgłoszeniowy podsieci, na przykład `192.168.2.255`, albo bezpośredni adres urządzenia. |
 | `host` | Stały adres IPv4 urządzenia lub nazwa hosta, którą można rozwiązać. Podczas wgrywania pozwala pominąć wykrywanie rozgłoszeniowe, a polecenie wykrywania kieruje zapytanie bezpośrednio do urządzenia. Ustawienie nadaje się do automatyzacji i sieci z routingiem. Opcja `--host` w wierszu poleceń zastępuje tę wartość przy pojedynczym wywołaniu. |
 
 Nadaj unikalne nazwy hosta urządzeniom, które mogą działać jednocześnie. Wykrywanie uwzględnia również platformę wybraną w konfiguracji projektu. Gdy pasuje kilka urządzeń, wybierz właściwe interaktywnie albo ustaw jego adres w `ota.host`. Automatyczne wgrywanie wymaga jednoznacznego wyboru.
@@ -453,7 +453,7 @@ Kompilacja RP z włączonym OTA tworzy następujące pliki:
 | `firmware.bin` | Binarny obraz aplikacji zlinkowany pod adres slotu programu. |
 | `firmware.ota` | Niepodpisany i nieszyfrowany kontener OTA. Zawiera identyfikator targetu, przesunięcie ładowania, generację, wersję, SHA-256 danych obrazu oraz CRC nagłówka, ale nie hasło. |
 | `firmware.uf2` | Scalony obraz programu rozruchowego instalującego aktualizację i aplikacji, przeznaczony do pierwszej instalacji lub odzyskiwania przez USB. |
-| `firmware.signed.ota` | Artefakt tworzony podczas wgrywania przez `upload-ota`; nadal nie jest szyfrowany i zwykle znajduje się poniżej `buildDir`. |
+| `firmware.signed.ota` | Artefakt zapisywany podczas wgrywania przez `upload-ota` poniżej `buildDir`; nadal nie jest szyfrowany. Bezpośrednie wywołanie `jh ota upload` zapisuje go tylko z opcją `--output`. |
 
 Kontener v1 zaczyna się od 160-bajtowego nagłówka zapisanego w porządku
 little-endian:
@@ -538,8 +538,10 @@ Jeśli znasz adres urządzenia, możesz pominąć wykrywanie:
 `jh ota discover` i automatycznie wybiera urządzenie tylko wtedy, gdy dokładnie
 jeden wynik pasuje do aktywnego targetu i skonfigurowanej nazwy hosta. Adapter
 przekazuje obraz i urządzenie do `jh ota upload`. To polecenie podpisuje
-kontener RP, zapisuje `firmware.signed.ota`, wykonuje AUTH2, jeśli urządzenie
-go wymaga, i czeka na zaakceptowanie obrazu.
+kontener RP, wykonuje AUTH2, jeśli urządzenie go wymaga, i czeka na
+zaakceptowanie obrazu. Dla RP adapter przekazuje też `--output`, więc
+podpisany kontener zostaje zapisany jako `firmware.signed.ota` poniżej
+`buildDir`.
 
 Aby wysłać gotowy obraz bezpośrednio, uruchom polecenie z JaszczurHAL.
 Wcześniej ustaw hasło w zmiennej `OTA_PASSWORD`.
@@ -549,7 +551,8 @@ scripts/jh ota upload --file firmware.ota --target rp2040 \
   --host 192.168.2.200 --password-env OTA_PASSWORD
 ```
 
-Dla ESP-IDF podaj plik BIN aplikacji i jej target. Jeśli urządzenie zostało
+Bez `--output <signed.ota>` podpisany kontener RP zostaje wysłany, ale nie
+jest zapisywany. Dla ESP-IDF podaj plik BIN aplikacji i jej target. Jeśli urządzenie zostało
 wykryte, przekaż jego `slotSize` jako `--slot-size`, aby sprawdzić pojemność
 przed otwarciem połączenia. Dodaj `--json`, aby odczytać wynik wgrania.
 

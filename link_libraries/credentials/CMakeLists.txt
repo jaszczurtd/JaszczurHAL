@@ -13,7 +13,11 @@ if(NOT EXISTS "${CREDENTIALS_PROJECT_DIR}/config/CredentialsData.local.h" OR
 endif()
 
 if(DEFINED PICO_PLATFORM)
-    include("${CREDENTIALS_JASZCZURHAL_ROOT}/third_party/pico-sdk/pico_sdk_init.cmake")
+    # jh passes the Pico SDK that the HAL library build would use.
+    if(NOT EXISTS "${PICO_SDK_PATH}/pico_sdk_init.cmake")
+        message(FATAL_ERROR "Pico SDK not found at '${PICO_SDK_PATH}'; build this recipe with jh library build --credentials")
+    endif()
+    include("${PICO_SDK_PATH}/pico_sdk_init.cmake")
 endif()
 
 project(Credentials LANGUAGES C CXX)

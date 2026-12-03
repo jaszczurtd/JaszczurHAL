@@ -885,25 +885,63 @@ package kind (`board` or `device-tree`) and, for a device tree package,
 ### Credentials
 
 `jh credentials configure --project <path>` creates the missing local
-configuration files from the public examples. Add `--template <path>` to
-install a new copy from a consumer's public template. Installation refuses
-an existing destination. `--test` uses the public test fixtures and refuses
-existing local configuration files.
-In-place configuration uses `config/.jh-configure.lock` when it creates
-files. Add the lock file to your project's Git ignore rules.
+configuration files from the public examples. It reads every example before
+it creates the first file, and it never replaces a file: one that appears
+meanwhile, for example saved by an editor, stays as it is. On Linux each file
+appears through a hard link, so the project needs a file system with hard
+links (FAT has none). `--test` uses the public test fixtures and refuses
+existing local configuration files. When such a file appears during the run,
+the command removes the files it created and exits with 2. Two configure runs
+on the same project take turns: the second waits until the first finishes.
+The wait leaves no lock file behind; on Linux it needs a file system with
+directory locks (`flock`). Add
+`--template <path>` to install a new copy from a consumer's public template.
+Installation refuses an existing destination, and a failed installation
+removes the directories it created. An error names the failed step and its
+path.
+
+A consumer test can check its template with
+`cmake -DCREDENTIALS_TEMPLATE=<dir> -P <checkout>/cmake/jh_check_credentials_template.cmake`.
+The script runs this installation with the test fixtures in a scratch
+directory below the working directory and removes it again. It takes jh from
+`JH_EXECUTABLE` or from the bootstrap result that `runmefirst`, a jh-vscode
+build or `scripts/jh` prepared.
 
 `jh library build --root <checkout> --credentials <path> --target <id>`
 uses the firmware toolchain selected by the HAL target registry and writes
 `<path>/build/<target>/libCredentials.a`. The supported targets are RP2040,
 RP2350 Arm, RP2350 RISC-V, STM32G474, ESP32 and ESP32-S3.
-`--build-dir` changes the output directory. Each output directory has a
-`.jh-cmake` tree for one build configuration. To change the target or
-toolchain, use a different output directory or remove that CMake tree.
-The same applies to CMake trees created before configuration tracking.
-`--cmake`, `--ninja`, `--toolchain-bin` and `--host-environment` override tool
-selection. `--dry-run` prints the configure and build argument arrays and
-the archive path as JSON. An archive built with deployment credentials
-contains those values.
+`--build-dir` (or `--output`) changes the output directory; an empty value
+keeps the default, as `--output` does for the HAL library. The command finds
+the tools, the SDK and the compiler before it creates the output directory.
+
+Pico SDK targets use the Pico SDK of a HAL library build: `JH_PICO_SDK_DIR`,
+else `third_party/pico-sdk`. RP2350 RISC-V takes its compiler from
+`--toolchain-bin` or the managed tools first, then from the RISC-V toolchain
+of a library build: `JH_RISCV_TOOLCHAIN_DIR`, else
+`third_party/riscv-toolchain`. Relative values start at the checkout. Like
+the library build, the command checks them with `scripts/ensure_pico_sdk.sh`
+and `scripts/ensure_riscv_toolchain.sh` (on Windows through the component
+manager) before CMake runs.
+
+Each output directory has a `.jh-cmake` tree for one build configuration:
+the target, the tools, the compiler and the Pico SDK path. To change any of
+them, use a different output directory or remove that CMake tree. The same
+applies to CMake trees created before configuration tracking. A Pico SDK
+target tree from a jh that did not record the Pico SDK path does not match
+either, even with the same SDK and compiler: after updating, remove
+`<output>/.jh-cmake` once and the next build configures it again.
+
+`--cmake`, `--ninja` and `--host-environment` name files, and
+`--toolchain-bin` names the directory that holds the compiler of a Pico SDK or
+STM32 target, directly or in `bin/`. A missing one exits with 1 and names the
+option and the path. Without `--cmake`, `--ninja` or `--toolchain-bin` the
+command takes that tool from the record of managed tools
+(`--host-environment`, else `JH_HOST_ENVIRONMENT` or
+`.build/windows/host-environment.json` of the checkout), then from `PATH`.
+`--dry-run` prints the configure and build argument arrays and the archive
+path as JSON, without the SDK checks. An archive built with deployment
+credentials contains those values.
 
 ## ESP-IDF builds
 

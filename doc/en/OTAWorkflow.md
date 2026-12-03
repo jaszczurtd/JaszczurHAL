@@ -224,7 +224,7 @@ The `ota` object controls the host tool:
 | `passwordEnv` | Name of the host environment variable containing the OTA password. This takes precedence over `ota.password`. |
 | `password` | Inline development-only password. Do not use it in a tracked product manifest. |
 | `allowEmptyPassword` | Allows an empty password when explicitly `true`. The default host behavior rejects empty passwords. Do not enable this for deployed devices. |
-| `broadcast` | Discovery destination. The default is `255.255.255.255`; a directed broadcast such as `192.168.2.255`, or a device address for unicast discovery, is often more reliable on multi-interface hosts. |
+| `broadcast` | Discovery destination. By default the host sends a query to the broadcast address of each IPv4 interface that is up and supports broadcast: the address the system reports for it, or the directed broadcast (address OR inverted netmask) when there is none. It falls back to `255.255.255.255` only when no such query can be sent. Loopback and point-to-point interfaces and /31 or /32 prefixes are skipped. Set a directed broadcast such as `192.168.2.255`, or a device address for unicast discovery, to limit discovery to one network. |
 | `host` | Fixed device IPv4 address or resolvable hostname. Upload bypasses broadcast discovery, while the discovery command sends a direct unicast query. It is suitable for automation and routed networks. `--host` on the command line overrides it for one invocation. |
 
 Use a unique hostname per concurrently powered device. Device selection also
@@ -440,7 +440,7 @@ An RP build with OTA enabled produces these files:
 | `firmware.bin` | Raw application image linked into the program slot. |
 | `firmware.ota` | Unsigned plaintext OTA container. It contains target, load offset, generation, version, payload SHA-256 and header CRC, but no password. |
 | `firmware.uf2` | Merged boot applier and application for first installation or USB recovery. |
-| `firmware.signed.ota` | Upload-time artifact created by `upload-ota`; it is still plaintext and is normally kept below `buildDir`. |
+| `firmware.signed.ota` | Upload-time artifact that `upload-ota` saves below `buildDir`; it is still plaintext. A direct `jh ota upload` saves it only when given `--output`. |
 
 The v1 container begins with this 160-byte little-endian header:
 
@@ -524,9 +524,10 @@ Or bypass discovery for a known address:
 `upload-ota` builds the project and finds the upload artifact. It uses
 `jh ota discover` and automatically selects a device only when exactly one
 result matches the active target and configured hostname. The adapter passes
-the image and device to `jh ota upload`, which signs an RP container, saves
-`firmware.signed.ota`, completes AUTH2 when the device requires it, and waits
-for the device to accept the image.
+the image and device to `jh ota upload`, which signs an RP container, completes
+AUTH2 when the device requires it, and waits for the device to accept the
+image. For RP the adapter also passes `--output`, so the signed container is
+saved as `firmware.signed.ota` below `buildDir`.
 
 To send a previously built image directly, run this from JaszczurHAL with the
 password already set in `OTA_PASSWORD`:
@@ -536,6 +537,7 @@ scripts/jh ota upload --file firmware.ota --target rp2040 \
   --host 192.168.2.200 --password-env OTA_PASSWORD
 ```
 
+Without `--output <signed.ota>` the signed RP container is sent but not saved.
 For ESP-IDF, pass the application BIN and its target. When uploading a
 discovered device, use its `slotSize` as `--slot-size` to check capacity before
 opening the connection. Add `--json` for the acceptance result.

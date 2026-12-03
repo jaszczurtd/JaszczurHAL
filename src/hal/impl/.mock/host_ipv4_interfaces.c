@@ -2,6 +2,8 @@
 #define _DEFAULT_SOURCE
 #endif
 
+#include "hal/impl/.mock/host_ipv4_interfaces.h"
+
 #include "hal/core/jh_endian.h"
 #include "hal/network/hal_net.h"
 
@@ -30,27 +32,45 @@ typedef struct {
   void *context;
 } ipv4_visitor_t;
 
-static hal_status_t visit_address(const ipv4_visitor_t *visitor,
-                                  unsigned long flags, uint32_t address,
-                                  uint32_t netmask, uint32_t broadcast) {
-  if ((flags & IFF_UP) == 0u || address == 0u) {
+hal_status_t
+jh_host_ipv4_visit_entry(const jh_host_ipv4_entry_t *entry,
+                         hal_net_ipv4_interface_visitor_t interfaces,
+                         hal_net_ipv4_broadcast_visitor_t broadcasts,
+                         void *context) {
+  if (!entry->up || entry->address == 0u) {
     return HAL_OK;
   }
-  if (visitor->address_and_mask != NULL) {
-    const hal_net_ipv4_interface_t entry = {address, netmask};
-    return visitor->address_and_mask(&entry, visitor->context);
+  if (interfaces != NULL) {
+    const hal_net_ipv4_interface_t item = {entry->address, entry->netmask};
+    return interfaces(&item, context);
   }
-  const unsigned long broadcast_flags =
-      IFF_BROADCAST | IFF_LOOPBACK | JH_IFF_POINT_TO_POINT;
-  if ((flags & broadcast_flags) != IFF_BROADCAST || broadcast == 0u ||
-      ~netmask <= 1u) {
+  if (!entry->broadcast || entry->loopback || entry->point_to_point ||
+      ~entry->netmask <= 1u) {
     return HAL_OK;
   }
+  const uint32_t reported = entry->reported_broadcast;
   hal_net_endpoint_t endpoint = {0};
   endpoint.family = HAL_NET_AF_INET;
   endpoint.addr_len = HAL_NET_IPV4_ADDR_LEN;
-  jh_store_be32(endpoint.addr, broadcast);
-  return visitor->broadcast(&endpoint, visitor->context);
+  jh_store_be32(endpoint.addr, reported != 0u && reported != entry->address
+                                   ? reported
+                                   : entry->address | ~entry->netmask);
+  return broadcasts(&endpoint, context);
+}
+
+static hal_status_t visit_address(const ipv4_visitor_t *visitor,
+                                  unsigned long flags, uint32_t address,
+                                  uint32_t netmask, uint32_t broadcast) {
+  const jh_host_ipv4_entry_t entry = {
+      .address = address,
+      .netmask = netmask,
+      .reported_broadcast = broadcast,
+      .up = (flags & IFF_UP) != 0u,
+      .broadcast = (flags & IFF_BROADCAST) != 0u,
+      .loopback = (flags & IFF_LOOPBACK) != 0u,
+      .point_to_point = (flags & JH_IFF_POINT_TO_POINT) != 0u};
+  return jh_host_ipv4_visit_entry(&entry, visitor->address_and_mask,
+                                  visitor->broadcast, visitor->context);
 }
 
 #ifdef _WIN32
@@ -88,8 +108,9 @@ static hal_status_t visit_interfaces(SOCKET socket,
         ipv4_host_order(&item->iiAddress.AddressIn.sin_addr);
     const uint32_t netmask =
         ipv4_host_order(&item->iiNetmask.AddressIn.sin_addr);
-    status = visit_address(visitor, item->iiFlags, address, netmask,
-                           address | ~netmask);
+    /* iiBroadcastAddress usually holds 255.255.255.255, so the mask gives
+     * the directed broadcast. */
+    status = visit_address(visitor, item->iiFlags, address, netmask, 0u);
   }
   free(list);
   return status;
@@ -127,12 +148,11 @@ static hal_status_t visit_ipv4(const ipv4_visitor_t *visitor) {
     const struct sockaddr_in *netmask =
         (const struct sockaddr_in *)item->ifa_netmask;
     uint32_t broadcast = 0u;
-    if (visitor->broadcast != NULL && (item->ifa_flags & IFF_BROADCAST) != 0u &&
+    if ((item->ifa_flags & IFF_BROADCAST) != 0u &&
         item->ifa_broadaddr != NULL &&
         item->ifa_broadaddr->sa_family == AF_INET) {
-      const struct sockaddr_in *destination =
-          (const struct sockaddr_in *)item->ifa_broadaddr;
-      broadcast = ipv4_host_order(&destination->sin_addr);
+      broadcast = ipv4_host_order(
+          &((const struct sockaddr_in *)item->ifa_broadaddr)->sin_addr);
     }
     status = visit_address(visitor, item->ifa_flags,
                            ipv4_host_order(&address->sin_addr),

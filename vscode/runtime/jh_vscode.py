@@ -4,17 +4,14 @@
 from __future__ import annotations
 
 import argparse
-import binascii
 import errno
 import hashlib
-import hmac
 import importlib
 import json
 import os
 import re
 import shutil
 import signal
-import socket
 import struct
 import subprocess
 import tempfile
@@ -695,17 +692,22 @@ def cmake_program(config: dict[str, Any]) -> str:
 
 
 def cmake_process_environment() -> dict[str, str] | None:
+    """The environment of build processes on a native Windows host: the tool
+    directories lead PATH, and the managed buildRoot, which jh compile accepts
+    with or without tools, becomes JH_MANAGED_BUILD_ROOT. None when the host
+    environment provides neither."""
     tools = resolved_windows_tools()
-    if not tools:
+    build_root = load_windows_host_environment().get("buildRoot")
+    managed = isinstance(build_root, str) and bool(build_root)
+    if not tools and not managed:
         return None
-    host_environment = load_windows_host_environment()
     environment = os.environ.copy()
-    directories = [str(Path(path).parent) for path in tools.values()]
-    environment["PATH"] = os.pathsep.join(
-        [*dict.fromkeys(directories), environment.get("PATH", "")]
-    )
-    build_root = host_environment.get("buildRoot")
-    if isinstance(build_root, str) and build_root:
+    if tools:
+        directories = [str(Path(path).parent) for path in tools.values()]
+        environment["PATH"] = os.pathsep.join(
+            [*dict.fromkeys(directories), environment.get("PATH", "")]
+        )
+    if managed:
         environment["JH_MANAGED_BUILD_ROOT"] = str(Path(build_root).expanduser())
     return environment
 
@@ -4248,91 +4250,6 @@ def upload_uf2_artifact(
     return 0
 
 
-def parse_ota_discovery_response(payload: bytes, address: tuple[str, int]) -> dict[str, Any] | None:
-    try:
-        fields = ota_control_line(payload).split(" ")
-    except RuntimeError:
-        return None
-    if len(fields) != 8 or fields[:2] != ["JHOTA", "1"]:
-        return None
-    decimal_fields = fields[4:8]
-    if any(
-        re.fullmatch(r"0|[1-9][0-9]*", field) is None
-        for field in decimal_fields
-    ):
-        return None
-    try:
-        port = int(fields[4])
-        slot_size = int(fields[5])
-        generation = int(fields[6])
-        mode = int(fields[7])
-    except ValueError:
-        return None
-    if (
-        not (1 <= port <= 65535)
-        or not (1 <= slot_size <= 0xFFFFFFFF)
-        or not (0 <= generation <= 0xFFFFFFFF)
-        or not (0 <= mode <= 4)
-    ):
-        return None
-    return {
-        "address": address[0],
-        "hostname": fields[2],
-        "target": fields[3],
-        "port": port,
-        "slotSize": slot_size,
-        "generation": generation,
-        "bootMode": mode,
-    }
-
-
-def bind_ota_discovery_socket(udp: socket.socket, reply_port: int) -> None:
-    """Receive discovery replies on the fixed OTA host port when it is free.
-
-    A device answers a broadcast query from its own unicast address. A
-    stateful host firewall does not relate that reply to the broadcast query
-    and admits it only through a rule for its destination port, which
-    scripts/configure_ota_firewall.py opens next to the TCP callback. A busy,
-    reserved or zero port falls back to an ephemeral one, which still
-    receives the reply to a unicast query.
-    """
-    if 0 < reply_port <= 65535:
-        try:
-            udp.bind(("", reply_port))
-            return
-        except OSError as exc:
-            if exc.errno not in (errno.EADDRINUSE, errno.EACCES):
-                raise
-    udp.bind(("", 0))
-
-
-def discover_ota_devices(
-    port: int,
-    broadcast: str,
-    timeout_s: float = 1.0,
-    reply_port: int = DEFAULT_OTA_LISTEN_PORT,
-) -> list[dict[str, Any]]:
-    devices: dict[tuple[str, int], dict[str, Any]] = {}
-    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
-        udp.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
-        bind_ota_discovery_socket(udp, reply_port)
-        udp.settimeout(0.1)
-        udp.sendto(b"JHOTA DISCOVER 1", (broadcast, port))
-        deadline = time.monotonic() + timeout_s
-        while time.monotonic() < deadline:
-            try:
-                payload, address = udp.recvfrom(512)
-            except socket.timeout:
-                continue
-            device = parse_ota_discovery_response(payload, address)
-            if device is not None:
-                devices[(device["address"], device["port"])] = device
-    return sorted(
-        devices.values(),
-        key=lambda device: (device["hostname"], device["address"], device["port"]),
-    )
-
-
 def resolved_ota_config(config: dict[str, Any]) -> dict[str, Any]:
     ota = config.get("ota")
     return dict(ota) if isinstance(ota, dict) else {}
@@ -4351,76 +4268,6 @@ def ota_password(ota: dict[str, Any]) -> str:
             raise ValueError(f"OTA password environment variable is not set: {env_name}")
         return value
     return str(ota.get("password") or "")
-
-
-def ota_auth2_tag(
-    password: str,
-    command: int,
-    tcp_port: int,
-    image_size: int,
-    image_md5: str,
-    device_nonce: str,
-    client_nonce: str,
-) -> str:
-    """Bind an OTA password proof to the exact invitation and both nonces."""
-    if (
-        command not in (0, 100)
-        or not 1 <= tcp_port <= 65535
-        or not 1 <= image_size <= 0xFFFFFFFF
-    ):
-        raise ValueError("invalid OTA AUTH2 invitation")
-    for name, value, length in (
-        ("image MD5", image_md5, 32),
-        ("device nonce", device_nonce, 32),
-        ("client nonce", client_nonce, 32),
-    ):
-        if len(value) != length or any(
-            character not in "0123456789abcdefABCDEF" for character in value
-        ):
-            raise ValueError(f"invalid OTA AUTH2 {name}")
-    password_md5 = hashlib.md5(password.encode("utf-8")).hexdigest()
-    transcript = (
-        f"JHOTA-AUTH-2:{command}:{tcp_port}:{image_size}:"
-        f"{image_md5.lower()}:{device_nonce.lower()}:{client_nonce.lower()}"
-    ).encode("ascii")
-    return hmac.new(
-        password_md5.encode("ascii"), transcript, hashlib.sha256
-    ).hexdigest()
-
-
-def ota_control_line(payload: bytes) -> str:
-    """Decode one exact OTA UDP control line."""
-    try:
-        text = payload.decode("ascii", errors="strict")
-    except UnicodeDecodeError as exc:
-        raise RuntimeError("device returned a non-ASCII OTA response") from exc
-    if text.endswith("\r\n"):
-        text = text[:-2]
-    elif text.endswith("\n"):
-        text = text[:-1]
-    if (
-        not text
-        or text != text.strip()
-        or "\r" in text
-        or "\n" in text
-        or "\0" in text
-        or any(
-            ord(character) < 0x20 or ord(character) > 0x7E
-            for character in text
-        )
-    ):
-        raise RuntimeError("device returned an invalid OTA control line")
-    return text
-
-
-def ota_acknowledged_bytes(payload: bytes, remaining: int) -> int:
-    """Parse one positive, bounded decimal OTA TCP acknowledgement."""
-    if remaining <= 0 or re.fullmatch(rb"[1-9][0-9]*\n", payload) is None:
-        raise RuntimeError("invalid OTA byte acknowledgement")
-    acknowledged = int(payload[:-1])
-    if acknowledged > remaining:
-        raise RuntimeError("invalid OTA byte acknowledgement")
-    return acknowledged
 
 
 def print_ota_devices(devices: list[dict[str, Any]], *, as_json: bool) -> None:
@@ -4535,23 +4382,6 @@ def esp_idf_ota_image(
     return application, image
 
 
-def sign_ota_container(source: Path, password: str, output: Path) -> bytes:
-    container = bytearray(source.read_bytes())
-    if len(container) <= 160 or container[:8] != b"JHOTA1\r\n":
-        raise ValueError(f"{source}: invalid JaszczurHAL OTA container")
-    version, header_size = struct.unpack_from("<HH", container, 8)
-    payload_size = struct.unpack_from("<I", container, 20)[0]
-    if version != 1 or header_size != 160 or len(container) != header_size + payload_size:
-        raise ValueError(f"{source}: unsupported OTA container shape")
-    if hashlib.sha256(container[header_size:]).digest() != bytes(container[32:64]):
-        raise ValueError(f"{source}: payload SHA-256 mismatch")
-    key = hashlib.md5(password.encode("utf-8")).hexdigest().encode("ascii") if password else b""
-    container[96:128] = hmac.new(key, container[:96], hashlib.sha256).digest()
-    struct.pack_into("<I", container, header_size - 4, binascii.crc32(container[: header_size - 4]) & 0xFFFFFFFF)
-    output.write_bytes(container)
-    return bytes(container)
-
-
 def choose_ota_device(
     devices: list[dict[str, Any]],
     config: dict[str, Any],
@@ -4585,119 +4415,6 @@ def choose_ota_device(
         if 1 <= selected <= len(candidates):
             return candidates[selected - 1]
     return None
-
-
-def upload_ota_container(
-    device: dict[str, Any],
-    container: bytes,
-    password: str,
-    listen_port: int = DEFAULT_OTA_LISTEN_PORT,
-) -> None:
-    if not 0 <= listen_port <= 65535:
-        raise ValueError("OTA TCP listen port must be in range 0..65535")
-    if not container or len(container) > 0xFFFFFFFF:
-        raise ValueError("OTA image size must be in range 1..4294967295")
-    device_port = int(device["port"])
-    if not 1 <= device_port <= 65535:
-        raise ValueError("OTA device UDP port must be in range 1..65535")
-    udp_address = (str(device["address"]), device_port)
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as server:
-        server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        server.bind(("", listen_port))
-        server.listen(1)
-        server.settimeout(8.0)
-        tcp_port = server.getsockname()[1]
-        invitation = (
-            f"0 {tcp_port} {len(container)} {hashlib.md5(container).hexdigest()}\n"
-        ).encode("ascii")
-        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
-            udp.bind(("", 0))
-            udp.settimeout(5.0)
-            udp.connect(udp_address)
-            expected_peer = str(udp.getpeername()[0])
-            udp.send(invitation)
-            try:
-                response = udp.recv(256)
-            except socket.timeout as exc:
-                raise TimeoutError(
-                    "timed out waiting for the OTA invitation response"
-                ) from exc
-            text = ota_control_line(response)
-            challenge = re.fullmatch(r"AUTH2 ([0-9a-fA-F]{32})", text)
-            if challenge is not None:
-                nonce = challenge.group(1)
-                client_nonce = os.urandom(16).hex()
-                image_md5 = hashlib.md5(container).hexdigest()
-                digest = ota_auth2_tag(
-                    password,
-                    0,
-                    tcp_port,
-                    len(container),
-                    image_md5,
-                    nonce,
-                    client_nonce,
-                )
-                udp.send(f"201 {client_nonce} {digest}\n".encode("ascii"))
-                try:
-                    response = udp.recv(256)
-                except socket.timeout as exc:
-                    raise TimeoutError(
-                        "timed out waiting for the OTA authentication response"
-                    ) from exc
-                text = ota_control_line(response)
-                if text != "OK":
-                    raise RuntimeError(
-                        f"device rejected OTA authentication: {text}"
-                    )
-            elif text.startswith("AUTH2"):
-                raise RuntimeError("device returned an invalid OTA AUTH2 challenge")
-            elif text.startswith("AUTH"):
-                raise RuntimeError(
-                    "device requested obsolete OTA authentication; AUTH2 is required"
-                )
-            elif password:
-                if text == "OK":
-                    raise RuntimeError(
-                        "device skipped AUTH2 while an OTA password is configured"
-                    )
-                raise RuntimeError(
-                    f"device did not complete required OTA AUTH2: {text}"
-                )
-            elif text != "OK":
-                raise RuntimeError(f"device rejected OTA invitation: {text}")
-
-        try:
-            connection, peer = server.accept()
-        except socket.timeout as exc:
-            raise TimeoutError(
-                "timed out waiting for the device's OTA TCP connection"
-            ) from exc
-        if peer[0] != expected_peer:
-            connection.close()
-            raise RuntimeError(
-                "OTA TCP peer differs from the authenticated UDP endpoint"
-            )
-        with connection:
-            connection.settimeout(8.0)
-            reader = connection.makefile("rb")
-            sent = 0
-            while sent < len(container):
-                chunk = container[sent : sent + 1024]
-                connection.sendall(chunk)
-                acknowledged = 0
-                while acknowledged < len(chunk):
-                    line = reader.readline(32)
-                    if not line:
-                        raise RuntimeError("device closed OTA connection during transfer")
-                    acknowledged += ota_acknowledged_bytes(
-                        line, len(chunk) - acknowledged
-                    )
-                sent += len(chunk)
-                print(f"\rOTA {sent}/{len(container)} bytes", end="", flush=True)
-            final = reader.read(3)
-            if final != b"OK":
-                raise RuntimeError(f"device did not confirm OTA completion: {final!r}")
-        print(f"\nOTA image accepted by {peer[0]}; device is rebooting.")
 
 
 def command_upload_ota(args: argparse.Namespace) -> int:

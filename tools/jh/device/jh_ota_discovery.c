@@ -1,6 +1,7 @@
 #include "jh_ota_discovery.h"
 #include "hal/network/hal_udp.h"
 #include "hal/system/hal_system.h"
+#include <jb/array.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -44,8 +45,8 @@ bool jh_ota_discovery_parse(const char *payload, size_t length,
       return false;
     line[i] = (char)c;
     if (c == ' ') {
-      if (count == sizeof fields / sizeof fields[0] || i == 0 ||
-          i + 1 == length || payload[i - 1] == ' ')
+      if (count == COUNTOF(fields) || i == 0 || i + 1 == length ||
+          payload[i - 1] == ' ')
         return false;
       line[i] = '\0';
       fields[count++] = &line[i + 1];
@@ -53,10 +54,9 @@ bool jh_ota_discovery_parse(const char *payload, size_t length,
   }
   line[length] = '\0';
   uint32_t port, slot, generation, mode;
-  if (count != sizeof fields / sizeof fields[0] ||
-      strcmp(fields[0], "JHOTA") != 0 || strcmp(fields[1], "1") != 0 ||
-      !decimal(fields[4], UINT16_MAX, &port) || port == 0 ||
-      !decimal(fields[5], UINT32_MAX, &slot) || slot == 0 ||
+  if (count != COUNTOF(fields) || strcmp(fields[0], "JHOTA") != 0 ||
+      strcmp(fields[1], "1") != 0 || !decimal(fields[4], UINT16_MAX, &port) ||
+      port == 0 || !decimal(fields[5], UINT32_MAX, &slot) || slot == 0 ||
       !decimal(fields[6], UINT32_MAX, &generation) ||
       !decimal(fields[7], 4u, &mode))
     return false;
@@ -151,9 +151,10 @@ listen_for_devices(hal_udp_socket_t socket,
       *operation = "OTA discovery canceled";
       return HAL_ECANCELED;
     }
-    const uint32_t elapsed = hal_millis() - start;
-    if (elapsed >= options->timeout_ms)
+    const uint32_t now = hal_millis();
+    if (hal_elapsed_u32(now, start, options->timeout_ms))
       return HAL_OK;
+    const uint32_t elapsed = now - start;
     if (elapsed >= next_query) {
       *operation = "cannot send OTA discovery request";
       const hal_status_t status =

@@ -405,6 +405,9 @@ hal_status_t bind_token(NativeSocket *token, SocketKind kind,
   if (status == HAL_OK) {
     if (!already_bound) {
       jh_native_prepare_bind(descriptor, kind == SocketKind::kTcpListener);
+      if (kind == SocketKind::kUdp) {
+        jh_native_prepare_datagram(descriptor);
+      }
     }
     if (jh_native_bind(descriptor, reinterpret_cast<sockaddr *>(&address),
                        address_length) != 0) {

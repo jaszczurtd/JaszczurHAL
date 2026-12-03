@@ -26,6 +26,10 @@ check_host_udp_failed_bind(hal_udp_socket_t socket,
 extern "C" void check_host_udp_broadcast(hal_udp_socket_t socket,
                                          const hal_net_endpoint_t *destination);
 extern "C" void test_host_ipv4_interfaces(void);
+extern "C" void test_host_ipv4_entry_broadcast_address(void);
+extern "C" void
+check_host_udp_unreachable_peer(hal_udp_socket_t socket,
+                                const hal_net_endpoint_t *closed);
 
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
@@ -541,8 +545,9 @@ void test_udp_datagram_round_trip_reports_sender(void) {
                         hal_udp_socket_recvfrom_ex(second, small, sizeof(small),
                                                    &sender, 50u, &received));
   check_host_udp_broadcast(first, &destination);
-  hal_udp_socket_close(first);
   hal_udp_socket_close(second);
+  check_host_udp_unreachable_peer(first, &destination);
+  hal_udp_socket_close(first);
 }
 
 void test_resolver_handles_names_literals_and_capacity(void) {
@@ -950,6 +955,7 @@ int main(void) {
   RUN_TEST(test_tcp_listener_address_in_use_and_rebind_after_close);
   RUN_TEST(test_udp_datagram_round_trip_reports_sender);
   RUN_TEST(test_host_ipv4_interfaces);
+  RUN_TEST(test_host_ipv4_entry_broadcast_address);
   RUN_TEST(test_same_address_compares_family_bytes_and_scope);
   RUN_TEST(test_resolver_handles_names_literals_and_capacity);
   RUN_TEST(test_http_server_answers_on_loopback_address);

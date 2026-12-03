@@ -148,6 +148,8 @@ typedef hal_status_t (*hal_net_ipv4_broadcast_visitor_t)(
 /**
  * @brief Visit broadcast addresses of active host IPv4 interfaces.
  *
+ * Each interface gives the broadcast address the system reports for it, or
+ * the directed broadcast (address OR inverted netmask) when there is none.
  * Loopback, point-to-point and /31 or /32 networks are skipped. The visitor
  * can receive the same address from more than one interface.
  * @param visitor Callback, required.

@@ -74,6 +74,14 @@ def write_json(path: Path, data: dict) -> None:
     path.write_text(json.dumps(data, indent=4) + "\n", encoding="utf-8")
 
 
+def copy_library(directory: Path) -> None:
+    """A fresh copy of the library fixture, without the IDE or build state an
+    editor or a build may have left next to its tracked files."""
+    if directory.exists():
+        shutil.rmtree(directory)
+    shutil.copytree(LIBRARY, directory, ignore=shutil.ignore_patterns(".vscode", ".build"))
+
+
 def labels(builds: list) -> list[str]:
     return sorted(f"{build.assembly}:{build.variant.id if build.variant else 'base'}" for build in builds)
 
@@ -264,9 +272,7 @@ class Workflow(unittest.TestCase):
 
     def test_an_esp_assembly_builds_in_its_own_tree(self) -> None:
         directory = WORK / "esp project"
-        if directory.exists():
-            shutil.rmtree(directory)
-        shutil.copytree(LIBRARY, directory)
+        copy_library(directory)
         (directory / ".vscode").mkdir()
         write_json(directory / ".vscode" / "jaszczurhal.project.json",
                    {"project": "esp", "module": "app", "toolchain": "cmake"})
@@ -280,9 +286,7 @@ class Workflow(unittest.TestCase):
 
     def test_esp_builds_take_the_project_headers_and_archives(self) -> None:
         directory = WORK / "esp inputs project"
-        if directory.exists():
-            shutil.rmtree(directory)
-        shutil.copytree(LIBRARY, directory)
+        copy_library(directory)
         (directory / ".vscode").mkdir()
         cache = {"JH_EXTRA_INCLUDES": "${project}/inc;${project}/more inc",
                  "JH_LINK_LIBRARIES": "${project}/lib/libsecret.a"}
@@ -308,9 +312,7 @@ class Workflow(unittest.TestCase):
 
     def test_a_target_overlay_build_dir_is_the_base(self) -> None:
         directory = WORK / "esp overlay project"
-        if directory.exists():
-            shutil.rmtree(directory)
-        shutil.copytree(LIBRARY, directory)
+        copy_library(directory)
         data = json.loads((directory / "device_tree.json").read_text(encoding="utf-8"))
         data["assemblies"]["esp32s3-zero-b"] = data["assemblies"]["esp32s3-zero"]
         (directory / "device_tree.json").write_text(json.dumps(data, indent=2), encoding="utf-8")

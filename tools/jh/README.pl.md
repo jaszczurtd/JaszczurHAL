@@ -909,25 +909,65 @@ pakietu (`board` albo `device-tree`), a dla pakietu z device tree także
 ### Credentials
 
 `jh credentials configure --project <ścieżka>` tworzy brakujące pliki
-lokalne na podstawie publicznych przykładów. Dodaj `--template <ścieżka>`,
-aby zainstalować nową kopię z publicznego szablonu konsumenta. Instalacja
-odmawia, jeśli katalog docelowy istnieje. Opcja `--test` używa publicznych
-danych testowych i odmawia, jeśli istnieją lokalne pliki konfiguracji.
-Przy tworzeniu plików w istniejącej instalacji polecenie używa blokady
-`config/.jh-configure.lock`. Dodaj plik blokady do reguł ignorowania w Git.
+lokalne na podstawie publicznych przykładów. Najpierw odczytuje wszystkie
+przykłady, a dopiero potem tworzy pierwszy plik. Nigdy nie zastępuje pliku:
+taki, który pojawi się w międzyczasie, np. zapisany przez edytor, zostaje bez
+zmian. Na Linuksie każdy plik powstaje przez twarde dowiązanie (hard link),
+więc projekt musi leżeć w systemie plików, który je obsługuje (FAT ich nie
+ma). Opcja `--test` używa publicznych danych testowych i odmawia, jeśli
+istnieją lokalne pliki konfiguracji. Gdy taki plik pojawi się w trakcie,
+polecenie usuwa pliki, które samo utworzyło, i kończy się kodem 2. Dwa
+wywołania configure dla tego samego projektu nie działają naraz: drugie czeka,
+aż pierwsze się skończy. Oczekiwanie nie zostawia pliku blokady; na Linuksie
+wymaga systemu plików z blokadami katalogów (`flock`). Dodaj
+`--template <ścieżka>`, aby zainstalować nową kopię z publicznego szablonu
+konsumenta. Instalacja odmawia, jeśli katalog docelowy istnieje, a nieudana
+instalacja usuwa utworzone przez siebie katalogi. Komunikat błędu podaje
+nieudany krok i jego ścieżkę.
+
+Test konsumenta może sprawdzić jego szablon poleceniem
+`cmake -DCREDENTIALS_TEMPLATE=<katalog> -P <checkout>/cmake/jh_check_credentials_template.cmake`.
+Skrypt wykonuje tę instalację z danymi testowymi w katalogu tymczasowym pod
+katalogiem roboczym i potem go usuwa. Program jh bierze z `JH_EXECUTABLE`
+albo z wyniku bootstrapu, który przygotował `runmefirst`, build jh-vscode lub
+`scripts/jh`.
 
 `jh library build --root <checkout> --credentials <ścieżka> --target <id>`
 wybiera toolchain firmware z rejestru targetów HAL i zapisuje
 `<ścieżka>/build/<target>/libCredentials.a`. Obsługuje RP2040, RP2350 Arm,
-RP2350 RISC-V, STM32G474, ESP32 i ESP32-S3. `--build-dir` zmienia katalog
-wyjściowy. Każdy katalog wyjściowy zawiera drzewo `.jh-cmake` dla jednej
-konfiguracji builda. Przy zmianie targetu lub toolchaina użyj innego
-katalogu wyjściowego albo usuń to drzewo CMake. Ta sama zasada obowiązuje
-dla drzew CMake utworzonych przed wprowadzeniem kontroli konfiguracji.
-Opcje `--cmake`, `--ninja`,
-`--toolchain-bin` i `--host-environment` zmieniają wybór narzędzi.
-`--dry-run` wypisuje w JSON tablice argumentów obu poleceń i ścieżkę
-archiwum. Archiwum zbudowane z poświadczeniami instalacji zawiera te wartości.
+RP2350 RISC-V, STM32G474, ESP32 i ESP32-S3. `--build-dir` (albo `--output`)
+zmienia katalog wyjściowy; pusta wartość zostawia domyślny, tak jak `--output`
+przy bibliotece HAL. Polecenie znajduje narzędzia, SDK i kompilator, zanim
+utworzy katalog wyjściowy.
+
+Targety Pico SDK używają tego samego Pico SDK co build biblioteki HAL:
+`JH_PICO_SDK_DIR`, a bez tej zmiennej `third_party/pico-sdk`. RP2350 RISC-V
+szuka kompilatora najpierw w `--toolchain-bin` i w zarządzanych narzędziach,
+a potem w toolchainie RISC-V buildu biblioteki: `JH_RISCV_TOOLCHAIN_DIR`, a bez
+tej zmiennej `third_party/riscv-toolchain`. Ścieżki względne liczą się od
+checkoutu. Tak jak build biblioteki, polecenie sprawdza je przed
+uruchomieniem CMake skryptami `scripts/ensure_pico_sdk.sh`
+i `scripts/ensure_riscv_toolchain.sh` (na Windows przez menedżer komponentów).
+
+Każdy katalog wyjściowy zawiera drzewo `.jh-cmake` dla jednej konfiguracji
+builda: targetu, narzędzi, kompilatora i ścieżki Pico SDK. Przy zmianie
+któregokolwiek z nich użyj innego katalogu wyjściowego albo usuń to drzewo
+CMake. Ta sama zasada obowiązuje dla drzew CMake utworzonych przed
+wprowadzeniem kontroli konfiguracji. Drzewo targetu Pico SDK z wersji jh,
+która nie zapisywała ścieżki Pico SDK, też nie pasuje, nawet przy tym samym
+SDK i kompilatorze. Po aktualizacji usuń raz `<output>/.jh-cmake`, a następny
+build skonfiguruje je od nowa.
+
+`--cmake`, `--ninja` i `--host-environment` wskazują pliki, a
+`--toolchain-bin` katalog z kompilatorem targetu Pico SDK lub STM32,
+bezpośrednio albo w podkatalogu `bin/`. Brak wskazanej ścieżki kończy
+polecenie kodem 1 z komunikatem, który podaje opcję i ścieżkę. Bez `--cmake`,
+`--ninja` albo `--toolchain-bin` polecenie bierze dane narzędzie z rekordu
+zarządzanych narzędzi (`--host-environment`, a bez tej opcji
+`JH_HOST_ENVIRONMENT` albo `.build/windows/host-environment.json` checkoutu),
+a potem z `PATH`. `--dry-run` wypisuje w JSON tablice argumentów obu poleceń
+i ścieżkę archiwum, bez sprawdzania SDK. Archiwum zbudowane z poświadczeniami
+instalacji zawiera te wartości.
 
 ## Kompilacje ESP-IDF
 

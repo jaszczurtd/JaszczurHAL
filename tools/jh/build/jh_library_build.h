@@ -59,6 +59,28 @@ hal_status_t jh_library_build(const jh_library_build_options_t *options,
                               jh_library_build_result_t *result,
                               jh_failure_t *failure);
 
+/** The Pico SDK checkout a Pico SDK library build uses: options->sdk_dir,
+ * else JH_PICO_SDK_DIR, else <root>/third_party/pico-sdk; a relative path
+ * starts at the checkout. With prepare, scripts/ensure_pico_sdk.sh (the
+ * component manager on Windows) then checks it, as before a library build.
+ * Reads root, base, sdk_dir, log_to_stderr, canceled and cancel_context of
+ * options; out must be initialized. A failed check passes on the exit code
+ * of the child process. */
+hal_status_t jh_library_pico_sdk(const jh_library_build_options_t *options,
+                                 bool prepare, jb_string_t *out,
+                                 jh_failure_t *failure);
+
+/** The RISC-V toolchain root of a Pico SDK library build for a RISC-V
+ * target: options->toolchain, else JH_RISCV_TOOLCHAIN_DIR, else
+ * <root>/third_party/riscv-toolchain; a relative path starts at the
+ * checkout. With prepare, scripts/ensure_riscv_toolchain.sh installs or
+ * checks it. Reads options and out as jh_library_pico_sdk does, with
+ * toolchain in place of sdk_dir. */
+hal_status_t
+jh_library_riscv_toolchain(const jh_library_build_options_t *options,
+                           bool prepare, jb_string_t *out,
+                           jh_failure_t *failure);
+
 /** Install the library package of build_dir into prefix with
  * `cmake --install` (cmake of PATH), forwarding its output as
  * jh_library_build does, and require prefix/lib/libJaszczurHAL.a. A build

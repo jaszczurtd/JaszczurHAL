@@ -3,10 +3,13 @@ cmake_minimum_required(VERSION 3.22)
 # board registry (read here with string(JSON), independent of jh), the build
 # directory key of a device tree library, the selection and output errors of
 # library build that stop before any process or write, library install
-# without CMake install rules and library inspect of a package fixture.
-# Building real libraries needs the SDKs: the library-* stages of the gate.
-if(NOT EXISTS "${JH}" OR NOT IS_DIRECTORY "${JH_HAL_SOURCE}/boards")
-  message(FATAL_ERROR "jh_library needs JH and JH_HAL_SOURCE")
+# without CMake install rules and library inspect of a package fixture, and
+# Credentials setup and builds with a fixture recipe and dummy compilers;
+# JH_COMPONENT_STUB stands in for the component manager. Building real
+# libraries needs the SDKs: the library-* stages of the gate.
+if(NOT EXISTS "${JH}" OR NOT IS_DIRECTORY "${JH_HAL_SOURCE}/boards" OR
+   NOT EXISTS "${JH_COMPONENT_STUB}")
+  message(FATAL_ERROR "jh_library needs JH, JH_HAL_SOURCE and JH_COMPONENT_STUB")
 endif()
 include("${CMAKE_CURRENT_LIST_DIR}/cli_helpers.cmake")
 # contains() for messages that name paths: jh writes \ on Windows.
@@ -174,6 +177,76 @@ contains("${stderr}" "--library-only cannot be combined with --example" "example
 invoke(1 library build --root "${root}" --target rp2040 --picotool-build-dir "${root}/tests/picotool")
 contains_path("${stderr}" "picotool build output must be inside ${root}/.build" "picotool output")
 
+# The library launchers under scripts/ check the target's provider with jh
+# target facts and start jh library build with the options their runner reads:
+# the last value of an option wins, a repeated flag counts once, -D values keep
+# their order and spaces, and options the runner ignores stay out. A stub jh
+# records that command line instead of building.
+if(NOT CMAKE_HOST_WIN32)
+  set(launch_record "${JH_WORK}/launch argv.txt")
+  set(launch_stub "${JH_WORK}/bin/jh launch stub")
+  set(launch_out "${JH_WORK}/launch out ż")
+  file(WRITE "${launch_stub}" [=[#!/bin/sh
+if [ "$1" = library ]; then
+  printf '%s\n' "$@" > "$JH_TEST_LAUNCH_RECORD"
+  exit 0
+fi
+exec "$JH_TEST_LAUNCH_JH" "$@"
+]=])
+  file(CHMOD "${launch_stub}" PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE)
+  set(saved_executable "$ENV{JH_EXECUTABLE}")
+  set(saved_executable_root "$ENV{JH_EXECUTABLE_ROOT}")
+  set(ENV{JH_EXECUTABLE} "${launch_stub}")
+  unset(ENV{JH_EXECUTABLE_ROOT})
+  set(ENV{JH_TEST_LAUNCH_JH} "${JH}")
+  set(ENV{JH_TEST_LAUNCH_RECORD} "${launch_record}")
+  # launch(<script> <exit code> <target> <list of library build options>
+  # <launcher arguments>...)
+  function(launch script expected_code target expected)
+    file(REMOVE "${launch_record}")
+    execute_process(COMMAND "${root}/scripts/${script}" ${ARGN}
+      WORKING_DIRECTORY "${JH_WORK}/cwd" RESULT_VARIABLE code
+      OUTPUT_VARIABLE out ERROR_VARIABLE err ENCODING UTF-8)
+    if(NOT code STREQUAL "${expected_code}")
+      message(FATAL_ERROR "${script} ${ARGN}: expected exit ${expected_code}, got ${code}\n${out}\n${err}")
+    endif()
+    set(stderr "${err}" PARENT_SCOPE)
+    if(NOT expected_code EQUAL 0)
+      if(EXISTS "${launch_record}")
+        message(FATAL_ERROR "${script} ${ARGN} started jh library build")
+      endif()
+      return()
+    endif()
+    set(wanted "library\nbuild\n--root\n${root}\n--target=${target}\n")
+    foreach(option IN LISTS expected)
+      string(APPEND wanted "${option}\n")
+    endforeach()
+    file(READ "${launch_record}" actual)
+    if(NOT actual STREQUAL wanted)
+      message(FATAL_ERROR "${script} ${ARGN} started:\n${actual}\nexpected:\n${wanted}")
+    endif()
+  endfunction()
+  launch(build_link_library.sh 0 rp2040
+    "--board=pico;--output=${launch_out};--jobs=3;--library-only;--define=HAL_TEST_TEXT=two words;--define=HAL_ENABLE_CRC"
+    --target=rp2040 --board picow -D "HAL_TEST_TEXT=two words" --output "${launch_out}"
+    --jobs 3 --library-only --library-only -D HAL_ENABLE_CRC --board pico)
+  # ESP-IDF chooses its own jobs and always links the probe.
+  launch(build_link_library.sh 0 esp32s3
+    "--board=waveshare-esp32-s3-zero;--output=${launch_out};--all-features;--define=HAL_TEST_TEXT=a b"
+    --target esp32s3 --board waveshare-esp32-s3-zero --library-only --jobs 4
+    -D "HAL_TEST_TEXT=a b" -o "${launch_out}" --all-features)
+  launch(build_esp32_lib.sh 0 esp32s3 "--clean" -j 2 --clean)
+  launch(build_stm32_lib.sh 0 stm32g474
+    "--toolchain=${JH_WORK}/tool chain.cmake;--jobs=5;--library-only;--freertos"
+    -j 5 --library-only -t "${JH_WORK}/tool chain.cmake" --freertos)
+  launch(build_esp32_lib.sh 1 rp2040 "" --target rp2040)
+  contains("${stderr}" "Target 'rp2040' is not built with ESP-IDF" "ESP-IDF launcher of an RP target")
+  set(ENV{JH_EXECUTABLE} "${saved_executable}")
+  set(ENV{JH_EXECUTABLE_ROOT} "${saved_executable_root}")
+  unset(ENV{JH_TEST_LAUNCH_JH})
+  unset(ENV{JH_TEST_LAUNCH_RECORD})
+endif()
+
 # Install needs the CMake install rules of a configured build.
 file(MAKE_DIRECTORY "${JH_WORK}/not-configured")
 invoke(2 library install --build-dir "${JH_WORK}/not-configured" --prefix "${JH_WORK}/prefix")
@@ -208,7 +281,14 @@ if(NOT kind STREQUAL "device-tree" OR NOT count EQUAL 3)
   message(FATAL_ERROR "library inspect --json: ${stdout}")
 endif()
 # Credentials setup consumes only the public template, including when the
-# source directory already contains a local configuration and a build.
+# source directory already contains a local configuration and a build. The
+# Credentials checks control every variable that selects a tool or an SDK.
+foreach(variable IN ITEMS JH_PICO_SDK_DIR JH_RISCV_TOOLCHAIN_DIR
+    CREDENTIALS_TOOLCHAIN_BIN RP2040_TOOLCHAIN_BIN STM32_TOOLCHAIN_BIN
+    JH_HOST_ENVIRONMENT JH_WINDOWS_HOST_ENVIRONMENT JH_COMPONENT_PYTHON
+    JH_TEST_COMPONENT_LOG JH_TEST_COMPONENT_EXIT)
+  unset(ENV{${variable}})
+endforeach()
 set(template "${JH_WORK}/Credentials template")
 set(installed "${JH_WORK}/Credentials installation")
 foreach(path IN ITEMS .gitignore Credentials.cpp Credentials.h MacHostMapping.h
@@ -219,6 +299,46 @@ foreach(path IN ITEMS .gitignore Credentials.cpp Credentials.h MacHostMapping.h
 endforeach()
 file(WRITE "${template}/config/CredentialsData.local.h" "private placeholder\n")
 file(WRITE "${template}/build/libCredentials.a" "private archive placeholder\n")
+
+# The template check of consumer builds runs the installation of jh in a
+# scratch directory that it removes again.
+set(saved_executable "$ENV{JH_EXECUTABLE}")
+set(saved_executable_root "$ENV{JH_EXECUTABLE_ROOT}")
+set(ENV{JH_EXECUTABLE} "${JH}")
+unset(ENV{JH_EXECUTABLE_ROOT})
+function(check_template expected_code)
+  execute_process(COMMAND "${CMAKE_COMMAND}" "-DCREDENTIALS_TEMPLATE=${template}"
+      -P "${root}/cmake/jh_check_credentials_template.cmake"
+    WORKING_DIRECTORY "${JH_WORK}/cwd" RESULT_VARIABLE result
+    OUTPUT_VARIABLE out ERROR_VARIABLE err ENCODING UTF-8)
+  if(NOT result STREQUAL "${expected_code}")
+    message(FATAL_ERROR "Credentials template check: expected exit ${expected_code}, got ${result}\n${out}\n${err}")
+  endif()
+  file(GLOB leftovers LIST_DIRECTORIES true "${JH_WORK}/cwd/.jh-credentials-check-*")
+  if(leftovers)
+    message(FATAL_ERROR "The Credentials template check left ${leftovers}")
+  endif()
+  set(stderr "${err}" PARENT_SCOPE)
+endfunction()
+
+# A template without a file the installation copies installs nothing, not
+# even the new parents of its destination, and fails the template check.
+file(RENAME "${template}/README.md" "${template}/README.hidden")
+invoke(1 credentials configure --project "${JH_WORK}/new parent/a b/Credentials"
+  --template "${template}" --test)
+contains("${stderr}" "Expected a regular Credentials template file: " "template without README.md")
+contains("${stderr}" "README.md" "template without README.md")
+if(EXISTS "${JH_WORK}/new parent")
+  message(FATAL_ERROR "A failed Credentials installation left its new parent directories")
+endif()
+check_template(1)
+contains("${stderr}" "jh credentials configure cannot install" "template check without README.md")
+contains("${stderr}" "README.md" "template check without README.md")
+file(RENAME "${template}/README.hidden" "${template}/README.md")
+check_template(0)
+set(ENV{JH_EXECUTABLE} "${saved_executable}")
+set(ENV{JH_EXECUTABLE_ROOT} "${saved_executable_root}")
+
 invoke(0 credentials configure --project "${installed}" --template "${template}" --test)
 file(READ "${installed}/config/CredentialsData.local.h" config)
 file(READ "${installed}/config/MacHostMapping.local.cpp" mapping)
@@ -243,7 +363,37 @@ file(READ "${installed}/config/MacHostMapping.local.cpp" mapping)
 if(NOT current STREQUAL config OR NOT mapping STREQUAL "fixture config/MacHostMapping.example.cpp\n")
   message(FATAL_ERROR "Credentials configure did not preserve partially configured data")
 endif()
+# Configure leaves no lock or staged file in the consumer's config.
+file(GLOB entries RELATIVE "${installed}/config" LIST_DIRECTORIES true "${installed}/config/*")
+list(SORT entries)
+set(expected CredentialsData.example.h CredentialsData.local.h CredentialsData.test.h
+  MacHostMapping.example.cpp MacHostMapping.local.cpp MacHostMapping.test.cpp)
+if(NOT entries STREQUAL expected)
+  message(FATAL_ERROR "Credentials configure left config with: ${entries}")
+endif()
 file(REMOVE "${installed}/build")
+
+# Every source is read before the first local file is created.
+file(REMOVE "${installed}/config/CredentialsData.local.h"
+  "${installed}/config/MacHostMapping.local.cpp")
+file(RENAME "${installed}/config/MacHostMapping.example.cpp"
+  "${installed}/config/MacHostMapping.example.hidden")
+invoke(1 credentials configure --project "${installed}")
+contains("${stderr}" "Expected a regular Credentials template file: " "configure without an example")
+contains("${stderr}" "MacHostMapping.example.cpp" "configure without an example")
+if(EXISTS "${installed}/config/CredentialsData.local.h")
+  message(FATAL_ERROR "Credentials configure created a local file before reading every example")
+endif()
+file(RENAME "${installed}/config/MacHostMapping.example.hidden"
+  "${installed}/config/MacHostMapping.example.cpp")
+invoke(0 credentials configure --project "${installed}" --test)
+
+# A step that cannot create a directory names that directory.
+file(WRITE "${JH_WORK}/parent file" "not a directory\n")
+invoke(3 credentials configure --project "${JH_WORK}/parent file/sub/Credentials"
+  --template "${template}" --test)
+contains_path("${stderr}" "Cannot create Credentials parent directory: ${JH_WORK}/parent file/sub"
+  "Credentials parent below a file")
 if(UNIX)
   set(destination "${JH_WORK}/linked destination")
   set(absent "${JH_WORK}/absent destination")
@@ -277,15 +427,44 @@ endif()
 
 # A managed-tools record works even if the chosen tools are absent from PATH.
 # Dummy Windows executables exercise space and slash handling without a SDK.
+# Each tool family has its own directory, so every target shows the compiler,
+# platform and toolchain file of its own family.
 set(tooling "${JH_WORK}/managed tools")
-file(MAKE_DIRECTORY "${tooling}")
-foreach(program IN ITEMS cmake.exe ninja.exe arm-none-eabi-gcc.exe
-                         arm-none-eabi-g++.exe arm-none-eabi-ar.exe
-                         arm-none-eabi-ranlib.exe riscv32-unknown-elf-gcc.exe)
-  file(TOUCH "${tooling}/${program}")
+set(arm "${JH_WORK}/managed arm")
+set(riscv "${JH_WORK}/managed riscv")
+foreach(program IN ITEMS "${tooling}/cmake.exe" "${tooling}/ninja.exe"
+    "${arm}/arm-none-eabi-gcc.exe" "${arm}/arm-none-eabi-g++.exe"
+    "${arm}/arm-none-eabi-ar.exe" "${arm}/arm-none-eabi-ranlib.exe"
+    "${riscv}/riscv32-unknown-elf-gcc.exe")
+  file(WRITE "${program}" "")
 endforeach()
 set(state "${JH_WORK}/managed host.json")
-file(WRITE "${state}" "{\"tools\":{\"cmake\":\"${tooling}/cmake.exe\",\"ninja\":\"${tooling}/ninja.exe\",\"gnu-arm\":\"${tooling}/arm-none-eabi-gcc.exe\",\"riscv\":\"${tooling}/riscv32-unknown-elf-gcc.exe\"}}")
+file(WRITE "${state}" "{\"tools\":{\"cmake\":\"${tooling}/cmake.exe\",\"ninja\":\"${tooling}/ninja.exe\",\"gnu-arm\":\"${arm}/arm-none-eabi-gcc.exe\",\"riscv\":\"${riscv}/riscv32-unknown-elf-gcc.exe\"}}")
+# The configure arguments of the dry-run plan on stdout, with / separators.
+function(configure_arguments variable)
+  json_strings(items configure)
+  set(result "")
+  foreach(item IN LISTS items)
+    slashed(item "${item}")
+    list(APPEND result "${item}")
+  endforeach()
+  set(${variable} "${result}" PARENT_SCOPE)
+endfunction()
+# Fail unless the list arguments holds item, or if one of its items starts
+# with prefix; what names the check.
+function(has_argument arguments item what)
+  if(NOT item IN_LIST arguments)
+    message(FATAL_ERROR "${what}: missing ${item} in:\n${arguments}")
+  endif()
+endfunction()
+function(lacks_argument arguments prefix what)
+  foreach(item IN LISTS arguments)
+    string(FIND "${item}" "${prefix}" at)
+    if(at EQUAL 0)
+      message(FATAL_ERROR "${what}: unexpected ${item}")
+    endif()
+  endforeach()
+endfunction()
 foreach(target IN ITEMS rp2040 rp2350-arm rp2350-riscv stm32g474 esp32 esp32s3)
   invoke(0 library build --root "${root}" --credentials "${installed}"
     --target "${target}" --host-environment "${state}" --dry-run)
@@ -303,16 +482,105 @@ foreach(target IN ITEMS rp2040 rp2350-arm rp2350-riscv stm32g474 esp32 esp32s3)
      EXISTS "${installed}/build/${target}")
     message(FATAL_ERROR "Unexpected Credentials plan for ${target}: ${stdout}")
   endif()
-  if(target MATCHES "^rp")
-    contains("${stdout}" "-DPICO_TOOLCHAIN_PATH=${tooling}" "managed Pico compiler")
-  elseif(target STREQUAL "stm32g474")
-    contains("${stdout}" "-DCMAKE_CXX_COMPILER=${tooling}/arm-none-eabi-g++.exe" "STM32 compiler path")
+  configure_arguments(arguments)
+  file(READ "${root}/boards/targets/${target}.json" json)
+  string(JSON provider GET "${json}" build provider)
+  if(provider STREQUAL "pico-sdk")
+    string(JSON platform GET "${json}" build platform)
+    string(JSON isa GET "${json}" architecture isa)
+    set(compilers "${arm}")
+    if(isa STREQUAL "riscv32")
+      set(compilers "${riscv}")
+    endif()
+    has_argument("${arguments}" "-DPICO_PLATFORM=${platform}" "Pico platform of ${target}")
+    has_argument("${arguments}" "-DPICO_SDK_PATH=${root}/third_party/pico-sdk" "Pico SDK of ${target}")
+    has_argument("${arguments}" "-DPICO_TOOLCHAIN_PATH=${compilers}" "Pico compiler of ${target}")
+    lacks_argument("${arguments}" "-DCMAKE_TOOLCHAIN_FILE=" "Pico SDK target ${target}")
+    lacks_argument("${arguments}" "-DCMAKE_C_COMPILER=" "Pico SDK target ${target}")
+    lacks_argument("${arguments}" "-DCREDENTIALS_IDF_TARGET=" "Pico SDK target ${target}")
+  elseif(provider STREQUAL "jh-stm32-baremetal")
+    has_argument("${arguments}"
+      "-DCMAKE_TOOLCHAIN_FILE=${root}/link_libraries/stm32_lib/toolchain_stm32g474.cmake"
+      "STM32 toolchain file")
+    foreach(key_tool IN ITEMS C_COMPILER=gcc CXX_COMPILER=g++ AR=ar RANLIB=ranlib)
+      string(REPLACE "=" "=${arm}/arm-none-eabi-" definition "-DCMAKE_${key_tool}.exe")
+      has_argument("${arguments}" "${definition}" "STM32 compiler tools")
+    endforeach()
+    lacks_argument("${arguments}" "-DPICO_" "STM32 target")
+    lacks_argument("${arguments}" "-DCREDENTIALS_IDF_TARGET=" "STM32 target")
   else()
-    contains("${stdout}" "-DCREDENTIALS_IDF_TARGET=${target}" "ESP-IDF chip")
+    string(JSON chip GET "${json}" build idfTarget)
+    has_argument("${arguments}" "-DCREDENTIALS_IDF_TARGET=${chip}" "ESP-IDF chip of ${target}")
+    set(toolchain_file "")
+    foreach(item IN LISTS arguments)
+      if(item MATCHES "^-DCMAKE_TOOLCHAIN_FILE=(.*)$")
+        set(toolchain_file "${CMAKE_MATCH_1}")
+      endif()
+    endforeach()
+    if(NOT toolchain_file MATCHES "/tools/cmake/toolchain-${chip}\\.cmake$")
+      message(FATAL_ERROR "ESP-IDF toolchain file of ${target}: ${arguments}")
+    endif()
+    lacks_argument("${arguments}" "-DPICO_" "ESP-IDF target ${target}")
+    lacks_argument("${arguments}" "-DCMAKE_C_COMPILER=" "ESP-IDF target ${target}")
   endif()
 endforeach()
+
+# The Pico SDK and the RISC-V toolchain are those of a HAL library build:
+# JH_PICO_SDK_DIR and JH_RISCV_TOOLCHAIN_DIR, relative to the checkout. A
+# record without a RISC-V compiler leaves the library build's toolchain.
+set(rp_plan library build --root "${root}" --credentials "${installed}" --dry-run)
+set(ENV{JH_PICO_SDK_DIR} "${JH_WORK}/pico sdk")
+invoke(0 ${rp_plan} --target rp2040 --host-environment "${state}")
+configure_arguments(arguments)
+has_argument("${arguments}" "-DPICO_SDK_PATH=${JH_WORK}/pico sdk" "JH_PICO_SDK_DIR")
+set(ENV{JH_PICO_SDK_DIR} "relative sdk")
+invoke(0 ${rp_plan} --target rp2040 --host-environment "${state}")
+configure_arguments(arguments)
+has_argument("${arguments}" "-DPICO_SDK_PATH=${root}/relative sdk" "relative JH_PICO_SDK_DIR")
+unset(ENV{JH_PICO_SDK_DIR})
+set(arm_state "${JH_WORK}/arm host.json")
+file(WRITE "${arm_state}" "{\"tools\":{\"cmake\":\"${tooling}/cmake.exe\",\"ninja\":\"${tooling}/ninja.exe\",\"gnu-arm\":\"${arm}/arm-none-eabi-gcc.exe\"}}")
+set(library_riscv "${JH_WORK}/library riscv")
+file(WRITE "${library_riscv}/bin/riscv32-unknown-elf-gcc.exe" "")
+set(ENV{JH_RISCV_TOOLCHAIN_DIR} "${library_riscv}")
+invoke(0 ${rp_plan} --target rp2350-riscv --host-environment "${arm_state}")
+configure_arguments(arguments)
+has_argument("${arguments}" "-DPICO_TOOLCHAIN_PATH=${library_riscv}/bin" "JH_RISCV_TOOLCHAIN_DIR")
+unset(ENV{JH_RISCV_TOOLCHAIN_DIR})
+
+# A given tool option must name an existing tool, and an empty output option
+# selects the default output, as for a HAL library.
+set(absent_tool "${JH_WORK}/absent tool")
+file(MAKE_DIRECTORY "${JH_WORK}/empty compilers")
+foreach(case IN ITEMS "--cmake|--cmake executable not found: "
+    "--ninja|--ninja executable not found: "
+    "--host-environment|--host-environment file not found: "
+    "--toolchain-bin|--toolchain-bin directory not found: ")
+  string(REPLACE "|" ";" case "${case}")
+  list(GET case 0 option)
+  list(GET case 1 message)
+  set(host --host-environment "${state}")
+  if(option STREQUAL "--host-environment")
+    set(host "")
+  endif()
+  invoke(1 ${rp_plan} --target rp2040 ${host} ${option} "${absent_tool}")
+  contains_path("${stderr}" "${message}${absent_tool}" "missing ${option}")
+endforeach()
+invoke(1 ${rp_plan} --target rp2040 --host-environment "${state}"
+  --toolchain-bin "${JH_WORK}/empty compilers")
+contains_path("${stderr}" "--toolchain-bin has no arm-none-eabi-gcc: ${JH_WORK}/empty compilers"
+  "--toolchain-bin without a compiler")
+foreach(option IN ITEMS --build-dir= --output=)
+  invoke(0 ${rp_plan} --target rp2040 --host-environment "${state}" ${option})
+  string(JSON archive GET "${stdout}" archive)
+  slashed(archive "${archive}")
+  if(NOT archive STREQUAL "${installed}/build/rp2040/libCredentials.a")
+    message(FATAL_ERROR "Credentials output of an empty ${option}: ${archive}")
+  endif()
+endforeach()
+
+file(WRITE "${JH_WORK}/empty host.json" "{}")
 if(UNIX)
-  file(WRITE "${JH_WORK}/empty host.json" "{}")
   file(MAKE_DIRECTORY "${JH_WORK}/cwd/relative tools")
   foreach(program IN ITEMS cmake ninja arm-none-eabi-gcc)
     set(executable "${JH_WORK}/cwd/relative tools/${program}")
@@ -331,38 +599,120 @@ endif()
 
 # Exercise the real configure/build entry point with a recipe that needs
 # no cross compiler. Run the same configuration again after each rejection.
+# jh_library_test stands in for the component manager behind the ensure
+# scripts of the Pico SDK and the RISC-V toolchain and records each request.
 set(checkout "${JH_WORK}/fixture checkout")
 file(COPY "${root}/boards" "${root}/config" DESTINATION "${checkout}")
+file(COPY "${root}/scripts/ensure_pico_sdk.sh" "${root}/scripts/ensure_riscv_toolchain.sh"
+  DESTINATION "${checkout}/scripts")
 find_program(ninja NAMES ninja)
-if(ninja)
-  set(output "${JH_WORK}/shared archive")
-  file(WRITE "${checkout}/link_libraries/credentials/CMakeLists.txt" [=[
+if(NOT ninja AND EXISTS "${root}/.build/windows/host-environment.json")
+  file(READ "${root}/.build/windows/host-environment.json" host)
+  string(JSON ninja ERROR_VARIABLE missing GET "${host}" tools ninja)
+  string(REPLACE "\\" "/" ninja "${ninja}")
+endif()
+if(NOT ninja OR NOT EXISTS "${ninja}")
+  message(FATAL_ERROR "The Credentials build check needs Ninja on PATH or in .build/windows/host-environment.json")
+endif()
+set(component_log "${JH_WORK}/component requests.txt")
+set(ENV{JH_COMPONENT_PYTHON} "${JH_COMPONENT_STUB}")
+set(ENV{JH_TEST_COMPONENT_LOG} "${component_log}")
+# Require the component requests since the last call: the regular expression
+# matches their tab-separated lines. Windows passes the arguments in the ANSI
+# code page, so the expressions match only the ASCII ends of the paths.
+function(component_requests expression what)
+  file(READ "${component_log}" requests)
+  file(REMOVE "${component_log}")
+  if(NOT requests MATCHES "${expression}")
+    message(FATAL_ERROR "${what}: component requests:\n${requests}")
+  endif()
+endfunction()
+set(any_path "[^\t\n]*")
+set(sdk_request "component\tpico-sdk\t--enable\t--repo-root\t${any_path}fixture checkout\t--sdk-dir\t")
+set(output "${JH_WORK}/shared archive")
+file(WRITE "${checkout}/link_libraries/credentials/CMakeLists.txt" [=[
 cmake_minimum_required(VERSION 3.22)
 project(Credentials NONE)
 add_custom_target(Credentials COMMAND "${CMAKE_COMMAND}" -E touch
   "${CREDENTIALS_ARCHIVE_DIR}/libCredentials.a")
 ]=])
-  set(arguments library build --root "${checkout}" --credentials "${installed}"
-    --host-environment "${state}" --build-dir "${output}"
-    --cmake "${CMAKE_COMMAND}" --ninja "${ninja}")
-  invoke(0 ${arguments} --target rp2040)
-  file(SHA256 "${output}/.jh-cmake/CMakeCache.txt" cache_before)
-  invoke(1 ${arguments} --target stm32g474)
-  contains("${stderr}" "Credentials build configuration does not match" "already built for another target")
-  file(MAKE_DIRECTORY "${JH_WORK}/other compiler")
-  file(TOUCH "${JH_WORK}/other compiler/arm-none-eabi-gcc.exe")
-  invoke(1 ${arguments} --target rp2040 --toolchain-bin "${JH_WORK}/other compiler")
-  contains("${stderr}" "Credentials build configuration does not match" "already built with another compiler")
-  file(SHA256 "${output}/.jh-cmake/CMakeCache.txt" cache_after)
-  if(NOT cache_before STREQUAL cache_after)
-    message(FATAL_ERROR "A rejected Credentials build changed the CMake cache")
-  endif()
-  invoke(0 ${arguments} --target rp2040)
-
-  file(REMOVE "${output}/.jh-cmake/.jh-build-signature")
-  invoke(1 ${arguments} --target rp2040)
-  contains("${stderr}" "Credentials build configuration does not match" "unverified legacy cache")
+set(arguments library build --root "${checkout}" --credentials "${installed}"
+  --host-environment "${state}" --cmake "${CMAKE_COMMAND}" --ninja "${ninja}")
+invoke(0 ${arguments} --build-dir "${output}" --target rp2040)
+component_requests("^${sdk_request}${any_path}fixture checkout[/\\\\]third_party/pico-sdk\n$"
+  "Pico SDK of the Credentials build")
+file(SHA256 "${output}/.jh-cmake/CMakeCache.txt" cache_before)
+invoke(1 ${arguments} --build-dir "${output}" --target stm32g474)
+contains("${stderr}" "Credentials build configuration does not match" "already built for another target")
+file(MAKE_DIRECTORY "${JH_WORK}/other compiler")
+file(TOUCH "${JH_WORK}/other compiler/arm-none-eabi-gcc.exe")
+invoke(1 ${arguments} --build-dir "${output}" --target rp2040 --toolchain-bin "${JH_WORK}/other compiler")
+contains("${stderr}" "Credentials build configuration does not match" "already built with another compiler")
+set(ENV{JH_PICO_SDK_DIR} "${JH_WORK}/other sdk")
+invoke(1 ${arguments} --build-dir "${output}" --target rp2040)
+unset(ENV{JH_PICO_SDK_DIR})
+contains("${stderr}" "Credentials build configuration does not match" "already built with another Pico SDK")
+component_requests("^(${sdk_request}[^\n]*\n)+${sdk_request}${any_path}other sdk\n$"
+  "Pico SDK of JH_PICO_SDK_DIR")
+file(SHA256 "${output}/.jh-cmake/CMakeCache.txt" cache_after)
+if(NOT cache_before STREQUAL cache_after)
+  message(FATAL_ERROR "A rejected Credentials build changed the CMake cache")
 endif()
+invoke(0 ${arguments} --build-dir "${output}" --target rp2040)
+
+file(REMOVE "${output}/.jh-cmake/.jh-build-signature")
+invoke(1 ${arguments} --build-dir "${output}" --target rp2040)
+contains("${stderr}" "Credentials build configuration does not match" "unverified legacy cache")
+
+# A missing compiler or a failed SDK check stops the build before its
+# output directory exists.
+set(unbuilt "${JH_WORK}/unbuilt archive")
+file(MAKE_DIRECTORY "${JH_WORK}/empty path")
+set(saved_path "$ENV{PATH}")
+set(ENV{PATH} "${JH_WORK}/empty path")
+invoke(1 library build --root "${checkout}" --credentials "${installed}"
+  --host-environment "${JH_WORK}/empty host.json" --cmake "${CMAKE_COMMAND}"
+  --ninja "${ninja}" --build-dir "${unbuilt}" --target stm32g474)
+set(ENV{PATH} "${saved_path}")
+contains("${stderr}" "ARM toolchain was not found for stm32g474" "Credentials build without a compiler")
+if(EXISTS "${unbuilt}")
+  message(FATAL_ERROR "A Credentials build without a compiler created its output")
+endif()
+set(ENV{JH_TEST_COMPONENT_EXIT} 3)
+invoke(3 ${arguments} --build-dir "${unbuilt}" --target rp2040)
+unset(ENV{JH_TEST_COMPONENT_EXIT})
+contains("${stderr}" "failed with exit code 3" "failed Pico SDK check")
+if(EXISTS "${unbuilt}")
+  message(FATAL_ERROR "A Credentials build with a failed Pico SDK check created its output")
+endif()
+file(REMOVE "${component_log}")
+
+# Without a RISC-V compiler in the record, the build installs the library
+# build's toolchain.
+set(ENV{JH_RISCV_TOOLCHAIN_DIR} "${library_riscv}")
+invoke(0 library build --root "${checkout}" --credentials "${installed}"
+  --host-environment "${arm_state}" --cmake "${CMAKE_COMMAND}" --ninja "${ninja}"
+  --build-dir "${JH_WORK}/riscv archive" --target rp2350-riscv)
+unset(ENV{JH_RISCV_TOOLCHAIN_DIR})
+component_requests("^${sdk_request}[^\n]*\ncomponent\triscv-toolchain\t--enable\t--repo-root\t${any_path}fixture checkout\t--dir\t${any_path}library riscv\n$"
+  "RISC-V toolchain of the Credentials build")
+if(NOT EXISTS "${JH_WORK}/riscv archive/libCredentials.a")
+  message(FATAL_ERROR "The RISC-V Credentials build did not produce its archive")
+endif()
+
+# The recipe of the checkout includes the Pico SDK that jh passes; this one
+# stops its configure with a marker.
+set(marker_sdk "${JH_WORK}/marker sdk")
+file(WRITE "${marker_sdk}/pico_sdk_init.cmake" "message(FATAL_ERROR \"marker Pico SDK included\")\n")
+set(ENV{JH_PICO_SDK_DIR} "${marker_sdk}")
+invoke(1 library build --root "${root}" --credentials "${installed}"
+  --host-environment "${state}" --cmake "${CMAKE_COMMAND}" --ninja "${ninja}"
+  --build-dir "${JH_WORK}/recipe archive" --target rp2040)
+unset(ENV{JH_PICO_SDK_DIR})
+contains("${stdout}${stderr}" "marker Pico SDK included" "Pico SDK of the Credentials recipe")
+file(REMOVE "${component_log}")
+unset(ENV{JH_COMPONENT_PYTHON})
+unset(ENV{JH_TEST_COMPONENT_LOG})
 
 # The managed host root covers only its descendants outside the checkout.
 # A missing toolchain stops an accepted path before configuring or cleaning.

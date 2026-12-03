@@ -42,7 +42,7 @@ static const char *config_text(jh_compile_ctx_t *c, jb_json_tree_view_t config,
 
 /* ---- Windows host environment ---- */
 
-static bool windows_host(void) {
+bool cc_windows_host(void) {
 #ifdef _WIN32
   return true;
 #else
@@ -74,7 +74,7 @@ const char *cc_environment(jh_compile_ctx_t *c, const char *name) {
 static bool load_host(jh_compile_ctx_t *c) {
   if (c->host != NULL || !cc_ok(c))
     return cc_ok(c);
-  if (!windows_host()) {
+  if (!cc_windows_host()) {
     c->host = cc_object(c);
     return cc_ok(c);
   }

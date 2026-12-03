@@ -97,9 +97,10 @@ statusu CDC zawiera i weryfikator sprawdza nazwę montażu, aktualny adres
 IPv4, target, runtime i stan rozruchu OTA, plus aktywne `clk_sys`, żądaną i
 efektywną szybkość gSPI, dzielnik 16,8, wybrany program timingu PIO, licznik
 rozruchów w KV oraz stan montowania/formatowania LittleFS.
-Weryfikator tworzy podpisane kontenery A/B w katalogu artefaktów
-i pozostawia urządzenie w stabilnym obrazie A po udowodnieniu wycofania z
-obrazu B.
+Weryfikator wykrywa urządzenie i wgrywa obrazy przez `jh ota discover`
+i `jh ota upload`, czyli tego samego klienta, którego używa VS Code. Zapisuje
+podpisane kontenery A/B w katalogu artefaktów i pozostawia urządzenie
+w stabilnym obrazie A po udowodnieniu wycofania z obrazu B.
 
 `hal_ota_begin()` publikuje też skonfigurowaną nazwę hosta przez mDNS.
 Podczas gdy sonda jest podłączona, zweryfikuj responder niezależnie, na
@@ -134,10 +135,10 @@ Weryfikacja sprzętowa na Windows używa zarządzanego pliku wykonywalnego
 Pythona i akceptuje port COM, na przykład `--port COM3`.
 
 Jeśli sieć testowa różni się od sieci wybranej podczas wstępnej konfiguracji,
-uruchom ponownie skrypt z jawnymi `--interface` i `--network`. Jeśli
-odkrywanie przez broadcast ograniczony (limited-broadcast) jest zablokowane,
-ale adres IP urządzenia jest znany, skieruj wykrywanie bezpośrednio pod ten
-adres:
+uruchom ponownie skrypt z jawnymi `--interface` i `--network`. Bez
+`--broadcast` wykrywanie używa adresu rozgłoszeniowego każdego interfejsu
+hosta. Jeśli odkrywanie przez broadcast jest zablokowane, ale adres IP
+urządzenia jest znany, skieruj wykrywanie bezpośrednio pod ten adres:
 
 ```sh
 python3 tests/hardware/rp_ota/verify_ota.py \

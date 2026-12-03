@@ -9,6 +9,7 @@
 #include "hal/security/jh_secure_random.h"
 #include "hal/system/hal_system.h"
 
+#include <jb/array.h>
 #include <jb/file.h>
 #include <jb/filesystem.h>
 #include <stdio.h>
@@ -196,10 +197,10 @@ static hal_status_t wait_slice(upload_t *upload, uint32_t start,
   const hal_status_t status = check_canceled(upload);
   if (status != HAL_OK)
     return status;
-  const uint32_t elapsed = hal_millis() - start;
-  if (elapsed >= timeout)
+  const uint32_t now = hal_millis();
+  if (hal_elapsed_u32(now, start, timeout))
     return HAL_ETIMEOUT;
-  const uint32_t remaining = timeout - elapsed;
+  const uint32_t remaining = timeout - (uint32_t)(now - start);
   *slice = remaining < 100u ? remaining : 100u;
   return HAL_OK;
 }
@@ -482,7 +483,7 @@ static hal_status_t transfer(upload_t *upload, const jb_file_data_t *image) {
   *upload->operation = "device did not confirm OTA completion";
   const uint32_t start = hal_millis();
   const int expected[] = {'O', 'K', EOF};
-  for (size_t i = 0; i < sizeof expected / sizeof expected[0]; ++i) {
+  for (size_t i = 0; i < COUNTOF(expected); ++i) {
     int byte = 0;
     const hal_status_t status = receive_byte(upload, &reader, start, &byte);
     if (status != HAL_OK)

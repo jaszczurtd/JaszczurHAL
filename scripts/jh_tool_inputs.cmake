@@ -61,6 +61,7 @@ set(JH_TOOL_INPUTS
   src/hal/i2c/hal_i2c.h
   src/hal/i2c/hal_i2c_slave.h
   src/hal/impl/.mock/hal_mock.h
+  src/hal/impl/.mock/host_ipv4_interfaces.h
   src/hal/network/hal_net.h
   src/hal/network/hal_network_utils.h
   src/hal/network/hal_tcp.h

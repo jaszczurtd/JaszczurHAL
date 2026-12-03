@@ -5,9 +5,15 @@ w profilu `waveshare-esp32-s3-zero`: odkrywanie, AUTH2, odrzucanie błędnych
 uploadów, uruchomienie próbne, odrzucony upload w trakcie próby, wycofanie
 niepotwierdzonego obrazu, potwierdzenie i powrót do pierwszego obrazu. Płytka
 potrzebuje natywnego kabla USB i sieci WiFi. Komputer potrzebuje Pythona
-z `pyserial` i musi przyjmować połączenie zwrotne OTA na TCP/8266 oraz
-odpowiedzi odkrywania na UDP/8266 (zob. sekcję o zaporze w
+z `pyserial` i narzędzia `jh` przygotowanego przez `./runmefirst.sh`. Musi też
+przyjmować połączenie zwrotne OTA na TCP/8266 oraz odpowiedzi odkrywania na
+UDP/8266 (zob. sekcję o zaporze w
 [OTAWorkflow.md](../../../doc/pl/OTAWorkflow.md)).
+
+Weryfikator wykrywa płytkę przez `jh ota discover`, a obraz B i końcowy obraz
+A wgrywa przez `jh ota upload`, czyli tego samego klienta, którego używa VS
+Code. Błędne uploady wymagają kontroli nad każdym krokiem protokołu, więc
+weryfikator wysyła je samodzielnie.
 
 Firmware łączy się z siecią jako `jh-ota-esp32s3`, uruchamia usługę OTA na
 UDP/8266 i odpowiada na jednobajtowe polecenia na porcie szeregowym: `S`

@@ -6,6 +6,7 @@
 #include "hal/security/hal_crypto.h"
 #include "jh_ota_upload.h"
 
+#include <jb/array.h>
 #include <jb/file.h>
 #include <stdio.h>
 #include <string.h>
@@ -30,12 +31,38 @@ enum behavior {
   SKIP_AUTH2,
   LEGACY_AUTH,
   BAD_CHALLENGE,
+  BAD_INVITATION,
+  BAD_CONTROL,
+  WRONG_PEER,
   WRONG_PROOF,
   UPDATE_REFUSED,
   BAD_ACK,
   BAD_FINAL,
   CANCEL
 };
+
+typedef struct {
+  const char *data;
+  size_t size;
+} reply_t;
+
+#define REPLY(text)                                                            \
+  { text, sizeof text - 1u }
+
+/* Device replies the client must refuse: control lines with padding, bare CR,
+ * control bytes or non-ASCII bytes, and acknowledgements that are zero, have
+ * a sign, leading zero, padding or CR, or exceed the unacknowledged bytes. */
+static const reply_t invalid_control_lines[] = {
+    REPLY(" OK\n"),  REPLY("OK \n"),        REPLY("OK\r"), REPLY("OK\n\n"),
+    REPLY("OK\0\n"), REPLY("OK\x1b[31m\n"), REPLY("\xff")};
+/* Invitation answers that must not lead to a transfer: the pre-AUTH2 reply
+ * and an AUTH2 challenge with an extra field. */
+static const reply_t invalid_invitation_replies[] = {
+    REPLY("200 0123456789abcdef0123456789abcdef\n"),
+    REPLY("AUTH2 00112233445566778899aabbccddeeff extra\n")};
+static const reply_t invalid_acknowledgements[] = {
+    REPLY("0\n"),  REPLY("01\n"),  REPLY("+1\n"),
+    REPLY("1 \n"), REPLY("1\r\n"), REPLY("1025\n")};
 
 typedef struct {
   hal_udp_socket_t control;
@@ -49,31 +76,47 @@ typedef struct {
   size_t reported;
   unsigned phase;
   enum behavior behavior;
+  const reply_t *reply; /* Sent by BAD_INVITATION, BAD_CONTROL and BAD_ACK. */
 } responder_t;
 
-static bool send_udp(responder_t *server, hal_udp_socket_t socket,
-                     const char *message) {
+static bool send_udp_bytes(responder_t *server, hal_udp_socket_t socket,
+                           const char *message, size_t size) {
   size_t sent = 0u;
-  const size_t size = strlen(message);
   return expect(hal_udp_socket_sendto_ex(socket, message, size, &server->client,
                                          &sent) == HAL_OK &&
                     sent == size,
                 "send simulated OTA control reply");
 }
 
-static bool send_tcp(responder_t *server, const char *message) {
+static bool send_udp(responder_t *server, hal_udp_socket_t socket,
+                     const char *message) {
+  return send_udp_bytes(server, socket, message, strlen(message));
+}
+
+static bool send_tcp_bytes(responder_t *server, const char *message,
+                           size_t size) {
   size_t sent = 0u;
-  const size_t size = strlen(message);
   return expect(hal_tcp_socket_send_ex(server->connection, message, size,
                                        &sent) == HAL_OK &&
                     sent == size,
                 "send simulated OTA TCP response");
 }
 
+static bool send_tcp(responder_t *server, const char *message) {
+  return send_tcp_bytes(server, message, strlen(message));
+}
+
 static bool connect_to_listener(responder_t *server) {
   hal_net_endpoint_t callback = server->client;
   callback.port = server->invitation.tcp_port;
   server->phase = 2u;
+  if (server->behavior == WRONG_PEER) {
+    /* The device answers from 127.0.0.2; connect from 127.0.0.1 instead and
+     * leave the connection to the client. */
+    static const uint8_t loopback[] = {127u, 0u, 0u, 1u};
+    memcpy(callback.addr, loopback, sizeof loopback);
+    server->phase = 3u;
+  }
   return expect(hal_tcp_socket_open_ex(&server->connection) == HAL_OK &&
                     hal_tcp_socket_connect_ex(server->connection, &callback,
                                               1000u) == HAL_OK,
@@ -100,6 +143,9 @@ static bool handle_invitation(responder_t *server, const uint8_t *request,
     return send_udp(server, server->control, "OK");
   case BAD_CHALLENGE:
     return send_udp(server, server->control, "AUTH2 invalid");
+  case BAD_INVITATION:
+    return send_udp_bytes(server, server->control, server->reply->data,
+                          server->reply->size);
   case EMPTY_OK:
     return send_udp(server, server->control, "OK") &&
            connect_to_listener(server);
@@ -155,6 +201,10 @@ static bool handle_proof(responder_t *server, const uint8_t *request,
     return send_udp(server, server->control, "Authentication Failed");
   if (server->behavior == UPDATE_REFUSED)
     return send_udp(server, server->control, "ERR: Update Begin");
+  /* A lax parser would read these as "OK" or as a rejection (HAL_EAUTH). */
+  if (server->behavior == BAD_CONTROL)
+    return send_udp_bytes(server, server->control, server->reply->data,
+                          server->reply->size);
   return send_udp(server, server->control, "OK\n") &&
          connect_to_listener(server);
 }
@@ -179,7 +229,7 @@ static bool acknowledge(responder_t *server) {
   if (server->read < chunk_end)
     return true;
   if (server->behavior == BAD_ACK)
-    return send_tcp(server, "1025\n");
+    return send_tcp_bytes(server, server->reply->data, server->reply->size);
   const size_t chunk = chunk_end - server->acknowledged;
   server->acknowledged = chunk_end;
   char fragment[64];
@@ -229,9 +279,9 @@ static void record_progress(void *user, size_t sent, size_t total) {
   server->reported = sent;
 }
 
-static uint16_t bind_responder(hal_udp_socket_t socket) {
+static uint16_t bind_responder(hal_udp_socket_t socket, uint8_t host) {
   hal_net_endpoint_t endpoint = {.family = HAL_NET_AF_INET,
-                                 .addr = {127, 0, 0, 1},
+                                 .addr = {127, 0, 0, host},
                                  .addr_len = HAL_NET_IPV4_ADDR_LEN,
                                  .port = 47832u};
   for (; endpoint.port < 47864u; ++endpoint.port)
@@ -240,15 +290,26 @@ static uint16_t bind_responder(hal_udp_socket_t socket) {
   return 0u;
 }
 
-static void exercise(jh_ota_upload_options_t options,
-                     const unsigned char *image, size_t length,
-                     enum behavior behavior, hal_status_t expected_status) {
+static void exercise_reply(jh_ota_upload_options_t options,
+                           const unsigned char *image, size_t length,
+                           enum behavior behavior, const reply_t *reply,
+                           hal_status_t expected_status) {
   responder_t server = {
-      .expected = image, .size = length, .behavior = behavior};
+      .expected = image, .size = length, .behavior = behavior, .reply = reply};
   if (!expect(hal_udp_socket_open_ex(&server.control) == HAL_OK,
               "open the simulated device"))
     return;
-  options.port = bind_responder(server.control);
+  if (behavior == WRONG_PEER)
+    options.host = "127.0.0.2";
+  options.port = bind_responder(server.control, behavior == WRONG_PEER ? 2 : 1);
+#if defined(__APPLE__)
+  /* macOS configures only 127.0.0.1 on the loopback interface. */
+  if (behavior == WRONG_PEER && options.port == 0) {
+    fprintf(stderr, "SKIP: 127.0.0.2 is not available for the TCP peer case\n");
+    hal_udp_socket_close(server.control);
+    return;
+  }
+#endif
   if (expect(options.port != 0, "bind the simulated device")) {
     options.user = &server;
     options.canceled = drive_device;
@@ -266,14 +327,30 @@ static void exercise(jh_ota_upload_options_t options,
                        server.reported == length,
                    "report all accepted bytes and the resolved address");
     if (behavior == SKIP_AUTH2 || behavior == LEGACY_AUTH ||
-        behavior == BAD_CHALLENGE || behavior == WRONG_PROOF ||
+        behavior == BAD_CHALLENGE || behavior == BAD_INVITATION ||
+        behavior == BAD_CONTROL || behavior == WRONG_PROOF ||
         behavior == UPDATE_REFUSED)
       (void)expect(server.read == 0,
                    "transfer no data after control rejection");
+    if (behavior == WRONG_PEER) {
+      uint8_t byte = 0u;
+      size_t count = 1u;
+      (void)expect(server.connection &&
+                       hal_tcp_socket_recv_ex(server.connection, &byte, 1u,
+                                              1000u, &count) == HAL_OK &&
+                       count == 0u,
+                   "close a TCP peer from another address without data");
+    }
   }
   if (server.connection)
     hal_tcp_socket_close(server.connection);
   hal_udp_socket_close(server.control);
+}
+
+static void exercise(jh_ota_upload_options_t options,
+                     const unsigned char *image, size_t length,
+                     enum behavior behavior, hal_status_t expected_status) {
+  exercise_reply(options, image, length, behavior, NULL, expected_status);
 }
 
 static void validate_image(jh_ota_upload_options_t options,
@@ -347,7 +424,16 @@ int main(int argc, char **argv) {
   exercise(options, image, sizeof image, LEGACY_AUTH, HAL_EAUTH);
   exercise(options, image, sizeof image, BAD_CHALLENGE, HAL_EPROTO);
   exercise(options, image, sizeof image, UPDATE_REFUSED, HAL_ESTATE);
-  exercise(options, image, sizeof image, BAD_ACK, HAL_EPROTO);
+  exercise(options, image, sizeof image, WRONG_PEER, HAL_EAUTH);
+  for (size_t i = 0; i < COUNTOF(invalid_invitation_replies); ++i)
+    exercise_reply(options, image, sizeof image, BAD_INVITATION,
+                   &invalid_invitation_replies[i], HAL_EPROTO);
+  for (size_t i = 0; i < COUNTOF(invalid_control_lines); ++i)
+    exercise_reply(options, image, sizeof image, BAD_CONTROL,
+                   &invalid_control_lines[i], HAL_EPROTO);
+  for (size_t i = 0; i < COUNTOF(invalid_acknowledgements); ++i)
+    exercise_reply(options, image, sizeof image, BAD_ACK,
+                   &invalid_acknowledgements[i], HAL_EPROTO);
   exercise(options, image, sizeof image, BAD_FINAL, HAL_EPROTO);
   exercise(options, image, sizeof image, CANCEL, HAL_ECANCELED);
   options.password = "wrong-fixture-password";

@@ -1,23 +1,27 @@
 #!/usr/bin/env python3
 """Host side of the ESP32-S3 OTA hardware test.
 
-The board runs image A from a serial flash. The verifier uploads raw ESP-IDF
-application images over the OTA protocol with deliberate faults (wrong
-password, replayed or foreign authentication, wrong MD5, an image that is not
-an application, an oversized announcement, an interrupted transfer, an upload
-during a trial), then moves the board to image B, proves rollback of an
-unconfirmed trial, confirms B and finally returns to a confirmed image A.
+The board runs image A from a serial flash. The verifier finds the board with
+`jh ota discover` and sends raw ESP-IDF application images over the OTA
+protocol with deliberate faults (wrong password, replayed or foreign
+authentication, wrong MD5, an image that is not an application, an oversized
+announcement, an interrupted transfer, a filesystem command). It then moves
+the board to image B with `jh ota upload`, the client VS Code uses, proves
+that a trial refuses another upload and rolls back unless confirmed, confirms
+B and finally returns to a confirmed image A.
 """
 
 from __future__ import annotations
 
 import argparse
 import hashlib
+import hmac
 import json
 import os
 from pathlib import Path
 import re
 import socket
+import subprocess
 import sys
 import time
 
@@ -25,14 +29,85 @@ import serial
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
-sys.path.insert(0, str(ROOT))
-from vscode.runtime import jh_vscode as runtime  # noqa: E402
+sys.path.insert(0, str(ROOT / "scripts"))
+import project_config  # noqa: E402
 
 PREFIX = "JH_ESP32_OTA "
 OTA_PORT = 8266
 HOSTNAME = "jh-ota-esp32s3"
 CHUNK = 1024
 MODE_STABLE, MODE_TRIAL = 0, 2
+PASSWORD_ENV = "JH_OTA_HARDWARE_PASSWORD"
+
+
+def jh_ota(arguments: list[str], password: str | None = None):
+    """Exit code and JSON result of `jh ota`, the client VS Code uses."""
+    environment = dict(os.environ)
+    if password is not None:
+        environment[PASSWORD_ENV] = password
+        arguments = [*arguments, "--password-env", PASSWORD_ENV]
+    result = subprocess.run(
+        [project_config.jh_executable(), "ota", *arguments, "--json"],
+        env=environment, capture_output=True, check=False)
+    try:
+        return result.returncode, json.loads(result.stdout)
+    except ValueError as error:
+        raise RuntimeError(
+            f"jh ota {arguments[0]} gave no result (exit {result.returncode}): "
+            f"{result.stderr.decode('utf-8', 'replace').strip()}") from error
+
+
+def jh_upload(image: Path, sha256: str, ip: str, password: str,
+              slot_size: int) -> str:
+    """Upload @p image with `jh ota upload`, which refuses a file whose bytes
+    no longer have the checked SHA-256 @p sha256. A device still busy with an
+    earlier exchange ignores the invitation, so that alone is retried."""
+    command = ["upload", "--file", str(image), "--target", "esp32s3",
+               "--host", ip, "--port", str(OTA_PORT), "--sha256", sha256]
+    if slot_size:
+        command += ["--slot-size", str(slot_size)]
+    deadline = time.monotonic() + 15.0
+    while True:
+        status, result = jh_ota(command, password)
+        if status == 0:
+            return "accepted"
+        message = result.get("message", "")
+        if (result.get("status") != "HAL_ETIMEOUT"
+                or message != "cannot receive OTA invitation response"
+                or time.monotonic() >= deadline):
+            return f"jh:{result.get('status')}:{message}"
+
+
+# Protocol pieces of the fault-injecting session below. They reject what the
+# jh client rejects, so a device answer in a new format fails the test.
+def control_line(payload: bytes) -> str:
+    """One OTA UDP control line without its LF or CRLF."""
+    text = payload.decode("ascii", errors="replace")
+    if text.endswith("\r\n"):
+        text = text[:-2]
+    elif text.endswith("\n"):
+        text = text[:-1]
+    if not text or text != text.strip() or any(
+            not 0x20 <= ord(character) <= 0x7E for character in text):
+        raise RuntimeError(f"invalid OTA control line {payload!r}")
+    return text
+
+
+def acknowledged_bytes(payload: bytes, remaining: int) -> int:
+    """One positive decimal TCP acknowledgement of at most @p remaining."""
+    if re.fullmatch(rb"[1-9][0-9]*\n", payload) is None or int(payload) > remaining:
+        raise RuntimeError(f"invalid OTA byte acknowledgement {payload!r}")
+    return int(payload)
+
+
+def auth2_tag(password: str, command: int, size: int, md5: str,
+              device_nonce: str, client_nonce: str) -> str:
+    """AUTH2 proof: HMAC-SHA256 keyed with the password MD5 over the
+    invitation and both nonces."""
+    key = hashlib.md5(password.encode("utf-8")).hexdigest().encode("ascii")
+    transcript = (f"JHOTA-AUTH-2:{command}:{OTA_PORT}:{size}:{md5.lower()}:"
+                  f"{device_nonce.lower()}:{client_nonce.lower()}")
+    return hmac.new(key, transcript.encode("ascii"), hashlib.sha256).hexdigest()
 
 
 class Board:
@@ -114,8 +189,9 @@ class Board:
         self._drop()
 
 
-def application_image(build_dir: Path) -> bytes:
-    """The application image of a build, checked against its manifest."""
+def application_image(build_dir: Path) -> tuple[Path, bytes, str]:
+    """The application image of a build, its bytes and their SHA-256, checked
+    against the manifest."""
     manifest = json.loads((build_dir / "jh_esp_idf_artifacts.json").read_text())
     name = manifest["artifacts"]["applicationBinary"]
     record = next(item for item in manifest["flashImages"] if item["path"] == name)
@@ -124,7 +200,7 @@ def application_image(build_dir: Path) -> bytes:
         raise RuntimeError(f"{build_dir / name} differs from its manifest")
     if "HAL_ENABLE_OTA" not in manifest["integration"]["resolvedFeatures"]:
         raise RuntimeError(f"{build_dir} was not built with HAL_ENABLE_OTA")
-    return image
+    return build_dir / name, image, record["sha256"]
 
 
 class Session:
@@ -160,8 +236,8 @@ class Session:
             fresh = nonce != self.last_nonce
             self.last_nonce = nonce
             client_nonce = os.urandom(16).hex()
-            tag = runtime.ota_auth2_tag(password or self.password, command, OTA_PORT,
-                                        size, md5, nonce, client_nonce)
+            tag = auth2_tag(password or self.password, command, size, md5,
+                            nonce, client_nonce)
             auth = replay_auth or f"201 {client_nonce} {tag}\n".encode()
             self.last_auth = auth
             if foreign_auth:
@@ -175,7 +251,7 @@ class Session:
                         return "foreign-ignored"
             udp.send(auth)
             try:
-                answer = runtime.ota_control_line(udp.recv(256))
+                answer = control_line(udp.recv(256))
             except socket.timeout:
                 return "auth-timeout"
             if answer != "OK":
@@ -195,7 +271,7 @@ class Session:
         while time.monotonic() - start < 15.0:
             udp.send(invitation)
             try:
-                answer = runtime.ota_control_line(udp.recv(256))
+                answer = control_line(udp.recv(256))
             except socket.timeout:
                 continue
             self.invite_wait_s = time.monotonic() - start
@@ -235,7 +311,7 @@ class Session:
                     line = reader.readline(32)
                     if not line:
                         return f"closed-at:{sent}"
-                    acknowledged += runtime.ota_acknowledged_bytes(
+                    acknowledged += acknowledged_bytes(
                         line, len(chunk) - acknowledged)
                 sent += len(chunk)
             final = reader.read(3)
@@ -253,8 +329,8 @@ def ota_password(header: Path) -> str:
 
 
 def run(args: argparse.Namespace) -> dict[str, object]:
-    image_a = application_image(args.image_a)
-    image_b = application_image(args.image_b)
+    path_a, _, sha256_a = application_image(args.image_a)
+    path_b, image_b, sha256_b = application_image(args.image_b)
     password = ota_password(HERE / "ota_test_config.h")
     board = Board(args.port)
     results: dict[str, object] = {}
@@ -267,8 +343,10 @@ def run(args: argparse.Namespace) -> dict[str, object]:
         status = board.status(image="A")
         ip = status["ip"]
         check("start_image_a", status["mode"] == str(MODE_STABLE), status)
-        devices = [device for device in runtime.discover_ota_devices(
-            OTA_PORT, ip, timeout_s=2.0) if device["hostname"] == HOSTNAME]
+        found, discovery = jh_ota(["discover", "--host", ip, "--port", str(OTA_PORT),
+                                   "--timeout-ms", "2000"])
+        devices = [device for device in discovery.get("devices", [])
+                   if found == 0 and device["hostname"] == HOSTNAME]
         check("discovery", len(devices) == 1 and devices[0]["bootMode"] == MODE_STABLE
               and devices[0]["slotSize"] >= len(image_b), devices)
         slot_size = devices[0]["slotSize"] if devices else 0
@@ -312,18 +390,18 @@ def run(args: argparse.Namespace) -> dict[str, object]:
         check("faults_keep_image_a", status["mode"] == str(MODE_STABLE), status)
 
         # Trial of B, refused upload during the trial, rollback without confirm.
-        outcome = session.run(image_b)
+        outcome = jh_upload(path_b, sha256_b, ip, password, slot_size)
         check("upload_b", outcome == "accepted", outcome)
         status = board.status(image="B")
         check("trial_b", status["mode"] == str(MODE_TRIAL), status)
-        outcome = session.run(image_a)
+        outcome = jh_upload(path_a, sha256_a, ip, password, slot_size)
         check("trial_refuses_upload", outcome != "accepted", outcome)
         board.restart()
         status = board.status(image="A")
         check("rollback_to_a", status["mode"] == str(MODE_STABLE), status)
 
         # Confirmed B survives a restart.
-        outcome = session.run(image_b)
+        outcome = jh_upload(path_b, sha256_b, ip, password, slot_size)
         check("upload_b_again", outcome == "accepted", outcome)
         board.status(image="B")
         confirm = board.confirm()
@@ -335,7 +413,7 @@ def run(args: argparse.Namespace) -> dict[str, object]:
         check("confirmed_b_persists", status["mode"] == str(MODE_STABLE), status)
 
         # Back to a confirmed image A.
-        outcome = session.run(image_a)
+        outcome = jh_upload(path_a, sha256_a, ip, password, slot_size)
         board.status(image="A")
         confirm = board.confirm()
         status = board.status(image="A")

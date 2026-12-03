@@ -34,8 +34,8 @@ static const option_spec_t options[] = {
      "Maximum input bytes (default 16777216, maximum 67108864)"},
     {"git", "<path>", "Absolute Git executable path (repository files)"},
     {"timeout-ms", "<count>",
-     "Child process timeout; zero waits indefinitely (OTA discovery: wait for "
-     "replies)"},
+     "Child process timeout; zero waits indefinitely (OTA discovery and "
+     "upload: positive network wait)"},
     {"header", "<path>",
      "Project hal_project_config.h to evaluate (config inspect)"},
     {"define", "<NAME[=VALUE]>",

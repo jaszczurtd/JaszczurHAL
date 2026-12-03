@@ -49,6 +49,13 @@ hal_status_t jh_native_sockets_shutdown_all(void);
 /** @brief TCP client and listener operations of the shared socket pool. */
 const jh_network_tcp_ops_t *jh_native_sockets_tcp_ops(void);
 #if defined(HAL_NETWORK_BACKEND_HOST)
+/**
+ * @brief Read the local port of a bound host TCP listener.
+ * @param listener Backend token of the listener.
+ * @param out_port Bound port in host byte order.
+ * @return HAL_OK, HAL_EINVAL for a token without a bound socket, or the
+ *         status of the failed getsockname().
+ */
 hal_status_t jh_native_sockets_tcp_listener_port(void *listener,
                                                  uint16_t *out_port);
 #endif
@@ -58,6 +65,14 @@ hal_status_t jh_native_sockets_tcp_listener_port(void *listener,
 /** @brief UDP datagram operations of the shared socket pool. */
 const jh_network_udp_ops_t *jh_native_sockets_udp_ops(void);
 #if defined(HAL_NETWORK_BACKEND_HOST)
+/**
+ * @brief Allow or disallow IPv4 broadcasts from a bound host UDP socket.
+ * @param socket Backend token of the UDP socket.
+ * @param enabled true sets SO_BROADCAST, false clears it.
+ * @return HAL_OK, HAL_EINVAL for a token without a bound socket,
+ *         HAL_EUNSUPPORTED for an IPv6 socket, or the status of the failed
+ *         setsockopt().
+ */
 hal_status_t jh_native_sockets_udp_set_broadcast(void *socket, bool enabled);
 #endif
 #endif

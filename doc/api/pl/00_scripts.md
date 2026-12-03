@@ -487,11 +487,11 @@ Runner bibliotek wywołuje backend bezpośrednio. `scripts/build_esp_idf.py flas
 sprawdza i wgrywa gotowy build. Narzędzia do kompilacji i wgrywania czytają
 listy źródeł i zależności komponentów z `config/tooling/esp_idf_components.json`.
 
-| Akcja | Zachowanie |
+| Polecenie | Zachowanie |
 |---|---|
-| `build` | Opcjonalnie usuwa wybrane wyjście przy `--clean`, generuje wejścia projektu/płytki/SDK, kompiluje przy użyciu ESP-IDF w wersji wskazanej przez repozytorium, zapisuje informacje o pochodzeniu toolchainu oraz waliduje artefakty. |
-| `artifacts` | Ponownie waliduje dotychczasowe wyniki kompilacji i zapisuje deterministyczny manifest `jh_esp_idf_artifacts.json` bez kompilowania projektu; build z device tree uruchamia jedynie ponownie próby ABI w kompilatorze. |
-| `flash` | Ponownie sprawdza dotychczasowe wyniki kompilacji, wymaga `--port` i uruchamia flashowanie ESP-IDF z pełnym zestawem obrazów i przesunięć. Następnie sprawdza log flashowania i manifest. |
+| `jh esp build` | Opcjonalnie usuwa wybrane wyjście przy `--clean`, generuje wejścia projektu/płytki/SDK, kompiluje przy użyciu ESP-IDF w wersji wskazanej przez repozytorium, zapisuje informacje o pochodzeniu toolchainu oraz waliduje artefakty. |
+| `jh esp artifacts` | Ponownie waliduje dotychczasowe wyniki kompilacji i zapisuje deterministyczny manifest `jh_esp_idf_artifacts.json` bez kompilowania projektu; build z device tree uruchamia jedynie ponownie próby ABI w kompilatorze. |
+| `build_esp_idf.py flash` | Ponownie sprawdza dotychczasowe wyniki kompilacji, wymaga `--port` i uruchamia flashowanie ESP-IDF z pełnym zestawem obrazów i przesunięć. Następnie sprawdza log flashowania i manifest. Skrypt nie przyjmuje innej akcji niż `flash`. |
 
 Procesy ESP-IDF uruchamiane przy kompilacji lub wgrywaniu dostają `TMPDIR` wskazujący na
 `tmp/` w katalogu builda; runner opróżnia ten katalog przed ich startem i usuwa

@@ -475,6 +475,24 @@ with tempfile.TemporaryDirectory(prefix="jh ESP-IDF VS Code ") as temporary_text
     upload_compile.assert_called_once()
     release_port.assert_called_once_with("/dev/ttyACM7", project)
     end_release.assert_called_once_with(project)
+    # jh compile accepts the buildRoot of a host record without tools, so the
+    # flash runner must receive it as well, with PATH left alone.
+    with mock.patch.object(
+        runtime, "load_windows_host_environment",
+        return_value={"buildRoot": str(managed_root), "tools": {}},
+    ), mock.patch.object(runtime, "run_command", return_value=0) as run_flash:
+        require(
+            runtime.run_esp_idf_action(
+                esp_upload_config, project, "flash", port="/dev/ttyACM7"
+            ) == 0,
+            "ESP-IDF flash without host tools failed",
+        )
+    flash_environment = run_flash.call_args.kwargs.get("environment") or {}
+    require(
+        flash_environment.get("JH_MANAGED_BUILD_ROOT") == str(managed_root)
+        and flash_environment.get("PATH") == os.environ.get("PATH"),
+        "ESP-IDF flash without host tools lost the managed build root",
+    )
 
     stable_alias = "usb-Espressif_USB_JTAG_serial_debug_unit-fixture-if00"
     moving_records = [

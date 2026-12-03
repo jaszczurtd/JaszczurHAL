@@ -366,6 +366,24 @@ text_at("${work}/winroot/${key}/cmake/variants/EXTRA/rp2040/pico" "buildRoot var
 unset(ENV{JH_TEST_WINDOWS_HOST})
 set(ENV{JH_WINDOWS_HOST_ENVIRONMENT} "${work}/no-host-environment.json")
 
+# Path.relative_to ignores case on Windows: a variant moves an artifact whose
+# buildDir prefix differs only in case and keeps the rest as written. Other
+# hosts compare case.
+string(JSON case_manifest SET "${manifest}" artifacts
+  "{\"elf\": \"${project}/.BUILD/Variant.elf\"}")
+write_project("${case_manifest}" "${settings}")
+set(ENV{JH_TEST_WINDOWS_HOST} 1)
+invoke(0 ${base_args} --variant EXTRA --dry-run --json)
+text_at("${project}/.build/variants/EXTRA/Variant.elf" "variant artifact in another case"
+  config artifacts elf)
+unset(ENV{JH_TEST_WINDOWS_HOST})
+if(NOT CMAKE_HOST_WIN32)
+  invoke(0 ${base_args} --variant EXTRA --dry-run --json)
+  text_at("${project}/.BUILD/Variant.elf" "variant artifact on a case-sensitive host"
+    config artifacts elf)
+endif()
+write_project("${manifest}" "${settings}")
+
 # --- Configuration errors ---
 invoke(2 ${base_args} --dry-run --configure-only --json)
 text_at("compile takes --dry-run or --configure-only, not both" "both modes" message)

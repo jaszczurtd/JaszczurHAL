@@ -61,7 +61,7 @@ int jh_cli_ota_discover(jh_cli_t *ctx) {
   const uint32_t timeout_ms = (uint32_t)jh_cli_count(
       ctx, opt_timeout_ms, 1000u, INT32_MAX,
       "--timeout-ms requires an integer between 1 and 2147483647");
-  if (port == 0 || timeout_ms == 0)
+  if (ctx->failure.status == HAL_OK && (port == 0 || timeout_ms == 0))
     (void)jh_fail_text(&ctx->failure, HAL_EINVAL, 2,
                        "--port and --timeout-ms must be positive");
   if (ctx->args.present[opt_host] &&
@@ -143,9 +143,10 @@ int jh_cli_ota_upload(jh_cli_t *ctx) {
       .timeout_ms = (uint32_t)jh_cli_count(
           ctx, opt_timeout_ms, 0u, INT32_MAX,
           "--timeout-ms requires an integer between 1 and 2147483647")};
-  if (!options.port ||
-      (ctx->args.present[opt_slot_size] && !options.slot_size) ||
-      (ctx->args.present[opt_timeout_ms] && !options.timeout_ms))
+  if (ctx->failure.status == HAL_OK &&
+      (!options.port ||
+       (ctx->args.present[opt_slot_size] && !options.slot_size) ||
+       (ctx->args.present[opt_timeout_ms] && !options.timeout_ms)))
     (void)jh_fail_text(&ctx->failure, HAL_EINVAL, 2,
                        "--port, --slot-size and --timeout-ms must be positive");
   if (ctx->failure.status != HAL_OK || !jh_cli_install_cancellation(ctx))

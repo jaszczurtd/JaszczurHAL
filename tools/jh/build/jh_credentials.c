@@ -51,9 +51,30 @@ static const char *host_field(jh_esp_t *e, jb_json_tree_view_t host,
   return ESP_TEXT(e, jh_build_descriptor_text(host, "tools", name));
 }
 
+/* Record a failed file step with its path. Memory and limits exit with 4. */
+static bool file_step(jh_esp_t *e, hal_status_t status, int exit_code,
+                      const char *step, const char *path) {
+  if (status != HAL_OK && esp_ok(e))
+    (void)jh_fail(e->failure, status,
+                  status == HAL_ENOMEM || status == HAL_EOVERFLOW ? 4
+                                                                  : exit_code,
+                  JH_PARTS(jh_span(step), jh_span(path)));
+  return esp_ok(e);
+}
+
+static bool explicit_option(const char *value) {
+  return value != NULL && value[0] != '\0';
+}
+
 static bool read_host(jh_esp_t *e, const char *project,
                       const char *explicit_path, jb_json_tree_t **tree,
                       jb_json_tree_view_t *root) {
+  if (explicit_option(explicit_path)) {
+    const char *path = resolved(e, explicit_path);
+    if (esp_ok(e) && !esp_is_file(path))
+      return ESP_FAIL(e, jh_span("--host-environment file not found: "),
+                      jh_span(path));
+  }
   const char *override =
       esp_environment_get(&e->environment, "JH_HOST_ENVIRONMENT");
   const char *compat =
@@ -101,15 +122,21 @@ static const char *find_on_path(jh_esp_t *e, const char *name) {
   return result;
 }
 
+/* The --<name> option, which must name a file, else the managed record's
+ * tool, else the one on PATH. */
 static const char *program(jh_esp_t *e, const char *name,
                            const char *explicit_path, const char *managed) {
-  const char *const candidates[] = {explicit_path, managed};
-  for (size_t i = 0; i < COUNTOF(candidates) && esp_ok(e); ++i) {
-    if (candidates[i] != NULL && candidates[i][0] != '\0') {
-      const char *path = resolved(e, candidates[i]);
-      if (esp_is_file(path))
-        return path;
-    }
+  if (explicit_option(explicit_path)) {
+    const char *path = resolved(e, explicit_path);
+    if (esp_ok(e) && !esp_is_file(path))
+      (void)ESP_FAIL(e, jh_span("--"), jh_span(name),
+                     jh_span(" executable not found: "), jh_span(path));
+    return esp_ok(e) ? path : "";
+  }
+  if (managed[0] != '\0') {
+    const char *path = resolved(e, managed);
+    if (esp_is_file(path))
+      return path;
   }
   const char *path = find_on_path(e, name);
   if (path != NULL)
@@ -133,29 +160,62 @@ static const char *compiler_in(jh_esp_t *e, const char *candidate,
   return NULL;
 }
 
+typedef hal_status_t (*library_directory_fn)(
+    const jh_library_build_options_t *options, bool prepare, jb_string_t *out,
+    jh_failure_t *failure);
+
+/* A directory the library build resolves (jh_library_pico_sdk or
+ * jh_library_riscv_toolchain), prepared unless this is a dry run. */
+static const char *library_directory(jh_esp_t *e,
+                                     const jh_credentials_build_options_t *o,
+                                     library_directory_fn resolve) {
+  const jh_library_build_options_t library = {.root = o->root,
+                                              .base = o->base,
+                                              .log_to_stderr = o->log_to_stderr,
+                                              .canceled = o->canceled};
+  jb_string_t directory = {0};
+  const char *result = "";
+  if (esp_storage(e, jb_string_init(&directory, jb_heap_allocator())) &&
+      resolve(&library, !o->dry_run, &directory, e->failure) == HAL_OK)
+    result = resolved(e, jb_string_data(&directory));
+  jb_string_destroy(&directory);
+  return result;
+}
+
 static const char *toolchain(jh_esp_t *e,
                              const jh_credentials_build_options_t *o,
                              jb_json_tree_view_t host, bool riscv) {
   const char *compiler =
       riscv ? "riscv32-unknown-elf-gcc" : "arm-none-eabi-gcc";
+  if (explicit_option(o->toolchain_bin)) {
+    const char *found = compiler_in(e, o->toolchain_bin, compiler);
+    if (found == NULL)
+      (void)ESP_FAIL(e, jh_span("--toolchain-bin has no "), jh_span(compiler),
+                     jh_span(": "), jh_span(resolved(e, o->toolchain_bin)));
+    return esp_ok(e) ? found : "";
+  }
   const char *legacy = strcmp(o->target, "rp2040") == 0 ? "RP2040_TOOLCHAIN_BIN"
                        : strcmp(o->target, "stm32g474") == 0
                            ? "STM32_TOOLCHAIN_BIN"
                            : NULL;
   const char *managed = host_field(e, host, riscv ? "riscv" : "gnu-arm");
   const char *const candidates[] = {
-      o->toolchain_bin,
       legacy != NULL ? esp_environment_get(&e->environment, legacy) : NULL,
       esp_environment_get(&e->environment, "CREDENTIALS_TOOLCHAIN_BIN"),
       *managed != '\0' ? esp_parent(e, resolved(e, managed)) : NULL,
-      riscv ? esp_join(e, e->repo_root, "third_party/riscv-toolchain") : NULL,
   };
   for (size_t i = 0; i < COUNTOF(candidates) && esp_ok(e); ++i) {
     const char *found = compiler_in(e, candidates[i], compiler);
     if (found != NULL)
       return found;
   }
-  if (!riscv) {
+  if (riscv) {
+    /* The RISC-V toolchain of a Pico SDK library build. */
+    const char *found = compiler_in(
+        e, library_directory(e, o, jh_library_riscv_toolchain), compiler);
+    if (found != NULL)
+      return found;
+  } else {
     const char *on_path = find_on_path(e, compiler);
     if (on_path != NULL)
       return resolved(e, esp_parent(e, on_path));
@@ -198,6 +258,8 @@ static bool compiler_args(jh_esp_t *e, const jh_credentials_build_options_t *o,
   const bool riscv =
       jh_span_equal(jh_build_descriptor_text(target, "architecture", "isa"),
                     jh_span("riscv32"));
+  /* The Pico SDK of a Pico SDK library build, checked first as there. */
+  const char *sdk = pico ? library_directory(e, o, jh_library_pico_sdk) : "";
   const char *bin = toolchain(e, o, host, riscv);
   if (!esp_ok(e))
     return false;
@@ -212,6 +274,7 @@ static bool compiler_args(jh_esp_t *e, const jh_credentials_build_options_t *o,
     definition(
         e, argv, "PICO_PLATFORM",
         ESP_TEXT(e, jh_build_descriptor_text(target, "build", "platform")));
+    definition(e, argv, "PICO_SDK_PATH", esp_posix(e, sdk));
     definition(e, argv, "PICO_TOOLCHAIN_PATH", esp_posix(e, bin));
     return esp_ok(e);
   }
@@ -281,14 +344,18 @@ static bool verify_build_tree(jh_esp_t *e, const char *tree,
          jb_fs_status(cache, false, &info) == HAL_ENOENT &&
          jb_fs_status(files, false, &info) == HAL_ENOENT)) {
       bool changed = false;
-      return esp_storage(e, jb_file_write_atomic(marker, signature,
-                                                 sizeof signature - 1, false,
-                                                 &changed));
+      return file_step(e,
+                       jb_file_write_atomic(marker, signature,
+                                            sizeof signature - 1, false,
+                                            &changed),
+                       1, "Cannot write Credentials build signature: ", marker);
     }
     if (status != HAL_OK)
-      return esp_storage(e, status);
+      return file_step(e, status, 1,
+                       "Cannot check Credentials CMake tree: ", tree);
   } else if (read != HAL_OK && read != HAL_EOVERFLOW) {
-    return esp_storage(e, read);
+    return file_step(e, read, 1,
+                     "Cannot read Credentials build signature: ", marker);
   }
   return ESP_FAIL(
       e, jh_span("Credentials build configuration does not match "),
@@ -366,6 +433,25 @@ hal_status_t jh_credentials_build(const jh_credentials_build_options_t *o,
     jh_list_destroy(&supported);
     goto done;
   }
+  if (!o->dry_run &&
+      (!esp_is_file(esp_join(&e, project, "Credentials.cpp")) ||
+       !esp_is_file(esp_join(&e, project, "config/CredentialsData.local.h")) ||
+       !esp_is_file(
+           esp_join(&e, project, "config/MacHostMapping.local.cpp")))) {
+    (void)ESP_FAIL(
+        &e,
+        jh_span("Credentials sources or local configuration are missing in "),
+        jh_span(project));
+    goto done;
+  }
+  if (explicit_option(o->toolchain_bin)) {
+    const char *directory = resolved(&e, o->toolchain_bin);
+    if (esp_ok(&e) && !esp_is_dir(directory)) {
+      (void)ESP_FAIL(&e, jh_span("--toolchain-bin directory not found: "),
+                     jh_span(directory));
+      goto done;
+    }
+  }
   if (!read_host(&e, project, o->host_environment, &host, &host_root))
     goto done;
   const char *cmake =
@@ -373,37 +459,13 @@ hal_status_t jh_credentials_build(const jh_credentials_build_options_t *o,
   const char *ninja =
       program(&e, "ninja", o->ninja, host_field(&e, host_root, "ninja"));
   const char *recipe = esp_join(&e, e.repo_root, "link_libraries/credentials");
+  /* An empty value selects the default, as --output does for HAL libraries. */
   const char *output =
-      o->build_dir != NULL
+      explicit_option(o->build_dir)
           ? resolved(&e, o->build_dir)
           : esp_join(&e, esp_join(&e, project, "build"), o->target);
   e.build_dir = output;
   const char *archive = esp_join(&e, output, "libCredentials.a");
-  if (!esp_ok(&e))
-    goto done;
-  if (!o->dry_run) {
-    if (!esp_is_file(esp_join(&e, project, "Credentials.cpp")) ||
-        !esp_is_file(esp_join(&e, project, "config/CredentialsData.local.h")) ||
-        !esp_is_file(
-            esp_join(&e, project, "config/MacHostMapping.local.cpp"))) {
-      (void)ESP_FAIL(
-          &e,
-          jh_span("Credentials sources or local configuration are missing in "),
-          jh_span(project));
-      goto done;
-    }
-    hal_status_t status = jb_fs_mkdir(output, true);
-    if (status == HAL_OK)
-      status = jb_file_lock_acquire(esp_join(&e, output, ".jh-build.lock"),
-                                    UINT32_MAX, o->canceled, NULL, &lock);
-    if (status != HAL_OK) {
-      (void)jh_fail(
-          failure, status, status == HAL_ECANCELED ? 130 : 1,
-          JH_PARTS(jh_span("Cannot lock Credentials build directory: "),
-                   jh_span(output)));
-      goto done;
-    }
-  }
   const char *tree = esp_join(&e, output, ".jh-cmake");
   const char *const configure[] = {cmake, "-S", recipe, "-B",
                                    tree,  "-G", "Ninja"};
@@ -423,10 +485,23 @@ hal_status_t jh_credentials_build(const jh_credentials_build_options_t *o,
                                "Credentials"};
   for (size_t i = 0; i < COUNTOF(build) && esp_ok(&e); ++i)
     (void)esp_push(&e, &plan->build, jh_span(build[i]));
-  if (esp_ok(&e) &&
-      esp_storage(&e,
-                  jb_string_append(&plan->archive, archive, strlen(archive))) &&
-      !o->dry_run && verify_build_tree(&e, tree, &plan->configure) &&
+  if (!esp_ok(&e) ||
+      !esp_storage(
+          &e, jb_string_append(&plan->archive, archive, strlen(archive))) ||
+      o->dry_run)
+    goto done;
+  /* Create the output only after every tool and SDK was found. */
+  hal_status_t status = jb_fs_mkdir(output, true);
+  if (status == HAL_OK)
+    status = jb_file_lock_acquire(esp_join(&e, output, ".jh-build.lock"),
+                                  UINT32_MAX, o->canceled, NULL, &lock);
+  if (status != HAL_OK) {
+    (void)jh_fail(failure, status, status == HAL_ECANCELED ? 130 : 1,
+                  JH_PARTS(jh_span("Cannot lock Credentials build directory: "),
+                           jh_span(output)));
+    goto done;
+  }
+  if (verify_build_tree(&e, tree, &plan->configure) &&
       run_command(&e, &plan->configure) && run_command(&e, &plan->build) &&
       !esp_is_file(archive))
     (void)ESP_FAIL(&e,
@@ -453,19 +528,27 @@ static bool local_exists(jh_esp_t *e, const char *path) {
   return false;
 }
 
-static bool copy_template(jh_esp_t *e, const char *source,
-                          const char *destination) {
-  jb_fs_info_t source_info = {0};
-  if (jb_fs_status(source, false, &source_info) != HAL_OK ||
-      source_info.kind != JB_FS_REGULAR)
+/* The bytes of a regular template file; a link is refused. */
+static bool read_template(jh_esp_t *e, const char *source,
+                          jb_file_data_t *data) {
+  jb_fs_info_t info = {0};
+  if (jb_fs_status(source, false, &info) != HAL_OK ||
+      info.kind != JB_FS_REGULAR)
     return ESP_FAIL(e,
                     jh_span("Expected a regular Credentials template file: "),
                     jh_span(source));
+  return esp_read(e, source, data);
+}
+
+static bool copy_template(jh_esp_t *e, const char *source,
+                          const char *destination) {
   jb_file_data_t data = {0};
   bool changed = false;
-  if (esp_read(e, source, &data))
-    (void)esp_storage(e, jb_file_write_atomic(destination, data.data,
-                                              data.length, false, &changed));
+  if (read_template(e, source, &data))
+    (void)file_step(e,
+                    jb_file_write_atomic(destination, data.data, data.length,
+                                         false, &changed),
+                    3, "Cannot write Credentials file: ", destination);
   jb_file_release(&data);
   return esp_ok(e);
 }
@@ -485,44 +568,70 @@ static bool check_local(jh_esp_t *e, const char *path, bool test) {
   return present;
 }
 
-static bool generate_local(jh_esp_t *e, const char *config, bool test,
-                           bool staged) {
-  const char *const names[] = {"CredentialsData", "MacHostMapping"};
-  const char *const suffixes[] = {".h", ".cpp"};
+/* Create the missing local files of config from the examples, or from the
+ * test data. Every source is read before the first file is created, and
+ * publication never replaces a file that appears meanwhile, for example saved
+ * by an editor. A failure removes the files this run created, so the caller
+ * keeps other jh runs out of config until this returns: one must not accept
+ * a file that a failing --test run removes again. */
+static bool generate_local(jh_esp_t *e, const char *config, bool test) {
+  static const char *const names[] = {"CredentialsData", "MacHostMapping"};
+  static const char *const suffixes[] = {".h", ".cpp"};
   const char *destinations[COUNTOF(names)] = {0};
-  bool missing[COUNTOF(names)] = {0};
-  bool need_write = false;
+  bool missing[COUNTOF(names)] = {0}, created[COUNTOF(names)] = {0};
+  jb_file_data_t sources[COUNTOF(names)] = {{0}};
   for (size_t i = 0; i < COUNTOF(names) && esp_ok(e); ++i) {
     destinations[i] = esp_join(e, config,
                                ESP_TEXT(e, jh_span(names[i]), jh_span(".local"),
                                         jh_span(suffixes[i])));
     missing[i] = !check_local(e, destinations[i], test);
-    need_write = need_write || missing[i];
   }
-  if (!esp_ok(e) || !need_write)
-    return esp_ok(e);
-
-  jb_file_lock_t *lock = NULL;
-  if (!staged) {
-    const char *lock_path = esp_join(e, config, ".jh-configure.lock");
-    if (!esp_ok(e) ||
-        !esp_storage(
-            e, jb_file_lock_acquire(lock_path, UINT32_MAX, NULL, NULL, &lock)))
-      return false;
-    for (size_t i = 0; i < COUNTOF(names) && esp_ok(e); ++i)
-      missing[i] = !check_local(e, destinations[i], test);
-  }
+  for (size_t i = 0; i < COUNTOF(names) && esp_ok(e); ++i)
+    if (missing[i])
+      (void)read_template(
+          e,
+          esp_join(e, config,
+                   ESP_TEXT(e, jh_span(names[i]),
+                            jh_span(test ? ".test" : ".example"),
+                            jh_span(suffixes[i]))),
+          &sources[i]);
   for (size_t i = 0; i < COUNTOF(names) && esp_ok(e); ++i) {
-    if (!missing[i] || check_local(e, destinations[i], test))
+    if (!missing[i])
       continue;
-    const char *source = esp_join(e, config,
-                                  ESP_TEXT(e, jh_span(names[i]),
-                                           jh_span(test ? ".test" : ".example"),
-                                           jh_span(suffixes[i])));
-    (void)copy_template(e, source, destinations[i]);
+    (void)file_step(e,
+                    jh_process_publish_new(destinations[i], sources[i].data,
+                                           sources[i].length, &created[i]),
+                    3,
+                    "Cannot create Credentials local file: ", destinations[i]);
+    /* A file created meanwhile stays; test data must not join it. */
+    if (esp_ok(e) && !created[i] && test)
+      (void)jh_fail(e->failure, HAL_EEXIST, 2,
+                    JH_PARTS(jh_span("refusing to replace existing local "
+                                     "configuration with test data: "),
+                             jh_span(destinations[i])));
   }
-  if (lock != NULL)
-    (void)esp_storage(e, jb_file_lock_release(&lock));
+  for (size_t i = 0; i < COUNTOF(names); ++i) {
+    if (!esp_ok(e) && created[i])
+      (void)jb_fs_remove(destinations[i], false);
+    jb_file_release(&sources[i]);
+  }
+  return esp_ok(e);
+}
+
+/* Append directory and each missing ancestor, innermost first: the
+ * directories a following jb_fs_mkdir(directory, true) creates. */
+static bool missing_directories(jh_esp_t *e, const char *directory,
+                                jb_vector_t *missing) {
+  for (const char *path = directory; esp_ok(e);) {
+    jb_fs_info_t info = {0};
+    if (jb_fs_status(path, false, &info) != HAL_ENOENT ||
+        !esp_push(e, missing, jh_span(path)))
+      break;
+    const char *parent = esp_parent(e, path);
+    if (strcmp(parent, path) == 0)
+      break;
+    path = parent;
+  }
   return esp_ok(e);
 }
 
@@ -547,10 +656,16 @@ static bool install_template(jh_esp_t *e, const char *source,
                       jh_span(directory));
   }
   const char *parent = esp_parent(e, destination);
+  jb_vector_t created = {0};
   jb_temp_dir_t *staging = NULL;
-  if (!esp_ok(e) || !esp_storage(e, jb_fs_mkdir(parent, true)) ||
-      !esp_storage(e, jb_temp_dir_create(parent, &staging)))
+  if (!esp_list_init(e, &created))
     return false;
+  if (!missing_directories(e, parent, &created) ||
+      !file_step(e, jb_fs_mkdir(parent, true), 3,
+                 "Cannot create Credentials parent directory: ", parent) ||
+      !file_step(e, jb_temp_dir_create(parent, &staging), 3,
+                 "Cannot create a Credentials staging directory in ", parent))
+    goto done;
 
   // Copy only public template files. A configured template may have ignored
   // local files and archives in the same tree.
@@ -574,10 +689,22 @@ static bool install_template(jh_esp_t *e, const char *source,
   const char *translation = esp_join(e, source, "README.pl.md");
   if (esp_ok(e) && esp_is_file(translation))
     (void)copy_template(e, translation, esp_join(e, payload, "README.pl.md"));
-  if (esp_ok(e) &&
-      generate_local(e, esp_join(e, payload, "config"), test, true))
-    (void)esp_storage(e, jb_fs_rename(payload, destination));
-  (void)esp_storage(e, jb_temp_dir_remove(&staging));
+  if (esp_ok(e) && generate_local(e, esp_join(e, payload, "config"), test))
+    (void)file_step(e, jb_fs_rename(payload, destination), 3,
+                    "Cannot install Credentials at ", destination);
+done:
+  if (staging != NULL) {
+    const hal_status_t removed = jb_temp_dir_remove(&staging);
+    (void)file_step(e, removed, 3,
+                    "Cannot remove the Credentials staging directory ",
+                    removed == HAL_OK ? "" : jb_temp_dir_path(staging));
+  }
+  /* A failed installation also removes the parents it created, while they
+   * stay empty. */
+  for (size_t i = 0; !esp_ok(e) && i < jb_vector_size(&created); ++i)
+    if (jb_fs_remove(esp_at(&created, i), false) != HAL_OK)
+      break;
+  jh_list_destroy(&created);
   return esp_ok(e);
 }
 
@@ -601,7 +728,14 @@ hal_status_t jh_credentials_configure(const char *project, const char *source,
                    jh_span(config));
     goto done;
   }
-  (void)generate_local(&e, config, test, false);
+  /* The lock leaves no file in config. */
+  jh_process_directory_lock_t *lock = NULL;
+  if (file_step(&e, jh_process_lock_directory(config, &lock), 1,
+                "Cannot lock Credentials configuration: ", config)) {
+    (void)generate_local(&e, config, test);
+    (void)file_step(&e, jh_process_unlock_directory(&lock), 1,
+                    "Cannot unlock Credentials configuration: ", config);
+  }
 done:
   jh_list_destroy(&e.strings);
   return failure->status;

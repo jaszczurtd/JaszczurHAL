@@ -105,6 +105,9 @@ bool cc_plan(jh_compile_ctx_t *c, jb_json_tree_t *config,
              jb_json_tree_t **plan);
 /* os.environ.get(name): the value of a variable of this process, or NULL. */
 const char *cc_environment(jh_compile_ctx_t *c, const char *name);
+/* Whether the build follows a native Windows host: always on Windows, and
+ * with JH_TEST_WINDOWS_HOST=1 for the checks of that host elsewhere. */
+bool cc_windows_host(void);
 
 /* ---- Memory map overview (jh_compile_memory.c) ---- */
 /* format_size of jh-vscode: B below 1 KiB, KiB with one decimal below 1 MiB,

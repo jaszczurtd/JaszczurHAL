@@ -460,11 +460,11 @@ The library runner calls the backend directly. `scripts/build_esp_idf.py flash`
 validates and flashes an existing build. The build and flash tools both read
 component source lists and dependencies from `config/tooling/esp_idf_components.json`.
 
-| Action | Behavior |
+| Command | Behavior |
 |---|---|
-| `build` | Optionally removes the selected output with `--clean`, generates project/board/SDK inputs, builds with the pinned ESP-IDF, captures toolchain provenance, and validates artifacts. |
-| `artifacts` | Revalidates an existing build and rewrites the deterministic `jh_esp_idf_artifacts.json` manifest without compiling the project; a device tree build only runs the compiler's ABI probes again. |
-| `flash` | Revalidates the existing build, requires `--port`, and invokes ESP-IDF flash with the complete image/offset set before validating the flash log and manifest again. |
+| `jh esp build` | Optionally removes the selected output with `--clean`, generates project/board/SDK inputs, builds with the pinned ESP-IDF, captures toolchain provenance, and validates artifacts. |
+| `jh esp artifacts` | Revalidates an existing build and rewrites the deterministic `jh_esp_idf_artifacts.json` manifest without compiling the project; a device tree build only runs the compiler's ABI probes again. |
+| `build_esp_idf.py flash` | Revalidates the existing build, requires `--port`, and invokes ESP-IDF flash with the complete image/offset set before validating the flash log and manifest again. `flash` is the only action this script accepts. |
 
 ESP-IDF processes started by a build or flash get `TMPDIR` pointing to `tmp/` in
 the build directory, which the runner empties before they start and removes

@@ -231,15 +231,18 @@ if(BUILD_TESTING)
   jh_tool_target(jh_clocks_test)
   add_test(NAME jh_clocks COMMAND jh_clocks_test "${_jh_hal_root}"
     "${CMAKE_CURRENT_BINARY_DIR}")
-  # Exercise errors that real allocations and metadata reads rarely produce.
-  # Only the test objects redirect calls; the production libraries are shared.
+  # Exercise errors that real allocations, metadata reads and ESP-IDF builds
+  # rarely produce. Only the test objects redirect calls; the production
+  # libraries are shared. The firmware build steps call a test ESP-IDF backend,
+  # so the artifact manifest checks run without an SDK.
   get_target_property(_jh_failure_sources jh SOURCES)
   list(REMOVE_ITEM _jh_failure_sources src/main.c)
-  add_library(jh_failure_objects OBJECT ${_jh_failure_sources} json/jh_json_file.c)
+  add_library(jh_failure_objects OBJECT ${_jh_failure_sources} json/jh_json_file.c
+    build/jh_compile_run.c)
   target_link_libraries(jh_failure_objects PRIVATE jh_host jh_device jh_build)
   target_compile_definitions(jh_failure_objects PRIVATE
     jb_fs_status=jh_test_fs_status jb_fs_mkdir=jh_test_fs_mkdir
-    jh_project_config_read=jh_test_config_read)
+    jh_project_config_read=jh_test_config_read jh_esp_run=jh_test_esp_run)
   jh_tool_target(jh_failure_objects)
   add_executable(jh_cli_failures_test tests/test_cli_failures.c
     $<TARGET_OBJECTS:jh_failure_objects>)
@@ -249,8 +252,16 @@ if(BUILD_TESTING)
   add_test(NAME jh_cli_failures COMMAND jh_cli_failures_test "${_jh_hal_root}"
     "${CMAKE_CURRENT_BINARY_DIR}")
   # The library API around its child processes and the ESP-IDF library model
-  # without a configured SDK.
-  add_executable(jh_library_test tests/test_library.c)
+  # without a configured SDK. Its own copy of jh_credentials.c redirects the
+  # file checks and the publication of Credentials configure.
+  add_library(jh_credentials_test_objects OBJECT build/jh_credentials.c)
+  target_link_libraries(jh_credentials_test_objects PRIVATE jh_build)
+  target_compile_definitions(jh_credentials_test_objects PRIVATE
+    jb_fs_status=jh_test_credentials_status
+    jh_process_publish_new=jh_test_credentials_publish)
+  jh_tool_target(jh_credentials_test_objects)
+  add_executable(jh_library_test tests/test_library.c
+    $<TARGET_OBJECTS:jh_credentials_test_objects>)
   target_link_libraries(jh_library_test PRIVATE jh_build)
   jh_tool_target(jh_library_test)
   add_test(NAME jh_library_api COMMAND jh_library_test "${CMAKE_CURRENT_BINARY_DIR}"
@@ -302,10 +313,12 @@ if(BUILD_TESTING)
   set_tests_properties(jh_boards PROPERTIES TIMEOUT 300)
   # The target facts and library commands: registry facts, build directory
   # keys and the errors of library build, install and inspect that need no
-  # SDK.
+  # SDK. jh_library_test stands in for the component manager of the
+  # Credentials builds.
   add_test(NAME jh_library COMMAND "${CMAKE_COMMAND}" "-DJH=$<TARGET_FILE:jh>"
     "-DJH_HAL_SOURCE=${CMAKE_CURRENT_SOURCE_DIR}/../.."
     "-DJH_WORK=${CMAKE_CURRENT_BINARY_DIR}/library check ż"
+    "-DJH_COMPONENT_STUB=$<TARGET_FILE:jh_library_test>"
     -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_library.cmake")
   set_tests_properties(jh_library PROPERTIES TIMEOUT 120)
   # The model and plan of a firmware build (jh compile --dry-run) on a

@@ -641,16 +641,63 @@ static const char *static_output(build_t *b, bool tree, const char *config,
   return safe_output(b, output) ? output : NULL;
 }
 
+/* The Pico SDK checkout: --sdk-dir, JH_PICO_SDK_DIR or the managed one. */
+static const char *pico_sdk_dir(build_t *b) {
+  const jh_library_build_options_t *o = b->options;
+  return rooted(
+      b,
+      o->sdk_dir != NULL
+          ? o->sdk_dir
+          : environment(b, "JH_PICO_SDK_DIR",
+                        text(b, JH_PARTS(jh_span(o->root),
+                                         jh_span("/third_party/pico-sdk")))));
+}
+
+/* The RISC-V toolchain root: --toolchain, JH_RISCV_TOOLCHAIN_DIR or the
+ * managed one. */
+static const char *riscv_toolchain_dir(build_t *b) {
+  const jh_library_build_options_t *o = b->options;
+  const char *toolchain = o->toolchain != NULL ? o->toolchain : "";
+  if (toolchain[0] == '\0')
+    toolchain =
+        environment(b, "JH_RISCV_TOOLCHAIN_DIR",
+                    text(b, JH_PARTS(jh_span(o->root),
+                                     jh_span("/third_party/riscv-toolchain"))));
+  return rooted(b, toolchain);
+}
+
+/* scripts/ensure_<script> --enable --repo-root <root> <option> <directory>. */
+static bool ensure_directory(build_t *b, const char *script,
+                             const char *component, const char *option,
+                             const char *directory) {
+  jb_vector_t args = {0};
+  if (!storage(b, jh_list_init(&args)))
+    return false;
+  (void)push(b, &args, JH_PARTS(jh_span("--enable")));
+  (void)push(b, &args, JH_PARTS(jh_span("--repo-root")));
+  (void)push(b, &args, JH_PARTS(jh_span(b->options->root)));
+  (void)push(b, &args, JH_PARTS(jh_span(option)));
+  (void)push(b, &args, JH_PARTS(jh_span(directory)));
+  const bool result = ensure(b, script, component, &args);
+  jh_list_destroy(&args);
+  return result;
+}
+
+static bool ensure_pico_sdk(build_t *b, const char *sdk) {
+  return ensure_directory(b, "ensure_pico_sdk.sh", "pico-sdk", "--sdk-dir",
+                          sdk);
+}
+
+static bool ensure_riscv_toolchain(build_t *b, const char *toolchain) {
+  return ensure_directory(b, "ensure_riscv_toolchain.sh", "riscv-toolchain",
+                          "--dir", toolchain);
+}
+
 static bool pico_sdk(build_t *b, jh_library_build_result_t *result,
                      const char *default_board, const char *isa) {
   const jh_library_build_options_t *o = b->options;
   const char *root = o->root;
-  const char *sdk =
-      o->sdk_dir != NULL
-          ? o->sdk_dir
-          : environment(b, "JH_PICO_SDK_DIR",
-                        text(b, JH_PARTS(jh_span(root),
-                                         jh_span("/third_party/pico-sdk"))));
+  const char *sdk = pico_sdk_dir(b);
   const char *picotool =
       o->picotool_dir != NULL
           ? o->picotool_dir
@@ -661,17 +708,12 @@ static bool pico_sdk(build_t *b, jh_library_build_result_t *result,
           : environment(b, "JH_PICOTOOL_BUILD_DIR",
                         text(b, JH_PARTS(jh_span(root),
                                          jh_span("/.build/tools/picotool"))));
-  const char *toolchain = o->toolchain != NULL ? o->toolchain : "";
   const bool riscv = strcmp(isa, "riscv32") == 0;
-  if (riscv && toolchain[0] == '\0')
-    toolchain =
-        environment(b, "JH_RISCV_TOOLCHAIN_DIR",
-                    text(b, JH_PARTS(jh_span(root),
-                                     jh_span("/third_party/riscv-toolchain"))));
-  sdk = rooted(b, sdk);
+  const char *toolchain =
+      riscv ? riscv_toolchain_dir(b)
+            : rooted(b, o->toolchain != NULL ? o->toolchain : "");
   picotool = rooted(b, picotool);
   picotool_build = rooted(b, picotool_build);
-  toolchain = rooted(b, toolchain);
   const char *config =
       rooted(b, o->project_config != NULL ? o->project_config : "");
   if (!ok(b))
@@ -741,12 +783,7 @@ static bool pico_sdk(build_t *b, jh_library_build_result_t *result,
   for (size_t i = 0; i < jb_vector_size(o->defines) && ok(b); ++i)
     (void)push(b, &defines,
                JH_PARTS(jh_string_span(jh_list_at(o->defines, i))));
-  (void)push(b, &args, JH_PARTS(jh_span("--enable")));
-  (void)push(b, &args, JH_PARTS(jh_span("--repo-root")));
-  (void)push(b, &args, JH_PARTS(jh_span(root)));
-  (void)push(b, &args, JH_PARTS(jh_span("--sdk-dir")));
-  (void)push(b, &args, JH_PARTS(jh_span(sdk)));
-  if (!ensure(b, "ensure_pico_sdk.sh", "pico-sdk", &args))
+  if (!ensure_pico_sdk(b, sdk))
     goto done;
   if (picotool_executable[0] == '\0') {
     jh_list_destroy(&args);
@@ -777,18 +814,8 @@ static bool pico_sdk(build_t *b, jh_library_build_result_t *result,
       goto done;
     (void)push(b, &defines, JH_PARTS(jh_span("HAL_ENABLE_FREERTOS=1")));
   }
-  if (riscv) {
-    jh_list_destroy(&args);
-    if (!storage(b, jh_list_init(&args)))
-      goto done;
-    (void)push(b, &args, JH_PARTS(jh_span("--enable")));
-    (void)push(b, &args, JH_PARTS(jh_span("--repo-root")));
-    (void)push(b, &args, JH_PARTS(jh_span(root)));
-    (void)push(b, &args, JH_PARTS(jh_span("--dir")));
-    (void)push(b, &args, JH_PARTS(jh_span(toolchain)));
-    if (!ensure(b, "ensure_riscv_toolchain.sh", "riscv-toolchain", &args))
-      goto done;
-  }
+  if (riscv && !ensure_riscv_toolchain(b, toolchain))
+    goto done;
   if (!clean_output(b, output))
     goto done;
   jh_list_destroy(&args);
@@ -1316,6 +1343,41 @@ hal_status_t jh_library_build(const jh_library_build_options_t *options,
   }
   jh_list_destroy(&b.strings);
   return failure->status;
+}
+
+/* The directory of jh_library_pico_sdk or jh_library_riscv_toolchain. */
+static hal_status_t pico_component(const jh_library_build_options_t *options,
+                                   bool riscv, bool prepare, jb_string_t *out,
+                                   jh_failure_t *failure) {
+  if (options == NULL || options->root == NULL || options->base == NULL ||
+      out == NULL || failure == NULL)
+    return jh_fail_arguments(failure);
+  build_t b = {
+      options, failure, {0}, NULL, options->log_to_stderr ? stderr : stdout};
+  progress = b.log;
+  if (!storage(&b, jh_list_init(&b.strings)))
+    return failure->status;
+  const char *directory = riscv ? riscv_toolchain_dir(&b) : pico_sdk_dir(&b);
+  if (prepare && ok(&b))
+    (void)(riscv ? ensure_riscv_toolchain(&b, directory)
+                 : ensure_pico_sdk(&b, directory));
+  if (ok(&b))
+    (void)storage(&b, jb_string_assign(out, directory, strlen(directory)));
+  jh_list_destroy(&b.strings);
+  return failure->status;
+}
+
+hal_status_t jh_library_pico_sdk(const jh_library_build_options_t *options,
+                                 bool prepare, jb_string_t *out,
+                                 jh_failure_t *failure) {
+  return pico_component(options, false, prepare, out, failure);
+}
+
+hal_status_t
+jh_library_riscv_toolchain(const jh_library_build_options_t *options,
+                           bool prepare, jb_string_t *out,
+                           jh_failure_t *failure) {
+  return pico_component(options, true, prepare, out, failure);
 }
 
 hal_status_t jh_library_install(const char *build_dir, const char *prefix,

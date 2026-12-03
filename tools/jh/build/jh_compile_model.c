@@ -1562,21 +1562,68 @@ done:
 
 /* ---- apply_variant ---- */
 
+/* The text by which Path compares a path of the host: ntpath.normcase of it
+ * on Windows, the text without ASCII case for the checks of a Windows host
+ * elsewhere (JH_TEST_WINDOWS_HOST=1), else the text itself. */
+static const char *path_case(jh_compile_ctx_t *c, jb_json_span_t text) {
+  jb_string_t out = {0};
+  hal_status_t status = jb_string_init(&out, jb_heap_allocator());
+#ifdef _WIN32
+  if (status == HAL_OK)
+    status = jh_process_path_normcase(CC_TEXT(c, text), &out);
+#else
+  if (status == HAL_OK)
+    status = jb_string_assign(&out, text.data, text.length);
+  char *letters = status == HAL_OK && cc_windows_host()
+                      ? jb_string_mutable_data(&out)
+                      : NULL;
+  for (size_t i = 0; letters != NULL && i < jb_string_size(&out); ++i)
+    if (jh_ascii_is_upper(letters[i]))
+      letters[i] = (char)(letters[i] | 0x20);
+#endif
+  const char *result =
+      cc_storage(c, status) ? CC_TEXT(c, jh_string_span(&out)) : "";
+  jb_string_destroy(&out);
+  return result;
+}
+
+/* Path(path).relative_to(base) of two PurePath texts: the rest of path below
+ * base, "" for base itself, or NULL outside it. The leading parts of path,
+ * as many as base has, compare as Path compares them (path_case); the rest
+ * keeps its own spelling. */
+static const char *relative_part(jh_compile_ctx_t *c, const char *path,
+                                 const char *base) {
+  const size_t length = strlen(base);
+  const bool root = length != 0 && jh_build_separator(base[length - 1]);
+  size_t parts = root ? 0 : 1;
+  for (size_t i = 0; i < length; ++i)
+    parts += jh_build_separator(base[i]) ? 1u : 0u;
+  /* A root ("/", "C:\") keeps its separator; any other base ends before
+   * the separator that follows it in path. */
+  size_t end = 0;
+  for (size_t seen = 0; path[end] != '\0'; ++end)
+    if (jh_build_separator(path[end]) && ++seen == parts) {
+      end += root ? 1 : 0;
+      break;
+    }
+  const char *prefix = path_case(c, (jb_json_span_t){path, end});
+  if (!cc_ok(c) ||
+      strcmp(prefix, path_case(c, (jb_json_span_t){base, length})) != 0)
+    return NULL;
+  return path + end + (path[end] != '\0' && !root ? 1 : 0);
+}
+
 static void rebase_variant_path(jh_compile_ctx_t *c, jb_json_tree_t *section,
                                 jb_json_span_t key, jb_json_tree_view_t value,
                                 const char *base, const char *variant_dir) {
   const char *text = cc_str(c, value);
   if (text == NULL)
     return;
-  const char *path = cc_purepath(c, text);
-  const size_t length = strlen(base);
-  const bool root = strcmp(base, CC_SEPARATOR) == 0;
-  if (strcmp(path, base) == 0)
-    cc_set_text(c, section, CC_TEXT(c, key), variant_dir);
-  else if (strncmp(path, base, length) == 0 &&
-           (root || jh_build_separator(path[length])))
+  const char *rest = relative_part(c, cc_purepath(c, text), base);
+  if (rest != NULL)
     cc_set_text(c, section, CC_TEXT(c, key),
-                cc_path_join(c, variant_dir, path + length + (root ? 0 : 1)));
+                rest[0] == '\0' ? variant_dir
+                                : cc_path_join(c, variant_dir, rest));
 }
 
 static bool apply_variant(jh_compile_ctx_t *c, jb_json_tree_t *config) {
