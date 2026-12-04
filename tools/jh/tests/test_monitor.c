@@ -9,6 +9,7 @@
 #include "jh_monitor.h"
 #include "jh_monitor_ownership.h"
 #include "jh_process_support.h"
+#include "jh_test_support.h"
 #include <jb/file.h>
 #include <jb/filesystem.h>
 #include <stdio.h>
@@ -25,27 +26,7 @@
 #include <unistd.h>
 #endif
 
-static unsigned failures;
 static const char *work_argument; /* argv[1], for the command line check */
-
-static bool expect(bool condition, const char *description) {
-  if (!condition) {
-    fprintf(stderr, "FAIL: %s\n", description);
-    ++failures;
-  }
-  return condition;
-}
-
-static bool expect_text(const char *actual, const char *wanted,
-                        const char *description) {
-  const bool same = strcmp(actual, wanted) == 0;
-  if (!same) {
-    fprintf(stderr, "FAIL: %s\n  got:    %s\n  wanted: %s\n", description,
-            actual, wanted);
-    ++failures;
-  }
-  return same;
-}
 
 /* This test links its own copy of jh_monitor_ownership.c, which calls these
  * in place of jb_file_read, jh_json_loads_text and jh_process_publish_new.
@@ -822,7 +803,5 @@ int main(int argc, char **argv) {
   test_process(root);
   (void)expect(jb_temp_dir_remove(&temporary) == HAL_OK,
                "remove the work directory");
-  if (failures != 0)
-    fprintf(stderr, "%u failures\n", failures);
-  return failures != 0;
+  return expect_exit_status();
 }

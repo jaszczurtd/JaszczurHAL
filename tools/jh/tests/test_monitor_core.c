@@ -9,6 +9,7 @@
 #include "jh_json_file.h"
 #include "jh_monitor.h"
 #include "jh_process_support.h"
+#include "jh_test_support.h"
 #include <jb/file.h>
 #include <jb/filesystem.h>
 #include <stdio.h>
@@ -22,40 +23,6 @@
 
 #define YELLOW "\033[1;33m"
 #define NC "\033[0m"
-
-static unsigned failures;
-
-static bool expect(bool condition, const char *description) {
-  if (!condition) {
-    fprintf(stderr, "FAIL: %s\n", description);
-    ++failures;
-  }
-  return condition;
-}
-
-static bool expect_text(const char *actual, const char *wanted,
-                        const char *description) {
-  const bool same = strcmp(actual, wanted) == 0;
-  if (!same) {
-    fprintf(stderr, "FAIL: %s\n  got:    %s\n  wanted: %s\n", description,
-            actual, wanted);
-    ++failures;
-  }
-  return same;
-}
-
-/* The ports jb_serial_visit would report. */
-static const jb_serial_port_info_t *visit_ports;
-static size_t visit_count;
-
-static hal_status_t fixture_visit(jb_serial_port_fn visit, void *context) {
-  for (size_t i = 0; i < visit_count; ++i) {
-    const hal_status_t status = visit(context, &visit_ports[i]);
-    if (status != HAL_OK)
-      return status;
-  }
-  return HAL_OK;
-}
 
 static const jh_serial_source_t windows = {JH_SERIAL_WINDOWS, NULL, NULL,
                                            fixture_visit};
@@ -82,8 +49,7 @@ static void find_case(const char *name, const jb_serial_port_info_t *ports,
                       const char *preferred, bool tokens, bool follow,
                       const jh_serial_expectation_t *expected,
                       const char *wanted_port, const char *wanted_reason) {
-  visit_ports = ports;
-  visit_count = count;
+  fixture_ports(ports, count);
   jb_vector_t token_list = {0};
   jb_string_t port = {0}, reason = {0};
   if (!expect(jh_list_init(&token_list) == HAL_OK &&
@@ -156,8 +122,7 @@ static void test_port_text(void) {
                                         .pid = cases[i].pid,
                                         .has_vid = cases[i].has_vid,
                                         .has_pid = cases[i].has_pid};
-    visit_ports = &port;
-    visit_count = 1;
+    fixture_ports(&port, 1);
     jb_vector_t records = {0};
     jb_string_t text = {0};
     if (expect(jh_serial_records_init(&records) == HAL_OK &&
@@ -396,8 +361,7 @@ static void test_find_listing(void) {
    * them either. */
   static const jb_serial_port_info_t ports[] = {
       PICO("COM1", "R1", "Router Reset - JaszczurHAL CDC")};
-  visit_ports = ports;
-  visit_count = COUNTOF(ports);
+  fixture_ports(ports, COUNTOF(ports));
   selection.preferred = "COM1";
   selection.preferred_cut = true;
   if (expect(jh_monitor_find_port(&windows, &selection, &found, &reason) ==
@@ -428,14 +392,13 @@ static void test_waiting(void) {
   if (!expect(jb_string_init(&text, jb_heap_allocator()) == HAL_OK,
               "start the waiting text"))
     return;
-  visit_ports = ports;
-  visit_count = COUNTOF(ports);
+  fixture_ports(ports, COUNTOF(ports));
   if (expect(jh_monitor_waiting_ports(&windows, &text) == HAL_OK,
              "waiting ports"))
     (void)expect_text(jb_string_data(&text),
                       " (COM3[other|0483:374e|ST], COM10[pico|2e8a:000a|Pico])",
                       "waiting suffix of listed ports");
-  visit_count = 0;
+  fixture_ports(NULL, 0);
   if (expect(jh_monitor_waiting_ports(&windows, &text) == HAL_OK,
              "waiting without ports"))
     (void)expect_text(jb_string_data(&text), "",
@@ -444,7 +407,7 @@ static void test_waiting(void) {
   (void)expect(jh_monitor_port_exists(&windows, "COM3", &exists) == HAL_OK &&
                    !exists,
                "a Windows port exists only among the records");
-  visit_count = COUNTOF(ports);
+  fixture_ports(ports, COUNTOF(ports));
   (void)expect(jh_monitor_port_exists(&windows, "\\\\.\\com10", &exists) ==
                        HAL_OK &&
                    exists,
@@ -457,7 +420,7 @@ static void test_waiting(void) {
     (void)at("wait/sys", sys, sizeof sys);
     const jh_serial_source_t linux_source = {JH_SERIAL_LINUX, dev, sys,
                                              fixture_visit};
-    visit_count = 0;
+    fixture_ports(NULL, 0);
     (void)expect(
         symlink("missing", at("wait/dev/ttyUSB1", path, sizeof path)) == 0 &&
             symlink("missing", at("wait/dev/ttyACM9", path, sizeof path)) ==
@@ -711,7 +674,7 @@ static jh_monitor_host_t fake_host(fake_t *fake,
 static void test_owners(const char *temporary) {
   fake_t fake = {0};
   const jh_monitor_host_t host = fake_host(&fake, &windows, temporary);
-  visit_count = 0;
+  fixture_ports(NULL, 0);
   jb_vector_t pids = {0};
   jb_string_t lines = {0}, error = {0};
   jh_monitor_owner_t owner;
@@ -1357,7 +1320,5 @@ int main(int argc, char **argv) {
 #endif
   (void)expect(jb_temp_dir_remove(&temporary) == HAL_OK,
                "remove the work directory");
-  if (failures != 0)
-    fprintf(stderr, "%u failures\n", failures);
-  return failures != 0;
+  return expect_exit_status();
 }

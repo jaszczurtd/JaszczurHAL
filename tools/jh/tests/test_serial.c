@@ -8,6 +8,7 @@
 #include "jh_failure.h"
 #include "jh_json_file.h"
 #include "jh_serial.h"
+#include "jh_test_support.h"
 #include <jb/file.h>
 #include <jb/filesystem.h>
 #include <stdio.h>
@@ -20,40 +21,6 @@
 
 #define LINE_MAX_BYTES 1024u
 
-static unsigned failures;
-
-static bool expect(bool condition, const char *description) {
-  if (!condition) {
-    fprintf(stderr, "FAIL: %s\n", description);
-    ++failures;
-  }
-  return condition;
-}
-
-static bool expect_text(const char *actual, const char *wanted,
-                        const char *description) {
-  const bool same = strcmp(actual, wanted) == 0;
-  if (!same) {
-    fprintf(stderr, "FAIL: %s\n  got:    %s\n  wanted: %s\n", description,
-            actual, wanted);
-    ++failures;
-  }
-  return same;
-}
-
-/* The ports jb_serial_visit would report. */
-static const jb_serial_port_info_t *visit_ports;
-static size_t visit_count;
-
-static hal_status_t fixture_visit(jb_serial_port_fn visit, void *context) {
-  for (size_t i = 0; i < visit_count; ++i) {
-    const hal_status_t status = visit(context, &visit_ports[i]);
-    if (status != HAL_OK)
-      return status;
-  }
-  return HAL_OK;
-}
-
 static hal_status_t failing_visit(jb_serial_port_fn visit, void *context) {
   (void)visit;
   (void)context;
@@ -63,8 +30,7 @@ static hal_status_t failing_visit(jb_serial_port_fn visit, void *context) {
 static bool list_ports(const jh_serial_source_t *source,
                        const jb_serial_port_info_t *ports, size_t count,
                        jb_vector_t *records) {
-  visit_ports = ports;
-  visit_count = count;
+  fixture_ports(ports, count);
   return expect(jh_serial_list(source, records) == HAL_OK,
                 "list the fixture ports");
 }
@@ -1312,7 +1278,5 @@ int main(int argc, char **argv) {
 #else
   (void)argv;
 #endif
-  if (failures != 0)
-    fprintf(stderr, "%u failures\n", failures);
-  return failures != 0;
+  return expect_exit_status();
 }
