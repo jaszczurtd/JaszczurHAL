@@ -259,16 +259,13 @@ require("exit /b %ERRORLEVEL%" in cmd_text, "Windows launcher does not forward e
 
 if os.name == "nt":
     with tempfile.TemporaryDirectory(prefix="jh cmd spacje ") as temp_dir:
-        serial_stub = Path(temp_dir) / "serial" / "tools"
-        serial_stub.mkdir(parents=True)
-        (serial_stub.parent / "__init__.py").write_text("", encoding="utf-8")
-        (serial_stub / "__init__.py").write_text("", encoding="utf-8")
-        (serial_stub / "list_ports.py").write_text("", encoding="utf-8")
+        # Device commands use the native jh tool even without pyserial.
+        (Path(temp_dir) / "serial.py").write_text(
+            "raise ImportError('pyserial intentionally unavailable')", encoding="utf-8"
+        )
         env = os.environ.copy()
         env["JH_VSCODE_PYTHON"] = sys.executable
-        env["PYTHONPATH"] = os.pathsep.join(
-            item for item in (str(serial_stub.parents[1]), env.get("PYTHONPATH", "")) if item
-        )
+        env["PYTHONPATH"] = temp_dir
         version_command = subprocess.list2cmdline(
             [str(entry_windows), "--version"]
         )

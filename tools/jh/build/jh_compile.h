@@ -40,6 +40,12 @@ typedef struct {
   bool verbose, debug;
   bool compile_db;       /**< Select the compile database target. */
   bool neutral_identity; /**< Build the neutral RP image of this selection. */
+  /** Existing directory that receives a copy of the UF2 image of a finished
+   * CMake build (jh_compile_build); NULL or empty for none. */
+  const char *uf2_copy;
+  /** Existing directory that receives a copy of the OTA image of a finished
+   * build (jh_compile_build); NULL or empty for none. */
+  const char *ota_copy;
   /** Stream of the echoed commands, CMake's output and the memory map
    * overview of jh_compile_configure and jh_compile_build; NULL means
    * stdout. */
@@ -54,6 +60,15 @@ typedef struct {
 typedef struct {
   jb_json_tree_t *config; /**< The config-dump object. */
   jb_json_tree_t *plan;   /**< The plan object (jh_compile_plan). */
+  /** Path of the UF2 copy jh_compile_build made for uf2_copy, heap; NULL
+   * without one. */
+  char *uf2;
+  /** Path of the OTA copy jh_compile_build made for ota_copy, heap; NULL
+   * without one. */
+  char *ota;
+  /** Lowercase manifest SHA-256 verified against the ESP-IDF OTA copy. Empty
+   * for all other builds. */
+  char ota_sha256[65];
 } jh_compile_t;
 
 void jh_compile_init(jh_compile_t *compile);
@@ -115,6 +130,21 @@ hal_status_t jh_compile_configure(const jh_compile_options_t *options,
  * the normal artifact directory and publishes the files in its
  * neutral_identity subdirectory. An ESP-IDF build calls the native backend
  * and validates the configured artifact manifest under the artifact lock.
+ * With uf2_copy, a published CMake build then copies its UF2 image, still
+ * under the lock, into that directory under the image's file name, and
+ * compile->uf2 names the copy: artifacts.uf2 of the configured project, else
+ * firmware.uf2 of the artifact directory. ota_copy selects artifacts.ota or
+ * an unambiguous unsigned .ota in the selected artifact tree, skipping the
+ * managed subtrees for other variants and neutral firmware. A single
+ * top-level match takes precedence. For ESP-IDF it validates the
+ * applicationBinary bytes against the corresponding flash-image record and
+ * returns its SHA-256 in compile->ota_sha256. compile->ota names the copy. Copy
+ * directories must lie outside the artifact and CMake build trees. A variant or
+ * neutral CMake build also protects those of the ordinary project. When a
+ * requested pair fails to copy, jh restores the previous destination files and
+ * clears both output paths. Missing images and overlapping paths give exit
+ * code 5. An ESP-IDF build with uf2_copy or a compile_db build with either copy
+ * gives exit code 2.
  * Exit codes as
  * jh_compile_configure. */
 hal_status_t jh_compile_build(const jh_compile_options_t *options,

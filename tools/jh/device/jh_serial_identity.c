@@ -2,6 +2,7 @@
 #include "jh_json_file.h"
 #include "jh_python_repr.h"
 #include "jh_serial.h"
+#include "jh_usb_identifier.h"
 #include <jb/json_tree.h>
 #include <jb/unicode.h>
 #include <jb/utf8.h>
@@ -72,59 +73,30 @@ static hal_status_t optional_usb_id(jb_json_tree_view_t object, const char *key,
   jb_json_tree_view_t value = {0};
   if (!jh_json_member(object, key, &value))
     return HAL_OK;
-  const jb_json_type_t type = jh_json_type(value);
-  bool negative = false;
-  uint64_t parsed = 0;
-  jb_json_span_t text = {0};
-  if (type == JB_JSON_BOOL) {
+  if (jh_json_type(value) == JB_JSON_BOOL) {
     bool flag = false;
     (void)jb_json_tree_get_bool(value, &flag);
-    parsed = flag ? 1u : 0u;
-  } else if (type == JB_JSON_NUMBER) {
-    if (jb_json_tree_text(value, &text) != HAL_OK)
-      return HAL_EINVAL;
-    /* json.loads makes a float of a fraction, an exponent or NaN/Infinity. */
-    for (size_t i = 0; i < text.length; ++i)
-      if (text.data[i] == '.' || text.data[i] == 'e' || text.data[i] == 'E' ||
-          text.data[i] == 'N' || text.data[i] == 'I')
-        return HAL_OK;
-    if (!jh_python_int(text, 10, 0x10000u, &negative, &parsed))
-      return HAL_EINVAL;
-  } else if (type == JB_JSON_STRING) {
-    jb_json_span_t raw = {0};
-    if (jb_json_tree_text(value, &raw) != HAL_OK ||
-        !jh_python_strip(raw, &text))
-      return HAL_EINVAL;
-    if (text.length == 0)
-      return HAL_OK;
-    bool ascii = true;
-    size_t hex_letters = 0;
-    for (size_t i = 0; i < text.length; ++i) {
-      const char c = (char)(text.data[i] | 0x20);
-      ascii = ascii && (unsigned char)text.data[i] < 0x80;
-      hex_letters += c >= 'a' && c <= 'f';
-    }
-    const bool prefix =
-        text.length >= 2 && text.data[0] == '0' && (text.data[1] | 0x20) == 'x';
-    const unsigned base =
-        prefix || text.length == 4 || hex_letters != 0 ? 16u : 10u;
-    if (!ascii || !jh_python_int(text, base, 0x10000u, &negative, &parsed)) {
-      (void)jb_string_assign(error, key, strlen(key));
-      (void)jh_append(error,
-                      " must be an integer or a USB hexadecimal identifier");
-      return HAL_EINVAL;
-    }
-  } else {
+    *id = flag ? 1u : 0u;
+    *has = true;
     return HAL_OK;
   }
-  if ((negative && parsed != 0) || parsed > 0xFFFFu) {
-    (void)jb_string_assign(error, key, strlen(key));
-    (void)jh_append(error, " must be in range 0..65535");
-    return HAL_EINVAL;
+  jh_usb_id_kind_t kind;
+  uint32_t parsed = 0;
+  hal_status_t status = jh_usb_identifier(value, &kind, &parsed);
+  if (status != HAL_OK || kind == JH_USB_ID_ABSENT)
+    return status;
+  if (kind == JH_USB_ID_VALUE) {
+    *id = (uint16_t)parsed;
+    *has = true;
+    return HAL_OK;
   }
-  *id = (uint16_t)parsed;
-  *has = true;
-  return HAL_OK;
+  status = jb_string_assign(error, key, strlen(key));
+  if (status == HAL_OK)
+    status = jh_append(
+        error, kind == JH_USB_ID_RANGE
+                   ? " must be in range 0..65535"
+                   : " must be an integer or a USB hexadecimal identifier");
+  return status == HAL_OK ? HAL_EINVAL : status;
 }
 
 hal_status_t jh_serial_expectation_parse(const char *text, size_t length,

@@ -68,20 +68,6 @@ static const struct {
     {"enum", "enum jh_abi_layout_enum { JH_ABI_LAYOUT_ENUM = 1 };",
      "sizeof(enum jh_abi_layout_enum)"}};
 
-typedef struct {
-  jb_string_t output, error;
-} capture_t;
-
-static hal_status_t capture(void *context, jb_process_stream_t stream,
-                            const unsigned char *data, size_t length) {
-  capture_t *c = context;
-  jb_string_t *text = stream == JB_PROCESS_STDOUT ? &c->output : &c->error;
-  const size_t limit = 16u * 1024u * 1024u;
-  if (length > limit || jb_string_size(text) > limit - length)
-    return HAL_EOVERFLOW;
-  return jb_string_append(text, (const char *)data, length);
-}
-
 static bool whitespace(char c) {
   return c == ' ' || c == '\t' || c == '\r' || c == '\n';
 }
@@ -102,8 +88,8 @@ static void run(jh_hw_t *h, const char *compiler, const jb_vector_t *flags,
   if (h->memory.status != HAL_OK)
     return;
   jb_vector_t argv = {0};
-  capture_t c = {{0}, {0}};
-  (void)jb_string_init(&c.output, jb_heap_allocator());
+  jh_process_capture_t c = {{0}, {0}};
+  (void)jb_string_init(&c.out, jb_heap_allocator());
   (void)jb_string_init(&c.error, jb_heap_allocator());
   jh_node_storage(&h->memory, jb_vector_init(&argv, sizeof(const char *),
                                              jb_heap_allocator()));
@@ -114,10 +100,9 @@ static void run(jh_hw_t *h, const char *compiler, const jb_vector_t *flags,
   jh_node_storage(&h->memory, jb_vector_append(&argv, extra, count));
   const char *end = NULL;
   jh_node_storage(&h->memory, jb_vector_append(&argv, &end, 1));
-  const jb_process_options_t options = {compiler,  jb_vector_const_data(&argv),
-                                        directory, NULL,
-                                        120000,    capture,
-                                        NULL,      &c};
+  const jb_process_options_t options = {
+      compiler, jb_vector_const_data(&argv), directory, NULL,
+      120000,   jh_process_capture,          NULL,      &c};
   jb_process_result_t result = {0};
   const hal_status_t status = h->memory.status == HAL_OK
                                   ? jb_process_run(&options, &result)
@@ -133,11 +118,11 @@ static void run(jh_hw_t *h, const char *compiler, const jb_vector_t *flags,
                              ? trim(jh_string_span(&c.error))
                              : jh_span(hal_status_to_string(status))));
   else
-    jh_node_storage(&h->memory, jb_string_assign(out, jb_string_data(&c.output),
-                                                 jb_string_size(&c.output)));
+    jh_node_storage(&h->memory, jb_string_assign(out, jb_string_data(&c.out),
+                                                 jb_string_size(&c.out)));
   (void)jh_hw_phase(h);
   jb_string_destroy(&c.error);
-  jb_string_destroy(&c.output);
+  jb_string_destroy(&c.out);
   jb_vector_destroy(&argv);
 }
 

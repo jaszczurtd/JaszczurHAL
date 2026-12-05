@@ -227,7 +227,7 @@ Metadane obrazu i ścieżki do plików wynikowych:
 |---|---|
 | `JH_OTA_GENERATION` | 32-bitowa liczba bez znaku określająca generację obrazu i przechowywana w kontenerze. Zwiększaj ją zgodnie z polityką wydań projektu. To metadane, a nie wymuszany mechanizm zapobiegający instalacji starszej wersji. Wartość domyślna to `1`. |
 | `JH_OTA_VERSION` | Wersja obrazu zapisana w czytelnej postaci. Musi być krótsza niż 32 bajty UTF-8. Wartość domyślna to `dev`. |
-| `artifacts.ota` | Zalecane dokładne wskazanie ścieżki do niepodpisanego kontenera. Bez tej wartości narzędzie akceptuje tylko jeden, jednoznacznie wskazany plik `.ota` poniżej `buildDir`. |
+| `artifacts.ota` | Ścieżka do niepodpisanego kontenera. Bez niej build przeszukuje drzewo artefaktów, pomijając katalogi kompilacji innych wariantów i neutralnego firmware. Wybiera jedyny znaleziony niepodpisany plik `.ota`. Przy kilku plikach pierwszeństwo ma jedyny pasujący plik bezpośrednio w katalogu artefaktów. |
 | `artifacts.uf2` | Scalony obraz programu rozruchowego instalującego aktualizację i aplikacji, używany do pierwszej instalacji i odzyskiwania przez USB. |
 
 Ustawienia w obiekcie `ota` sterują działaniem narzędzia po stronie hosta:
@@ -534,14 +534,19 @@ Jeśli znasz adres urządzenia, możesz pominąć wykrywanie:
   upload-ota --project "$PWD" --host 192.168.2.200
 ```
 
-`upload-ota` kompiluje projekt i znajduje artefakt do wgrania. Wywołuje
+`upload-ota` kompiluje projekt i wysyła prywatną kopię kontenera RP lub pliku
+BIN aplikacji ESP-IDF. `jh compile` wybiera i kopiuje obraz pod blokadą
+buildu. Dla ESP-IDF porównuje BIN z wpisem obrazu flash w manifeście i zwraca
+SHA-256 używaną przy wysyłce. Przed wykrywaniem urządzeń lub transmisją
+adapter ponownie sprawdza projekt, wybrany obraz i ustawienia OTA, w tym host
+i port. Przy rozbieżności kończy akcję kodem 4. Wywołuje
 `jh ota discover` i automatycznie wybiera urządzenie tylko wtedy, gdy dokładnie
 jeden wynik pasuje do aktywnego targetu i skonfigurowanej nazwy hosta. Adapter
 przekazuje obraz i urządzenie do `jh ota upload`. To polecenie podpisuje
 kontener RP, wykonuje AUTH2, jeśli urządzenie go wymaga, i czeka na
-zaakceptowanie obrazu. Dla RP adapter przekazuje też `--output`, więc
-podpisany kontener zostaje zapisany jako `firmware.signed.ota` poniżej
-`buildDir`.
+zaakceptowanie obrazu. Dla RP adapter przekazuje też `--output` i zapisuje
+podpisany kontener w `buildDir`, zachowując nazwę bazową obrazu i dodając
+końcówkę `.signed.ota` (np. z `release.ota` powstaje `release.signed.ota`).
 
 Aby wysłać gotowy obraz bezpośrednio, uruchom polecenie z JaszczurHAL.
 Wcześniej ustaw hasło w zmiennej `OTA_PASSWORD`.

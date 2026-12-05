@@ -368,7 +368,7 @@ narzędzia.
 
 Skrypty startowe dla Uniksa i Windows uruchamiają ten sam publiczny punkt
 wejścia w Pythonie i wspólny interfejs CLI projektu firmware. Wersja dla
-Windows sprawdza Python 3 wraz z pyserial i przekazuje argumenty CLI oraz kod
+Windows sprawdza dostępność Pythona 3 i przekazuje argumenty CLI oraz kod
 wyjścia. Konfiguracja firmware domyślnie używa Ninja, przekazuje
 aktywny interpreter Python, eksportuje bazę poleceń kompilacji oraz ustala
 ścieżki picotool i toolchainu właściwe dla platformy. Przed configure

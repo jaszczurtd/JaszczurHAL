@@ -211,7 +211,7 @@ Image metadata and output paths:
 |---|---|
 | `JH_OTA_GENERATION` | Unsigned 32-bit image generation stored in the container. Increment it according to the project's release policy. It is metadata, not an enforced anti-rollback counter. The default is `1`. |
 | `JH_OTA_VERSION` | Human-readable version stored in the image. It must be shorter than 32 UTF-8 bytes. The default is `dev`. |
-| `artifacts.ota` | Preferred exact path to the unsigned container. Without it, the dispatcher accepts only one unambiguous `.ota` below `buildDir`. |
+| `artifacts.ota` | Path to the unsigned container. Without it, the build searches the artifact tree, skipping build directories for other variants and neutral firmware. It selects the only unsigned `.ota` found. If several match, a single match directly in the artifact directory takes precedence. |
 | `artifacts.uf2` | Merged boot-applier and application image used for initial installation and USB recovery. |
 
 The `ota` object controls the host tool:
@@ -521,13 +521,20 @@ Or bypass discovery for a known address:
   upload-ota --project "$PWD" --host 192.168.2.200
 ```
 
-`upload-ota` builds the project and finds the upload artifact. It uses
+`upload-ota` builds the project and sends a private copy of its RP container
+or ESP-IDF application BIN. `jh compile` selects and copies the image under
+the build lock. For ESP-IDF it also verifies the BIN against the flash-image
+record and returns the SHA-256 used by the uploader. Before discovery or
+transfer, the adapter rechecks the selected project, image and OTA settings,
+including the host and port. A mismatch stops the action with exit code 4.
+The adapter uses
 `jh ota discover` and automatically selects a device only when exactly one
 result matches the active target and configured hostname. The adapter passes
 the image and device to `jh ota upload`, which signs an RP container, completes
 AUTH2 when the device requires it, and waits for the device to accept the
-image. For RP the adapter also passes `--output`, so the signed container is
-saved as `firmware.signed.ota` below `buildDir`.
+image. For RP the adapter also passes `--output` and saves the signed
+container below `buildDir`, using the source stem and the suffix `.signed.ota`
+(for example, `release.ota` produces `release.signed.ota`).
 
 To send a previously built image directly, run this from JaszczurHAL with the
 password already set in `OTA_PASSWORD`:

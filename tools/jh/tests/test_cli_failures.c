@@ -3,6 +3,8 @@
  * prepared artifact directory. The separately compiled command objects
  * redirect only these calls, on Unix and MSVC alike.
  */
+/* Keep the serial API declarations ahead of the Windows interface macro. */
+#include "jh_serial.h"
 #define main tested_main
 #define wmain tested_wmain
 #include "../src/main.c"
@@ -20,6 +22,34 @@ static unsigned hits, failures;
  * artifact directory to the test. */
 static bool esp_stub;
 static unsigned esp_builds;
+
+/* The real CLI and serial selection run with two deterministic COM records.
+ * The tests can check the public JSON decisions on hosts without boards. */
+static hal_status_t visit_serial_ports(jb_serial_port_fn visit, void *context) {
+  const jb_serial_port_info_t board = {.device = "COM8",
+                                       .serial_number = "fixture-A"};
+  const jb_serial_port_info_t other = {.device = "COM9",
+                                       .serial_number = "fixture-B"};
+  hal_status_t status = visit(context, &board);
+  return status == HAL_OK ? visit(context, &other) : status;
+}
+
+static const jh_serial_source_t serial_source = {.platform = JH_SERIAL_WINDOWS,
+                                                 .visit = visit_serial_ports};
+
+hal_status_t jh_test_serial_list(const jh_serial_source_t *source,
+                                 jb_vector_t *records) {
+  return jh_serial_list(source ? source : &serial_source, records);
+}
+
+hal_status_t
+jh_test_serial_check(const jh_serial_source_t *source, const char *port,
+                     const jh_serial_expectation_t *expected, bool available,
+                     jb_string_t *resolved, jb_vector_t *records, size_t *index,
+                     jh_serial_match_t *match, jh_serial_decision_t *decision) {
+  return jh_serial_check(source ? source : &serial_source, port, expected,
+                         available, resolved, records, index, match, decision);
+}
 
 hal_status_t jh_test_esp_run(const jh_esp_options_t *request,
                              jh_esp_result_t *result, jh_failure_t *failure) {
@@ -81,14 +111,14 @@ static void expect(bool ok, const char *what) {
 
 /* dispatch() of one command line in a zeroed ctx, which the caller inspects
  * and then releases with cli_destroy. */
-static void cli_dispatch(jh_cli_t *ctx, size_t argc, const char *const *argv) {
+static int cli_dispatch(jh_cli_t *ctx, size_t argc, const char *const *argv) {
   jh_failure_init(&ctx->failure);
   jh_json_location_init(&ctx->location);
   arguments_init(&ctx->args);
   (void)jh_list_init(&ctx->strings);
   (void)jb_vector_init(&ctx->workspace, 1, jb_heap_allocator());
   (void)jb_string_init(&ctx->result, jb_heap_allocator());
-  (void)dispatch(ctx, argc, argv);
+  return dispatch(ctx, argc, argv);
 }
 
 static void cli_destroy(jh_cli_t *ctx) {
@@ -110,6 +140,65 @@ static void expect_read_diagnostic(size_t argc, const char *const *argv) {
              strstr(jb_string_data(&ctx.failure.message),
                     "cannot read header") != NULL,
          "fatal lint read preserves message, code and source");
+  cli_destroy(&ctx);
+}
+
+static void check_serial_commands(void) {
+  const char identity[] = "{\"usbSerialNumber\":\"fixture-A\"}";
+  const struct {
+    const char *port, *decision;
+    bool with_identity;
+    int exit_code;
+  } cases[] = {{"com8", "accepted", true, 0},
+               {"COM8", "accepted", false, 0},
+               {"COM9", "unverified", true, 1},
+               {"COM7", "unknown", true, 1},
+               {"COM7", "unavailable", false, 1}};
+  for (size_t i = 0; i < COUNTOF(cases); ++i) {
+    const char *args[] = {"jh",
+                          "serial",
+                          "check",
+                          "--json",
+                          "--require-available",
+                          "--port",
+                          cases[i].port,
+                          "--identity-json",
+                          identity};
+    jh_cli_t ctx = {.json = true};
+    const int rc = cli_dispatch(
+        &ctx, COUNTOF(args) - (cases[i].with_identity ? 0 : 2), args);
+    jb_json_tree_t *tree = NULL;
+    jb_json_tree_view_t root = {0};
+    jb_json_span_t decision = {0};
+    expect(rc == cases[i].exit_code && ctx.failure.status == HAL_OK &&
+               jh_json_loads_text(jh_string_span(&ctx.result), &tree) ==
+                   HAL_OK &&
+               jb_json_tree_root(tree, &root) == HAL_OK &&
+               jh_json_string(jh_json_field(root, "decision"), &decision) &&
+               jh_span_equal(decision, jh_span(cases[i].decision)),
+           cases[i].decision);
+    jb_json_tree_destroy(tree);
+    cli_destroy(&ctx);
+  }
+  const char *args[] = {"jh",         "serial",          "list",
+                        "--verified", "--identity-json", identity,
+                        "--json"};
+  jh_cli_t ctx = {.json = true};
+  jb_json_tree_t *tree = NULL;
+  jb_json_tree_view_t root = {0};
+  expect(cli_dispatch(&ctx, COUNTOF(args), args) == 0 &&
+             ctx.failure.status == HAL_OK &&
+             jh_json_loads_text(jh_string_span(&ctx.result), &tree) == HAL_OK &&
+             jb_json_tree_root(tree, &root) == HAL_OK,
+         "serial list --verified");
+  const jb_json_tree_view_t ports = jh_json_field(root, "ports");
+  jb_json_span_t port = {0};
+  expect(jh_json_count(ports) == 1 &&
+             jh_json_string(jh_json_field(jh_json_item(ports, 0), "port"),
+                            &port) &&
+             jh_span_equal(port, jh_span("COM8")),
+         "only the verified port reaches the CLI result");
+  jb_json_tree_destroy(tree);
   cli_destroy(&ctx);
 }
 
@@ -157,6 +246,9 @@ static const esp_case_t esp_cases[] = {
      "ESP-IDF artifact manifest is missing artifacts"},
     {"1", ESP_ARTIFACTS, ", \"flashImages\": []", false,
      "ESP-IDF artifact manifest is missing flash images"},
+    {"1", ESP_ARTIFACTS,
+     ", \"flashImages\": [{\"offset\": \"0x0\", \"path\": \"../outside.bin\"}]",
+     false, "ESP-IDF artifact escapes the build directory: ../outside.bin"},
     {"1", ESP_ARTIFACTS,
      ", \"flashImages\": [{\"offset\": \" \", \"path\": \"bootloader.bin\"}]",
      false, "ESP-IDF artifact manifest has an invalid flash offset"},
@@ -281,6 +373,58 @@ static void check_esp_manifests(const char *root, const char *build_root) {
   }
   expect(esp_builds == COUNTOF(esp_cases),
          "each manifest check follows one ESP-IDF build");
+  /* The application and its expected hash travel together, even after a
+   * second build replaces the manifest. Reject bad bytes before publication. */
+  static const char sha[] =
+      "4a41da3db4bab17a6e180b405858397ed01d93b3b89ebdf91fdf9eb458a5b9fc";
+  const char *args[] = {"jh",         "compile",
+                        "--root",     root,
+                        "--project",  jb_string_data(&project),
+                        "--ota-copy", jb_string_data(&build),
+                        "--json"};
+  const struct {
+    const char *feature, *image, *digest;
+    int size;
+    bool valid;
+  } ota[] = {
+      {"HAL_ENABLE_OTA", "application.bin", sha, 12, true},
+      {"HAL_ENABLE_OTA", "application.bin", sha, 11, false},
+      {"HAL_ENABLE_OTA", "application.bin",
+       "0000000000000000000000000000000000000000000000000000000000000000", 12,
+       false},
+      {"HAL_ENABLE_OTA", "bootloader.bin", sha, 12, false},
+      {"HAL_ENABLE_FREERTOS", "application.bin", sha, 12, false},
+  };
+  ready = ready && join_path(jb_string_data(&build), "application.bin", &file);
+  for (size_t i = 0; i < COUNTOF(ota) && ready; ++i) {
+    char text[768];
+    (void)snprintf(
+        text, sizeof text,
+        "{\"schemaVersion\":1,\"target\":\"esp32s3\","
+        "\"board\":\"waveshare-esp32-s3-zero\",\"assembly\":null" ESP_ARTIFACTS
+        ",\"integration\":{\"resolvedFeatures\":[\"%s\"]},"
+        "\"flashImages\":[{\"offset\":\"0x10000\",\"path\":\"%s\","
+        "\"sha256\":\"%s\",\"size\":%d}]}",
+        ota[i].feature, ota[i].image, ota[i].digest, ota[i].size);
+    (void)jb_fs_remove(jb_string_data(&file), false);
+    expect(write_text(jb_string_data(&manifest), text),
+           "write ESP OTA manifest");
+    jh_cli_t ctx = {.json = true};
+    cli_dispatch(&ctx, COUNTOF(args), args);
+    jb_file_data_t copy = {0};
+    const hal_status_t copied = jb_file_read(jb_string_data(&file), 32, &copy);
+    if (ota[i].valid)
+      expect(ctx.failure.status == HAL_OK && copied == HAL_OK &&
+                 copy.length == 12 &&
+                 memcmp(copy.data, "application\n", 12) == 0 &&
+                 strstr(jb_string_data(&ctx.result), sha) != NULL,
+             "copy the application and return its verified SHA-256");
+    else
+      expect(ctx.failure.exit_code == 5 && copied == HAL_ENOENT,
+             "refuse an unverified ESP OTA application before publication");
+    jb_file_release(&copy);
+    cli_destroy(&ctx);
+  }
   esp_stub = false;
   for (size_t i = 0; i < COUNTOF(owned); ++i)
     jb_string_destroy(owned[i]);
@@ -423,6 +567,7 @@ int main(int argc, char **argv) {
          "an unadorned helper error is not an allocation failure");
   jh_failure_destroy(&context.failure);
   check_esp_manifests(argv[1], argv[2]);
+  check_serial_commands();
 done:
   jb_string_destroy(&dependency);
   jb_string_destroy(&output);

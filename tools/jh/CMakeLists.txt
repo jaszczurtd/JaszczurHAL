@@ -91,8 +91,19 @@ target_link_libraries(jh_host PUBLIC jh_registry jb::host jb::unicode PRIVATE pc
 jh_tool_target(jh_host)
 include("${CMAKE_CURRENT_LIST_DIR}/../../cmake/jh_host_network.cmake")
 jh_add_host_network_library(jh_network)
+# The BOOTSEL backend includes the host's POSIX/Windows file and volume APIs.
+add_library(jh_bootsel_platform STATIC device/jh_bootsel_platform.c)
+if(WIN32)
+  target_sources(jh_bootsel_platform PRIVATE device/jh_bootsel_windows.c)
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  target_sources(jh_bootsel_platform PRIVATE device/jh_bootsel_linux.c)
+endif()
+target_include_directories(jh_bootsel_platform PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/device")
+target_link_libraries(jh_bootsel_platform PUBLIC jh_files)
+jh_tool_target(jh_bootsel_platform)
 add_library(jh_device STATIC device/jh_firmware_build.c device/jh_firmware_read.c
   device/jh_build_metadata.c device/jh_ota_discovery.c device/jh_ota_upload.c
+  device/jh_bootsel.c
   device/jh_serial_ports.c device/jh_serial_identity.c
   device/jh_monitor_ownership.c device/jh_monitor.c)
 target_include_directories(jh_device PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/device")
@@ -108,7 +119,7 @@ target_compile_definitions(jh_ota_support PUBLIC HAL_ENABLE_CRYPTO HAL_ENABLE_CR
 target_link_libraries(jh_ota_support PRIVATE jh_network jb::base)
 target_compile_features(jh_ota_support PRIVATE c_std_11 cxx_std_11)
 target_include_directories(jh_device PRIVATE "${_jh_hal_source_root}")
-target_link_libraries(jh_device PUBLIC jh_files PRIVATE jh_network jh_ota_support)
+target_link_libraries(jh_device PUBLIC jh_files PRIVATE jh_host jh_network jh_ota_support jh_bootsel_platform)
 if(WIN32)
   target_link_libraries(jh_device PRIVATE bcrypt)
 endif()
@@ -136,7 +147,7 @@ add_executable(jh src/main.c src/jh_cli_result.c src/jh_cli_json.c
   src/jh_cli_repository.c src/jh_cli_features.c src/jh_cli_boards.c
   src/jh_cli_config.c src/jh_cli_firmware.c src/jh_cli_hardware.c
   src/jh_cli_library.c src/jh_cli_esp.c src/jh_cli_compile.c src/jh_cli_ota.c
-  src/jh_cli_serial.c)
+  src/jh_cli_serial.c src/jh_cli_bootsel.c)
 target_link_libraries(jh PRIVATE jh_host jh_device jh_build)
 target_compile_features(jh PRIVATE c_std_11)
 jh_tool_target(jh)
@@ -192,6 +203,18 @@ if(BUILD_TESTING)
   jh_tool_target(jh_serial_test)
   add_test(NAME jh_serial COMMAND jh_serial_test "${CMAKE_CURRENT_BINARY_DIR}")
   set_tests_properties(jh_serial PROPERTIES LABELS memcheck TIMEOUT 60)
+  foreach(_bootsel_test IN ITEMS bootsel bootsel_platform)
+    add_executable(jh_${_bootsel_test}_test tests/test_${_bootsel_test}.c)
+    target_link_libraries(jh_${_bootsel_test}_test PRIVATE jh_device jh_test_support)
+    jh_tool_target(jh_${_bootsel_test}_test)
+    add_test(NAME jh_${_bootsel_test} COMMAND jh_${_bootsel_test}_test "${CMAKE_CURRENT_BINARY_DIR}")
+    set_tests_properties(jh_${_bootsel_test} PROPERTIES LABELS memcheck TIMEOUT 60)
+  endforeach()
+  if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    target_link_options(jh_bootsel_platform_test PRIVATE
+      "LINKER:--wrap=stat" "LINKER:--wrap=__xstat" "LINKER:--wrap=statx")
+  endif()
+  target_include_directories(jh_bootsel_test PRIVATE "${_jh_hal_source_root}")
   # Its own copy of jh_monitor_ownership.c redirects the reads of markers,
   # requests and settings and the publication of a marker, to fail them.
   add_library(jh_monitor_test_objects OBJECT device/jh_monitor_ownership.c)
@@ -275,6 +298,7 @@ if(BUILD_TESTING)
   target_link_libraries(jh_failure_objects PRIVATE jh_host jh_device jh_build)
   target_compile_definitions(jh_failure_objects PRIVATE
     jb_fs_status=jh_test_fs_status jb_fs_mkdir=jh_test_fs_mkdir
+    jh_serial_check=jh_test_serial_check jh_serial_list=jh_test_serial_list
     jh_project_config_read=jh_test_config_read jh_esp_run=jh_test_esp_run)
   jh_tool_target(jh_failure_objects)
   add_executable(jh_cli_failures_test tests/test_cli_failures.c
@@ -304,7 +328,7 @@ if(BUILD_TESTING)
   jh_limit_test_memory(jh_schema_test jh_firmware_test jh_settings_test jh_settings_probe
     jh_config_test jh_c_layer_test jh_clocks_test jh_cli_failures_test jh_hardware_test
     jh_library_test jh_ota_discovery_test jh_ota_upload_test jh_serial_test
-    jh_monitor_test jh_monitor_core_test)
+    jh_monitor_test jh_monitor_core_test jh_bootsel_test jh_bootsel_platform_test)
   set_tests_properties(jh_schema jh_schema_compat jh_device_defaults jh_settings
     jh_settings_compat jh_config jh_c_layer jh_cli_failures jh_library_api PROPERTIES TIMEOUT 120)
   # jh_clocks under Valgrind in the gate took 117.7 s of the former 120 s.
@@ -365,7 +389,13 @@ if(BUILD_TESTING)
   # fixture project and the examples, then its configure and build with this
   # CMake on a source tree without languages, whose firmware target writes the
   # artifacts; no SDK and no compiler.
+  # Reuse the same CMake fixture for repeated calls to the public C API.
+  add_executable(jh_compile_copies_test tests/test_compile_copies.c)
+  target_link_libraries(jh_compile_copies_test PRIVATE jh_build)
+  jh_tool_target(jh_compile_copies_test)
+  jh_limit_test_memory(jh_compile_copies_test)
   add_test(NAME jh_compile COMMAND "${CMAKE_COMMAND}" "-DJH=$<TARGET_FILE:jh>"
+    "-DJH_COMPILE_COPIES=$<TARGET_FILE:jh_compile_copies_test>"
     "-DJH_HAL_SOURCE=${CMAKE_CURRENT_SOURCE_DIR}/../.."
     "-DJH_GENERATOR=${CMAKE_GENERATOR}"
     "-DJH_TEST_PYTHON=${Python3_EXECUTABLE}"

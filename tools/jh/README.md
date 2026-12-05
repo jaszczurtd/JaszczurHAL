@@ -225,6 +225,15 @@ and reports how each port matches it. The `--json` result has
 `missing-metadata` or `not-configured`), `identityScore`, `identityReason` and
 `verifiedForProject`.
 
+`jh serial list --identity-json <json> --verified` keeps matching ports and
+sorts them by descending score, then by case-folded device name. Use
+`jh serial check --port <port> --require-available --identity-json <json>`
+to check a configured port or alias. On Linux, `--require-available` accepts
+TTY devices, pseudo-terminal slaves and links to either. A bare name from
+`aliases` refers to its link in `/dev/serial/by-id`, including when the
+monitor or BOOTSEL opens the port. The JSON result includes the resolved port,
+the decision and the USB record when one was used. A refusal exits 1.
+
 `jh monitor` is the persistent serial monitor that the `monitor` actions of
 `jh-vscode` start. It prints the lines a port sends until Ctrl+C. After a
 disconnect or an upload it waits for the device and reconnects. It writes no
@@ -271,6 +280,42 @@ JaszczurHAL monitor. Invalid arguments exit with 2, and other failures exit
 with a nonzero code and a diagnostic on stderr. SIGTERM and SIGHUP end the
 process without removing its marker. The next monitor or upload removes the
 marker after checking that the process has ended.
+
+## BOOTSEL and UF2
+
+`jh bootsel list --json` lists mounted and unmounted RP boot volumes. The
+`bootsel` array holds candidate paths. Each entry in `bootselRecords` has
+a device path, mount, volume GUID, label and filesystem when available.
+`--bootsel-volume <id>` selects by mount path, Linux block path or Windows
+volume GUID.
+
+`jh bootsel validate --file firmware.uf2` checks block magic, payload size
+and sequence completeness, including merged OTA files and the RP2350 ignore
+block. At least one block must program main flash. Blocks marked
+`NOT_MAIN_FLASH` or `FILE_CONTAINER` do not count. The default input limit
+is 128 MiB. Both validation and upload accept
+`--max-bytes` for larger files.
+
+`jh bootsel upload --file firmware.uf2` writes the validated bytes to a
+single boot volume under the file's own name and flushes the file before
+reporting success. With `--port <port>`, it records the existing volumes,
+requests BOOTSEL at 1200 bps and waits up to eight seconds for a new volume.
+An explicit `--bootsel-volume` selects that device even if it was already
+present. `--timeout-ms` sets the wait: with a port it must be positive, and
+without one the default of zero looks for the volume once.
+
+Pass `--identity-json` with the port to check the running device just before
+the reset. Upload checks the file name before it opens the port, so a name the
+FAT volume cannot hold never leaves the board waiting in BOOTSEL. Such a name
+contains a control character or one of `" * / : < > ? \ |`, ends with a space
+or a dot, is not UTF-8 or, on Windows, is a reserved device name such as
+`NUL.uf2`. An unsafe selection
+exits 4; a transfer failure or an unusable name exits 6. On Linux, if only
+the automounter directory identifies the volume, upload checks the FAT root
+and the ROM's `INFO_UF2.TXT` before writing. When a board needs mounting,
+`jh` calls `udisksctl` without prompting for a password. If the session lacks
+mount permission, mount the board and retry. With util-linux before 2.37,
+upload reads mounts from the older `MOUNTPOINT` column of `lsblk`.
 
 ## Hardware configuration
 
@@ -1111,6 +1156,27 @@ standalone commands.
 `--neutral-identity` builds the selected native RP board with the neutral
 firmware under `vscode/neutral_fw/rp_pico`. It uses the project's build lock and
 places the neutral image in `neutral_identity/` in the artifact directory.
+`--uf2-copy <dir>` copies the UF2 image of a successful build into an existing
+directory before the command releases the lock: `artifacts.uf2` of the
+project, or else `firmware.uf2` of the artifact directory, under its own file
+name. The JSON result names the copy as `uf2`. A custom image in the CMake
+or artifact directory must come from the current build. An explicit path
+outside both trees can point to a prebuilt image. A missing image exits
+with 5. The option does not combine with `--dry-run`,
+`--configure-only`, `--compile-db` or an ESP-IDF project (exit code 2).
+`--ota-copy <dir>` reports the OTA copy as `ota`. For RP, set
+`artifacts.ota` or leave a single unsigned `.ota` in the artifact directory
+tree. The search skips build directories reserved for other variants or
+neutral firmware. If several match, one file directly in the artifact directory takes
+precedence over nested matches. For ESP-IDF, the build checks the size and
+SHA-256 of `applicationBinary` against its flash-image record before writing
+the copy. It returns the verified digest as `otaSha256`. Use a separate
+destination for each image if their file names match. If writing the second
+copy fails, `jh` restores the previous file at the first destination or
+removes the newly created copy. Choose copy directories outside the project's
+artifact and CMake build trees, including when building neutral firmware.
+`--ota-copy` requires a build and excludes
+`--dry-run`, `--configure-only` and `--compile-db`.
 `--compile-db` runs the CMake target `firmware_compile_db` or the manifest's
 `compileDb` target while keeping the published firmware files. It looks for
 `compile_commands.json` in the CMake tree and then in the artifact directory.

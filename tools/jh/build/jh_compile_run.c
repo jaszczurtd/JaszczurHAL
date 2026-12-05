@@ -9,16 +9,22 @@
 #include "jh_build_support.h"
 #include "jh_compile_internal.h"
 #include "jh_json_check.h"
+#include "jh_json_digest.h"
 #include "jh_json_file.h"
 #include "jh_process_support.h"
 #include "jh_project_build.h"
 #include "jh_python_repr.h"
+#include <errno.h>
 #include <inttypes.h>
 #include <jb/array.h>
+#include <jb/file.h>
 #include <jb/filesystem.h>
+#include <stdlib.h>
 #include <string.h>
 #ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
 #include <io.h>
+#include <windows.h>
 #define jh_isatty _isatty
 #define jh_fileno _fileno
 #else
@@ -358,11 +364,35 @@ static const char *manifest_artifact(jh_compile_ctx_t *c, const char *directory,
   return cc_ok(c) ? path : NULL;
 }
 
+typedef struct {
+  const char *path;
+  const char *sha256;
+  uint64_t size;
+} esp_ota_image_t;
+
+static bool manifest_has_ota(jb_json_tree_view_t root) {
+  const jb_json_tree_view_t features =
+      cc_get(cc_get(root, "integration"), "resolvedFeatures");
+  if (!cc_is(features, JB_JSON_ARRAY))
+    return false;
+  for (size_t i = 0; i < jh_json_count(features); ++i) {
+    jb_json_span_t feature = {0};
+    if (jh_json_string(jh_json_item(features, i), &feature) &&
+        jh_span_equal(feature, jh_span("HAL_ENABLE_OTA")))
+      return true;
+  }
+  return false;
+}
+
+/* Validate all paths while the build owns the artifact lock. For OTA retain
+ * the flash record for applicationBinary from this same manifest. */
 static bool validate_esp_manifest(jh_compile_ctx_t *c,
                                   jb_json_tree_view_t config,
                                   jb_json_tree_view_t plan,
-                                  const char **database) {
+                                  const char **database,
+                                  esp_ota_image_t *application) {
   const char *manifest = plan_text(c, plan, "artifactManifest");
+  const bool for_ota = c->options->ota_copy && c->options->ota_copy[0];
   const char *directory =
       esp_resolve(&c->e, plan_text(c, plan, "artifactDir"), c->base);
   if (!cc_ok(c))
@@ -409,6 +439,8 @@ static bool validate_esp_manifest(jh_compile_ctx_t *c,
     const char *path = manifest_artifact(c, directory, member);
     if (jh_span_equal(jh_json_key(member), jh_span("compileCommands")))
       *database = path;
+    else if (jh_span_equal(jh_json_key(member), jh_span("applicationBinary")))
+      application->path = path;
   }
   const jb_json_tree_view_t images = cc_get(root, "flashImages");
   const size_t count = jh_json_count(images);
@@ -430,6 +462,20 @@ static bool validate_esp_manifest(jh_compile_ctx_t *c,
       const char *path = manifest_artifact(c, directory, cc_get(image, "path"));
       if (path == NULL)
         break;
+      if (for_ota && application->path &&
+          cc_same_path(application->path, path)) {
+        int64_t size = 0;
+        jb_json_span_t digest = {0};
+        if (!jh_json_int64(cc_get(image, "size"), &size) || size <= 0 ||
+            !jh_json_string(cc_get(image, "sha256"), &digest) ||
+            digest.length != 64) {
+          (void)STEP_FAIL(
+              c, jh_span("invalid ESP-IDF OTA application size or SHA-256"));
+          break;
+        }
+        application->sha256 = CC_TEXT(c, digest);
+        application->size = (uint64_t)size;
+      }
       if (jh_list_contains(&paths, jh_span(path)) ||
           jh_list_contains(&offsets, offset))
         (void)STEP_FAIL(
@@ -437,6 +483,14 @@ static bool validate_esp_manifest(jh_compile_ctx_t *c,
       else if (esp_push(&c->e, &paths, jh_span(path)))
         (void)esp_push(&c->e, &offsets, offset);
     }
+  }
+  if (cc_ok(c) && for_ota) {
+    if (!manifest_has_ota(root))
+      (void)STEP_FAIL(
+          c, jh_span("ESP-IDF artifact was not built with HAL_ENABLE_OTA"));
+    else if (application->sha256 == NULL)
+      (void)STEP_FAIL(c, jh_span("ESP-IDF manifest does not identify its "
+                                 "application flash image"));
   }
   if (cc_ok(c) && c->options->compile_db && *database == NULL)
     (void)STEP_FAIL(
@@ -951,6 +1005,532 @@ done:
   return cc_ok(c);
 }
 
+static bool wanted(const char *directory) {
+  return directory != NULL && directory[0] != '\0';
+}
+
+/* Keep the spelling of the source basename (including symbolic links).
+ * A drive-relative Windows path uses that drive's working directory. */
+static const char *image_path(jh_compile_ctx_t *c, const char *path) {
+  path = esp_expand_user(&c->e, path);
+  jb_string_t joined = {0};
+  hal_status_t status = jb_string_init(&joined, jb_heap_allocator());
+#ifdef _WIN32
+  if (status == HAL_OK && path[0] && path[1] == ':' &&
+      !jh_build_separator(path[2])) {
+    if (c->base[0] && c->base[1] == ':' &&
+        jh_ascii_to_upper(c->base[0]) == jh_ascii_to_upper(path[0])) {
+      path = path[2] ? path + 2 : ".";
+    } else {
+      wchar_t *wide = NULL;
+      status = jh_win_wide_path(path, &wide);
+      wchar_t *full = status == HAL_OK ? _wfullpath(NULL, wide, 0) : NULL;
+      if (status == HAL_OK)
+        status = full ? jh_win_utf8_text(full, &joined) : HAL_EIO;
+      free(full);
+      free(wide);
+    }
+  }
+#endif
+  if (status == HAL_OK && !joined.length)
+    status = jh_unresolved_path(path, c->base, &joined, c->e.failure);
+  const char *result =
+      cc_storage(c, status) ? CC_TEXT(c, jh_string_span(&joined)) : "";
+  jb_string_destroy(&joined);
+  return result;
+}
+
+typedef struct {
+  const char *kind, *source, *directory, *destination;
+  char **out;
+} image_copy_t;
+
+/* Both final files may still be missing. Compare their existing directories
+ * by identity and their final components using the platform's name rules. */
+static bool image_alias(jh_compile_ctx_t *c, const char *left,
+                        const char *right) {
+  bool same = false;
+  hal_status_t status = jb_fs_equivalent(left, right, &same);
+  if (status == HAL_OK)
+    return same;
+  if (status != HAL_ENOENT) {
+    (void)sync_fail(c, "cannot compare ", left, status);
+    return false;
+  }
+  const char *a = esp_parent(&c->e, left), *b = esp_parent(&c->e, right);
+  if (!cc_ok(c))
+    return false;
+  status = jb_fs_equivalent(a, b, &same);
+  if (status == HAL_ENOENT)
+    return false;
+  if (status != HAL_OK) {
+    (void)sync_fail(c, "cannot compare ", a, status);
+    return false;
+  }
+  if (!same)
+    return false;
+#ifdef _WIN32
+  wchar_t *x = NULL, *y = NULL;
+  status = jh_win_wide_path(esp_name(left), &x);
+  if (status == HAL_OK)
+    status = jh_win_wide_path(esp_name(right), &y);
+  const int compared =
+      status == HAL_OK ? CompareStringOrdinal(x, -1, y, -1, TRUE) : 0;
+  if (status == HAL_OK && !compared)
+    status = HAL_EIO;
+  free(x);
+  free(y);
+  return cc_storage(c, status) && compared == CSTR_EQUAL;
+#else
+  return strcmp(esp_name(left), esp_name(right)) == 0;
+#endif
+}
+
+static bool check_copy_directory(jh_compile_ctx_t *c, jb_json_tree_view_t plan,
+                                 const char *dir) {
+  if (!cc_ok(c))
+    return false;
+  if (!esp_is_dir(dir))
+    return STEP_FAIL(c,
+                     jh_span("artifact copy requires an existing directory: "),
+                     jh_span(dir));
+  const jb_json_tree_view_t project = cc_get(plan, "projectBuildDirs");
+  const char *roots[] = {
+      plan_text(c, plan, "artifactDir"),  plan_text(c, plan, "cmakeBuildDir"),
+      plan_text(c, project, "artifacts"), plan_text(c, project, "cmake"),
+      plan_text(c, project, "variants"),  plan_text(c, project, "neutral")};
+  for (size_t i = 0; i < COUNTOF(roots) && cc_ok(c); ++i)
+    if (*roots[i] && cc_path_within(c, dir, roots[i]))
+      return STEP_FAIL(
+          c,
+          jh_span("artifact copy directory overlaps the managed build tree: "),
+          jh_span(dir));
+  return cc_ok(c);
+}
+
+static bool prepare_copy(jh_compile_ctx_t *c, jb_json_tree_view_t plan,
+                         image_copy_t *image) {
+  if (image->source == NULL || !esp_is_file(image->source))
+    return STEP_FAIL(c, jh_span(image->kind),
+                     jh_span(" artifact not found after the build: "),
+                     jh_span(image->source != NULL ? image->source : ""));
+  const char *dir = image_path(c, image->directory);
+  if (!check_copy_directory(c, plan, dir))
+    return false;
+  image->destination = esp_join(&c->e, dir, esp_name(image->source));
+  return cc_ok(c);
+}
+
+static bool distinct_image(jh_compile_ctx_t *c, const char *destination,
+                           const char *other) {
+  if (image_alias(c, destination, other))
+    return STEP_FAIL(c, jh_span("artifact copy path overlaps another image: "),
+                     jh_span(destination), jh_span(" and "), jh_span(other));
+  return cc_ok(c);
+}
+
+typedef struct {
+  const char *backup;
+  bool original, changed;
+} copy_rollback_t;
+
+/* Reserve a sibling on the destination filesystem. A failed restoration
+ * leaves the original at this named path for recovery by the caller. */
+static hal_status_t backup_copy(jh_compile_ctx_t *c, const char *destination,
+                                const char *other, copy_rollback_t *undo) {
+#ifdef _WIN32
+  /* MoveFileExW can rename a read-only source to the backup. Replacing the
+   * original in place would fail even when its directory is writable. */
+  wchar_t *target = NULL;
+  const hal_status_t converted = jh_win_wide_path(destination, &target);
+  if (converted != HAL_OK)
+    return converted;
+  const DWORD attributes = GetFileAttributesW(target);
+  free(target);
+  if (attributes == INVALID_FILE_ATTRIBUTES)
+    return HAL_EIO;
+  if (attributes & FILE_ATTRIBUTE_READONLY)
+    return HAL_EPERM;
+#endif
+  const char *parent = esp_parent(&c->e, destination);
+  for (unsigned i = 0; i < 1024 && cc_ok(c); ++i) {
+    char name[64];
+    snprintf(name, sizeof name, ".jh-copy-%" PRIu32 "-%u.bak", jh_process_id(),
+             i);
+    const char *path = esp_join(&c->e, parent, name);
+    if (image_alias(c, path, other))
+      continue;
+    if (!cc_ok(c))
+      return c->e.failure->status;
+#ifdef _WIN32
+    wchar_t *wide = NULL;
+    hal_status_t status = jh_win_wide_path(path, &wide);
+    if (status != HAL_OK)
+      return status;
+    HANDLE slot = CreateFileW(wide, GENERIC_WRITE, 0, NULL, CREATE_NEW,
+                              FILE_ATTRIBUTE_NORMAL, NULL);
+    const DWORD error = GetLastError();
+    free(wide);
+    if (slot == INVALID_HANDLE_VALUE) {
+      if (error == ERROR_FILE_EXISTS || error == ERROR_ALREADY_EXISTS)
+        continue;
+      return error == ERROR_ACCESS_DENIED ? HAL_EPERM : HAL_EIO;
+    }
+    undo->backup = path;
+    if (!CloseHandle(slot))
+      return HAL_EIO;
+#else
+    FILE *slot = fopen(path, "wbx");
+    const int error = errno;
+    if (!slot) {
+      if (error == EEXIST)
+        continue;
+      return error == EACCES ? HAL_EPERM : HAL_EIO;
+    }
+    undo->backup = path;
+    if (fclose(slot) != 0)
+      return HAL_EIO;
+#endif
+    const hal_status_t moved = jb_fs_rename(destination, path);
+    undo->original = moved == HAL_OK;
+    return moved;
+  }
+  return cc_ok(c) ? HAL_EEXIST : c->e.failure->status;
+}
+
+/* Begin the replacement while the original is still there so the writer
+ * retains its permissions. A byte-identical copy keeps the original inode. */
+static hal_status_t write_paired_copy(jh_compile_ctx_t *c, const char *path,
+                                      const char *other,
+                                      const jb_file_data_t *data,
+                                      copy_rollback_t *undo) {
+  bool differs = false;
+  hal_status_t status =
+      jb_file_write_atomic(path, data->data, data->length, true, &differs);
+  if (status != HAL_OK || !differs)
+    return status;
+  jb_fs_info_t info = {0};
+  status = jb_fs_status(path, false, &info);
+  const bool exists = status == HAL_OK;
+  if (!exists && status != HAL_ENOENT)
+    return status;
+  jb_file_writer_t *writer = NULL;
+  status = jb_file_writer_begin(path, data->length, &writer);
+  if (status == HAL_OK)
+    status = jb_file_writer_write(writer, data->data, data->length);
+  if (status == HAL_OK && exists)
+    status = backup_copy(c, path, other, undo);
+  if (status == HAL_OK)
+    return jb_file_writer_commit(&writer, &undo->changed);
+  const hal_status_t aborted = jb_file_writer_abort(&writer);
+  if (aborted != HAL_OK) {
+    (void)sync_fail(c, "cannot discard staged copy for ", path, aborted);
+    return aborted;
+  }
+  return status;
+}
+
+static void finish_copy(jh_compile_ctx_t *c, const char *path,
+                        copy_rollback_t *undo, bool success) {
+  hal_status_t status = HAL_OK;
+  if (!success && undo->original)
+    status = jb_fs_rename(undo->backup, path);
+  else {
+    if (!success && undo->changed)
+      status = jb_fs_remove(path, false);
+    if (status == HAL_OK && undo->backup)
+      status = jb_fs_remove(undo->backup, false);
+  }
+  if (status != HAL_OK)
+    (void)jh_fail(c->e.failure, status, BUILD_FAILED,
+                  JH_PARTS(jh_span("cannot recover or clean up image copy "),
+                           jh_span(undo->backup ? undo->backup : path),
+                           jh_span(": "),
+                           jh_span(hal_status_to_string(status))));
+}
+
+static bool write_image(jh_compile_ctx_t *c, const image_copy_t *image,
+                        uint64_t expected_size, const char *expected_sha256,
+                        const char *other, copy_rollback_t *undo) {
+  jb_file_data_t data = {0};
+  hal_status_t status = jb_file_read(image->source, ARTIFACT_LIMIT, &data);
+  if (status == HAL_OK && expected_sha256) {
+    char digest[65];
+    jh_sha256_data_hex(data.data, data.length, digest);
+    if (data.length != expected_size || strcmp(digest, expected_sha256) != 0) {
+      jb_file_release(&data);
+      return STEP_FAIL(c,
+                       jh_span("application binary differs from the ESP-IDF "
+                               "artifact manifest: "),
+                       jh_span(image->source));
+    }
+  }
+  bool changed = false;
+  const size_t length = strlen(image->destination);
+  char *result = NULL;
+  if (status == HAL_OK) {
+    result = malloc(length + 1);
+    if (!result)
+      status = HAL_ENOMEM;
+    else if (undo)
+      status = write_paired_copy(c, image->destination, other, &data, undo);
+    else
+      status = jb_file_write_atomic(image->destination, data.data, data.length,
+                                    false, &changed);
+  }
+  jb_file_release(&data);
+  if (status != HAL_OK) {
+    free(result);
+    return status == HAL_ENOMEM
+               ? cc_storage(c, status)
+               : STEP_FAIL(c, jh_span("cannot copy the "), jh_span(image->kind),
+                           jh_span(" artifact "), jh_span(image->source),
+                           jh_span(" to "), jh_span(image->destination),
+                           jh_span(": "),
+                           jh_span(hal_status_to_string(status)));
+  }
+  memcpy(result, image->destination, length + 1);
+  *image->out = result;
+  return true;
+}
+
+static bool keep_esp_application(jh_compile_ctx_t *c, jb_json_tree_view_t plan,
+                                 const char *source, const char *directory,
+                                 char **out, uint64_t expected_size,
+                                 const char *expected_sha256) {
+  image_copy_t copy = {"OTA", source, directory, NULL, out};
+  return prepare_copy(c, plan, &copy) &&
+         distinct_image(c, copy.destination, copy.source) &&
+         write_image(c, &copy, expected_size, expected_sha256, NULL, NULL);
+}
+
+static const char *configured_image(jh_compile_ctx_t *c,
+                                    jb_json_tree_view_t config,
+                                    const char *key) {
+  const jb_json_tree_view_t value = cc_get(cc_get(config, "artifacts"), key);
+  return cc_truthy(value) ? image_path(c, cc_pystr(c, value)) : NULL;
+}
+
+/* A custom file inside a managed build tree must be produced by this build.
+ * Keep its old bytes beside it until the build has actually replaced it.
+ * The deterministic location also recovers the original after interruption. */
+typedef struct {
+  const char *path, *directory, *backup;
+  bool held;
+} held_image_t;
+
+static bool hold_generated(jh_compile_ctx_t *c, const char *path,
+                           const char *slot, held_image_t *image) {
+  image->path = path;
+  image->directory = esp_join(&c->e, esp_parent(&c->e, path), slot);
+  image->backup = esp_join(&c->e, image->directory, esp_name(path));
+  if (!cc_ok(c))
+    return false;
+  hal_status_t status = HAL_OK;
+  if (esp_is_file(image->backup))
+    status = jb_fs_rename(image->backup, path);
+  if (status == HAL_OK && !esp_is_file(path))
+    return true;
+  if (status == HAL_OK)
+    status = jb_fs_mkdir(image->directory, true);
+  if (status == HAL_OK)
+    status = jb_fs_rename(path, image->backup);
+  image->held = status == HAL_OK;
+  return image->held || sync_fail(c, "cannot withdraw ", path, status);
+}
+
+static void finish_generated(jh_compile_ctx_t *c, held_image_t *image,
+                             bool published) {
+  if (!image->held)
+    return;
+  hal_status_t status = published && esp_is_file(image->path)
+                            ? jb_fs_remove(image->backup, false)
+                            : jb_fs_rename(image->backup, image->path);
+  if (status == HAL_OK)
+    status = jb_fs_remove(image->directory, false);
+  if (status != HAL_OK) {
+    (void)jh_fail(
+        c->e.failure, status, BUILD_FAILED,
+        JH_PARTS(jh_span("cannot recover or clean up withdrawn image "),
+                 jh_span(image->backup), jh_span(": "),
+                 jh_span(hal_status_to_string(status))));
+  }
+}
+
+/* The regular firmware files are already checked by publish. Their sources
+ * in the CMake tree are the build system's incremental outputs. */
+static bool hold_custom_images(jh_compile_ctx_t *c, jb_json_tree_view_t config,
+                               jb_json_tree_view_t plan, held_image_t held[3]) {
+  const char *artifacts = plan_text(c, plan, "artifactDir");
+  const char *tree = plan_text(c, plan, "cmakeBuildDir");
+  const char *keys[] = {"uf2", "ota"};
+  const char *options[] = {c->options->uf2_copy, c->options->ota_copy};
+  for (size_t i = 0; i < COUNTOF(keys) && cc_ok(c); ++i) {
+    if (!wanted(options[i]))
+      continue;
+    const char *source = configured_image(c, config, keys[i]);
+    if (source == NULL)
+      continue;
+    const char *path = esp_resolve(&c->e, source, c->base);
+    if (!cc_path_within(c, path, artifacts) && !cc_path_within(c, path, tree))
+      continue;
+    const jb_json_tree_view_t published = cc_get(plan, "artifacts");
+    const char *basename = esp_name(path);
+    bool standard = false;
+    for (size_t k = 0; k < jh_json_count(published) && !standard && cc_ok(c);
+         ++k) {
+      const char *name = cc_str(c, jh_json_item(published, k));
+      if (name && cc_same_path(name, basename)) {
+        const char *parent = esp_parent(&c->e, path);
+        standard =
+            image_alias(c, parent, tree) || image_alias(c, parent, artifacts);
+      }
+    }
+    if (!standard && cc_ok(c) &&
+        !hold_generated(c, path,
+                        i == 0 ? ".jh-previous-uf2" : ".jh-previous-ota",
+                        &held[i]))
+      return false;
+  }
+  return cc_ok(c);
+}
+
+/* CMake may attach a custom image to POST_BUILD without listing it as an
+ * OUTPUT. If the normal build did no work, relink firmware once so that its
+ * producer can run. Never send an abandoned image if the rule went away. */
+static bool retry_custom_images(jh_compile_ctx_t *c, jb_json_tree_view_t config,
+                                jb_json_tree_view_t plan,
+                                held_image_t held[3]) {
+  if ((!held[0].held || esp_is_file(held[0].path)) &&
+      (!held[1].held || esp_is_file(held[1].path)))
+    return true;
+  const char *elf =
+      esp_join(&c->e, plan_text(c, plan, "cmakeBuildDir"), "firmware.elf");
+  if (!cc_ok(c) || !esp_is_file(elf))
+    return cc_ok(c);
+  return hold_generated(c, elf, ".jh-previous-elf", &held[2]) &&
+         run_build(c, config, plan);
+}
+
+typedef struct {
+  jh_compile_ctx_t *c;
+  const char *directory, *nested, *direct, *cmake_variants, *cmake_neutral;
+  size_t depth, matches, direct_matches;
+} ota_search_t;
+
+/* Path.rglob("*.ota") skips directory links and find_ota excludes signed
+ * containers. The build lock temporarily keeps old images in .jh-withdrawn. */
+static hal_status_t ota_entry(void *context, const char *name,
+                              const jb_fs_info_t *info) {
+  ota_search_t *s = context;
+  if (info->kind == JB_FS_DIRECTORY) {
+    if (!strcmp(name, ".jh-withdrawn") || !strcmp(name, ".jh-previous-uf2") ||
+        !strcmp(name, ".jh-previous-ota") || !strcmp(name, ".jh-previous-elf"))
+      return HAL_OK;
+    const char *parent = s->directory;
+    const char *child = esp_join(&s->c->e, parent, name);
+    const bool variants = cc_same_path(name, "variants");
+    const bool neutral = cc_same_path(name, "neutral_identity");
+    if ((variants || neutral) &&
+        (!s->depth ||
+         (variants && cc_path_within(s->c, child, s->cmake_variants)) ||
+         (neutral && *s->cmake_neutral &&
+          cc_path_within(s->c, child, s->cmake_neutral))))
+      return HAL_OK;
+    s->directory = child;
+    ++s->depth;
+    hal_status_t status = cc_ok(s->c)
+                              ? jb_fs_list_utf8(s->directory, ota_entry, s)
+                              : s->c->e.failure->status;
+    --s->depth;
+    s->directory = parent;
+    return status;
+  }
+  const size_t length = strlen(name);
+  if (length < 4 || !cc_same_path(name + length - 4, ".ota") ||
+      (length >= 11 && !strcmp(name + length - 11, ".signed.ota")))
+    return HAL_OK;
+  const char *path = esp_join(&s->c->e, s->directory, name);
+  if (!cc_ok(s->c))
+    return s->c->e.failure->status;
+  if (info->kind == JB_FS_REGULAR ||
+      (info->kind == JB_FS_LINK && esp_is_file(path))) {
+    s->nested = path;
+    ++s->matches;
+    if (!s->depth) {
+      s->direct = path;
+      ++s->direct_matches;
+    }
+  }
+  return HAL_OK;
+}
+
+static const char *ota_fallback(jh_compile_ctx_t *c, jb_json_tree_view_t plan,
+                                const char *directory) {
+  const jb_json_tree_view_t project = cc_get(plan, "projectBuildDirs");
+  ota_search_t search = {.c = c,
+                         .directory = directory,
+                         .cmake_variants = plan_text(c, project, "variants"),
+                         .cmake_neutral = plan_text(c, project, "neutral")};
+  const hal_status_t status = jb_fs_list_utf8(directory, ota_entry, &search);
+  if (status != HAL_OK)
+    (void)sync_fail(c, "cannot list ", directory, status);
+  if (search.matches == 1)
+    return search.nested;
+  if (search.direct_matches == 1)
+    return search.direct;
+  if (search.matches)
+    (void)STEP_FAIL(c, jh_span("multiple OTA artifacts found in "),
+                    jh_span(directory));
+  return esp_join(&c->e, directory, "firmware.ota");
+}
+
+static bool keep_images(jh_compile_ctx_t *c, jb_json_tree_view_t config,
+                        jb_json_tree_view_t plan, jh_compile_t *compile) {
+  image_copy_t images[] = {
+      {"UF2", NULL, c->options->uf2_copy, NULL, &compile->uf2},
+      {"OTA", NULL, c->options->ota_copy, NULL, &compile->ota}};
+  const char *directory = plan_text(c, plan, "artifactDir");
+  for (size_t i = 0; i < COUNTOF(images) && cc_ok(c); ++i) {
+    image_copy_t *image = &images[i];
+    if (!wanted(image->directory))
+      continue;
+    image->source = configured_image(c, config, i == 0 ? "uf2" : "ota");
+    if (image->source == NULL)
+      image->source = i == 0 ? esp_join(&c->e, directory, "firmware.uf2")
+                             : ota_fallback(c, plan, directory);
+    if (!cc_ok(c) || !prepare_copy(c, plan, image))
+      return false;
+  }
+  for (size_t i = 0; i < COUNTOF(images) && cc_ok(c); ++i) {
+    if (!images[i].destination)
+      continue;
+    for (size_t k = 0; k < COUNTOF(images); ++k) {
+      if (!images[k].destination)
+        continue;
+      if (!distinct_image(c, images[i].destination, images[k].source) ||
+          (k < i &&
+           !distinct_image(c, images[i].destination, images[k].destination)))
+        return false;
+    }
+  }
+  copy_rollback_t undo[COUNTOF(images)] = {0};
+  const bool pair = images[0].destination && images[1].destination;
+  for (size_t i = 0; i < COUNTOF(images) && cc_ok(c); ++i)
+    if (images[i].destination)
+      (void)write_image(c, &images[i], 0, NULL, images[1 - i].destination,
+                        pair ? &undo[i] : NULL);
+  const bool success = cc_ok(c);
+  for (size_t i = COUNTOF(images); pair && i-- > 0;) {
+    finish_copy(c, images[i].destination, &undo[i], success);
+    if (!success) {
+      free(*images[i].out);
+      *images[i].out = NULL;
+    }
+  }
+  return cc_ok(c);
+}
+
 /* ---- Entry ---- */
 
 /* The steps of one run under the build lock: configure only, or the whole
@@ -982,6 +1562,8 @@ static hal_status_t run(const jh_compile_options_t *options,
   jb_json_tree_view_t plan = cc_root(compile->plan);
   jb_file_lock_t *lock = NULL;
   const char *saved = NULL;
+  held_image_t held[3] = {0};
+  bool published = false;
   bool waited = false;
   int code = -1;
   if (esp_list_init(&c.e, &c.e.strings)) {
@@ -994,19 +1576,43 @@ static hal_status_t run(const jh_compile_options_t *options,
           build ? "unsupported firmware build toolchain"
                 : "--configure-only applies to CMake projects; an ESP-IDF "
                   "project configures in jh esp build");
+    else if (wanted(options->uf2_copy) &&
+             (esp || !build || options->compile_db))
+      (void)jh_fail_text(failure, HAL_EUNSUPPORTED, 2,
+                         "--uf2-copy applies to the firmware build of a "
+                         "CMake project");
+    else if (wanted(options->ota_copy) && (!build || options->compile_db))
+      (void)jh_fail_text(failure, HAL_EUNSUPPORTED, 2,
+                         "--ota-copy applies to a firmware build");
     else if (lock_build(&c, plan, &lock, &waited) &&
-             (!waited || replan(&c, compile, &config, &plan))) {
+             (!waited || replan(&c, compile, &config, &plan)) &&
+             (!wanted(options->uf2_copy) ||
+              check_copy_directory(&c, plan,
+                                   image_path(&c, options->uf2_copy))) &&
+             (!wanted(options->ota_copy) ||
+              check_copy_directory(&c, plan,
+                                   image_path(&c, options->ota_copy)))) {
       const char *tree = plan_text(&c, plan, "cmakeBuildDir");
       if (esp) {
         const char *database = NULL;
+        esp_ota_image_t application = {0};
         if (check_preflight(&c, plan) && run_esp(&c, config, plan) &&
-            validate_esp_manifest(&c, config, plan, &database) &&
-            options->compile_db)
-          (void)publish_compile_database(&c, plan, database);
+            validate_esp_manifest(&c, config, plan, &database, &application)) {
+          if (options->compile_db)
+            (void)publish_compile_database(&c, plan, database);
+          else if (wanted(options->ota_copy) &&
+                   keep_esp_application(&c, plan, application.path,
+                                        options->ota_copy, &compile->ota,
+                                        application.size, application.sha256))
+            memcpy(compile->ota_sha256, application.sha256,
+                   sizeof compile->ota_sha256);
+        }
       } else if ((!build || options->compile_db ||
                   (invalidate(&c, plan, &saved) &&
                    check_preflight(&c, plan))) &&
                  reset_cache(&c, plan, tree) &&
+                 (!build || options->compile_db ||
+                  hold_custom_images(&c, config, plan, held)) &&
                  run_step(&c, plan, "configure", "configureEnvironment", NULL,
                           &code) &&
                  step_code(&c, "configure", code) &&
@@ -1014,12 +1620,18 @@ static hal_status_t run(const jh_compile_options_t *options,
                  run_build(&c, config, plan)) {
         if (options->compile_db)
           (void)publish_compile_database(&c, plan, NULL);
-        else if (publish(&c, config, plan, saved))
-          (void)cc_memory_overview(&c, tree,
-                                   cc_str(&c, cc_get(plan, "objdump")));
+        else if (retry_custom_images(&c, config, plan, held) &&
+                 publish(&c, config, plan, saved)) {
+          published = true;
+          if (keep_images(&c, config, plan, compile))
+            (void)cc_memory_overview(&c, tree,
+                                     cc_str(&c, cc_get(plan, "objdump")));
+        }
       }
     }
   }
+  for (size_t i = 0; i < COUNTOF(held); ++i)
+    finish_generated(&c, &held[i], published);
   const hal_status_t cleaned =
       saved != NULL ? jb_fs_remove(saved, true) : HAL_OK;
   if (cleaned != HAL_OK && cleaned != HAL_ENOENT && failure->status == HAL_OK)
@@ -1045,5 +1657,12 @@ hal_status_t jh_compile_configure(const jh_compile_options_t *options,
 
 hal_status_t jh_compile_build(const jh_compile_options_t *options,
                               jh_compile_t *compile, jh_failure_t *failure) {
+  if (compile != NULL) {
+    free(compile->uf2);
+    free(compile->ota);
+    compile->uf2 = NULL;
+    compile->ota = NULL;
+    compile->ota_sha256[0] = '\0';
+  }
   return run(options, compile, failure, true);
 }

@@ -94,6 +94,8 @@ typedef enum {
   opt_configure_only,
   opt_compile_db,
   opt_neutral_identity,
+  opt_uf2_copy,
+  opt_ota_copy,
   opt_debug,
   opt_python,
   opt_bootsel_volume,
@@ -108,6 +110,8 @@ typedef enum {
   opt_follow_identity,
   opt_identity_token,
   opt_identity_json,
+  opt_verified,
+  opt_require_available,
   opt_verbose,
   opt_machine,
   opt_json_version,
@@ -156,6 +160,10 @@ typedef enum {
   cmd_ota_discover,
   cmd_ota_upload,
   cmd_serial_list,
+  cmd_serial_check,
+  cmd_bootsel_list,
+  cmd_bootsel_validate,
+  cmd_bootsel_upload,
   cmd_monitor
 } jh_command_id_t;
 
@@ -271,6 +279,10 @@ int jh_cli_compile(jh_cli_t *ctx);
 int jh_cli_ota_discover(jh_cli_t *ctx);
 int jh_cli_ota_upload(jh_cli_t *ctx);
 int jh_cli_serial_list(jh_cli_t *ctx);
+int jh_cli_serial_check(jh_cli_t *ctx);
+int jh_cli_bootsel_list(jh_cli_t *ctx);
+int jh_cli_bootsel_validate(jh_cli_t *ctx);
+int jh_cli_bootsel_upload(jh_cli_t *ctx);
 int jh_cli_monitor(jh_cli_t *ctx);
 
 const char *jh_cli_load_boards(jh_cli_t *ctx, const char *command,

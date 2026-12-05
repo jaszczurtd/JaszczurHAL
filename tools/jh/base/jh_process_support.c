@@ -22,7 +22,7 @@
 #define NOMINMAX
 #include <windows.h>
 
-static hal_status_t wide_text(const wchar_t *wide, jb_string_t *out) {
+hal_status_t jh_win_utf8_text(const wchar_t *wide, jb_string_t *out) {
   if (wide == NULL)
     return HAL_OK;
   const int count = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, wide, -1,
@@ -39,7 +39,7 @@ static hal_status_t wide_text(const wchar_t *wide, jb_string_t *out) {
 
 /* The NUL-terminated UTF-16 form of a UTF-8 path in *out, released with
  * free() by the caller. */
-static hal_status_t wide_path(const char *path, wchar_t **out) {
+hal_status_t jh_win_wide_path(const char *path, wchar_t **out) {
   *out = NULL;
   const int count =
       MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, NULL, 0);
@@ -63,7 +63,7 @@ hal_status_t jh_process_path_normcase(const char *path, jb_string_t *out) {
     return HAL_EINVAL;
 #ifdef _WIN32
   wchar_t *wide = NULL;
-  hal_status_t status = wide_path(path, &wide);
+  hal_status_t status = jh_win_wide_path(path, &wide);
   if (status == HAL_OK) {
     status = HAL_EPROTO;
     for (wchar_t *ch = wide; *ch != L'\0'; ++ch)
@@ -78,7 +78,7 @@ hal_status_t jh_process_path_normcase(const char *path, jb_string_t *out) {
         status = HAL_ENOMEM;
       else if (LCMapStringEx(LOCALE_NAME_INVARIANT, LCMAP_LOWERCASE, wide, -1,
                              lower, mapped, NULL, NULL, 0) == mapped)
-        status = wide_text(lower, out);
+        status = jh_win_utf8_text(lower, out);
       free(lower);
     }
   }
@@ -87,6 +87,17 @@ hal_status_t jh_process_path_normcase(const char *path, jb_string_t *out) {
 #else
   return jb_string_assign(out, path, strlen(path));
 #endif
+}
+
+hal_status_t jh_process_capture(void *context, jb_process_stream_t stream,
+                                const unsigned char *data, size_t length) {
+  jh_process_capture_t *capture = context;
+  jb_string_t *text =
+      stream == JB_PROCESS_STDERR ? &capture->error : &capture->out;
+  const size_t limit = 16u * 1024u * 1024u;
+  if (length > limit || jb_string_size(text) > limit - length)
+    return HAL_EOVERFLOW;
+  return jb_string_append(text, (const char *)data, length);
 }
 
 hal_status_t jh_process_environment(const char *name, jb_string_t *out,
@@ -109,7 +120,8 @@ hal_status_t jh_process_environment(const char *name, jb_string_t *out,
   }
   const wchar_t *value = _wgetenv(key);
   *found = value != NULL;
-  const hal_status_t status = wide_text(value != NULL ? value : L"", out);
+  const hal_status_t status =
+      jh_win_utf8_text(value != NULL ? value : L"", out);
   free(key);
   return status;
 #else
@@ -291,8 +303,8 @@ hal_status_t jh_process_scratch(jb_temp_dir_t **out, jh_failure_t *failure) {
     status = capacity == 0 ? HAL_EIO : HAL_ENOMEM;
   if (status == HAL_OK) {
     const DWORD length = GetTempPathW(capacity + 1, wide);
-    status =
-        length == 0 || length > capacity ? HAL_EIO : wide_text(wide, &parent);
+    status = length == 0 || length > capacity ? HAL_EIO
+                                              : jh_win_utf8_text(wide, &parent);
   }
   free(wide);
 #else
@@ -349,9 +361,9 @@ static hal_status_t windows_status(DWORD error) {
 static hal_status_t publish_entry(const char *from, const char *path,
                                   bool *created) {
   wchar_t *source = NULL, *destination = NULL;
-  hal_status_t status = wide_path(from, &source);
+  hal_status_t status = jh_win_wide_path(from, &source);
   if (status == HAL_OK)
-    status = wide_path(path, &destination);
+    status = jh_win_wide_path(path, &destination);
   if (status == HAL_OK) {
     if (MoveFileExW(source, destination, MOVEFILE_WRITE_THROUGH))
       *created = true;
@@ -790,7 +802,7 @@ hal_status_t jh_process_command_line(uint32_t pid, jb_string_t *out) {
   hal_status_t status = name == NULL ? HAL_ENOMEM : HAL_OK;
   if (status == HAL_OK &&
       QueryFullProcessImageNameW(process, 0, name, &capacity)) {
-    status = wide_text(name, out);
+    status = jh_win_utf8_text(name, out);
     if (status == HAL_EPROTO) {
       jb_string_clear(out);
       status = HAL_OK;

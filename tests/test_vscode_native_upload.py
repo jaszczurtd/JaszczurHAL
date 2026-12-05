@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""Unit checks for native RP 1200-bps touch and BOOTSEL wait helpers."""
+"""Check the VS Code adapters for native uploads and serial monitoring."""
 
 from __future__ import annotations
 
-import errno
 import hashlib
 import json
 import os
 from pathlib import Path
+import signal
 import sys
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -82,11 +82,7 @@ with patch.object(
 ), patch.object(
     module, "command_build", return_value=0
 ), patch.object(
-    module, "bootsel_candidate_ids", return_value=set()
-), patch.object(
-    module, "touch_rp_bootloader_port", return_value=0
-) as touch_mock, patch.object(
-    module, "command_upload_uf2", return_value=0
+    module, "upload_built_image", return_value=0
 ) as uf2_mock, patch.object(
     module, "run_cmake_upload", return_value=0
 ) as cmake_target_mock, patch.object(
@@ -94,12 +90,9 @@ with patch.object(
 ):
     assert module.command_upload(serial_upload_args) == 0
 
-touch_mock.assert_called_once_with("/dev/ttyACM7")
 uf2_mock.assert_called_once_with(
-    serial_upload_args,
-    build_first=False,
-    bootsel_wait_s=8.0,
-    excluded_bootsel_ids=set(),
+    serial_upload_args, ROOT / "examples" / "01_core_runtime", serial_upload_config,
+    port="/dev/ttyACM7", build_port="/dev/ttyACM7", allow_unverified_port=False,
 )
 cmake_target_mock.assert_not_called()
 
@@ -136,9 +129,11 @@ for strategy, configure_status, configured_board in (
 
     def configured_project():
         calls.append("configure")
-        return json.dumps({
-            "config": {**config, "board": configured_board}, "plan": plan
-        }), None
+        built = {**config, "board": configured_board}
+        if serial:
+            built["uploadPort"] = native_port
+            built["upload"] = {**config["upload"], "port": native_port}
+        return json.dumps({"config": built, "plan": plan}), None
 
     with patch.object(
         module, "load_config_for_action", return_value=(project, config, 0)
@@ -207,26 +202,26 @@ with patch.object(
     module,
     "load_config_for_action",
     return_value=(ROOT / "examples" / "01_core_runtime", stale_port_config, 0),
-), patch.object(
+) as stale_port_config_read, patch.object(
     module, "build_preflight_diagnostics", return_value=[]
 ), patch.object(
     module, "upload_port_path_exists", return_value=False
 ), patch.object(
     module,
-    "find_single_bootsel_mount",
-    return_value=(boot_mount, [str(boot_mount)]),
+    "bootsel_inventory",
+    return_value=([str(boot_mount)], []),
 ), patch.object(
-    module, "command_upload_uf2", return_value=0
+    module, "upload_built_image", return_value=0
 ) as stale_port_uf2, patch.object(
     module, "verify_upload_port"
-) as stale_port_verify, patch.object(
-    module, "touch_rp_bootloader_port"
-) as stale_port_touch:
+) as stale_port_verify:
     assert module.command_upload(serial_upload_args) == 0
 
-stale_port_uf2.assert_called_once_with(serial_upload_args)
+stale_port_uf2.assert_called_once_with(
+    serial_upload_args, ROOT / "examples" / "01_core_runtime", stale_port_config
+)
+stale_port_config_read.assert_called_once_with(serial_upload_args)
 stale_port_verify.assert_not_called()
-stale_port_touch.assert_not_called()
 
 replacement_port_config = {
     "toolchain": "cmake",
@@ -253,7 +248,7 @@ with patch.object(
 ), patch.object(
     module, "upload_port_path_exists", return_value=False
 ), patch.object(
-    module, "find_single_bootsel_mount", return_value=(None, [])
+    module, "bootsel_inventory", return_value=([], [])
 ), patch.object(
     module,
     "select_verified_identity_port",
@@ -267,11 +262,7 @@ with patch.object(
 ) as replacement_release, patch.object(
     module, "command_build", return_value=0
 ), patch.object(
-    module, "bootsel_candidate_ids", return_value=set()
-), patch.object(
-    module, "touch_rp_bootloader_port", return_value=0
-) as replacement_touch, patch.object(
-    module, "command_upload_uf2", return_value=0
+    module, "upload_built_image", return_value=0
 ) as replacement_uf2, patch.object(
     module, "end_upload_release"
 ):
@@ -287,13 +278,11 @@ replacement_release.assert_called_once_with(
     replacement_port,
     ROOT / "examples" / "01_core_runtime",
 )
-replacement_touch.assert_called_once_with(replacement_port)
 replacement_uf2.assert_called_once_with(
-    serial_upload_args,
-    build_first=False,
-    bootsel_wait_s=8.0,
-    excluded_bootsel_ids=set(),
+    serial_upload_args, ROOT / "examples" / "01_core_runtime", replacement_port_config,
+    port=replacement_port, build_port=replacement_port, allow_unverified_port=False,
 )
+
 
 explicit_port_args = SimpleNamespace(
     allow_unverified_port=False,
@@ -399,6 +388,20 @@ explicit_monitor_command = explicit_monitor_run.call_args.args[0]
 assert "--follow-identity" not in explicit_monitor_command
 assert explicit_monitor_command[-2:] == ["--port", explicit_monitor_args.port]
 
+for identity, status in ((monitor_config["identity"], 0), ({"enabled": False}, module.EXIT_MONITOR)):
+    saved = {"uploadPort": "tty\0invalid", "identity": identity}
+    with patch.object(module, "load_config_for_action", return_value=(ROOT, saved, 0)), patch.object(
+        module, "select_verified_identity_port", return_value=(None, 0)
+    ), patch.object(module.hal_script("project_config"), "jh_executable", return_value=monitor_jh), patch.object(
+        module, "run_cancellable_jh", return_value=(0, None)
+    ) as monitor:
+        assert module.command_monitor(monitor_args, "pico") == status
+    if status:
+        monitor.assert_not_called()
+    else:
+        command = monitor.call_args.args[0]
+        assert "--port" not in command and "--follow-identity" in command
+
 # A failed monitor maps to the monitor exit code, as the Python monitor did.
 with patch.object(
     module,
@@ -419,77 +422,6 @@ assert not module.managed_build_dir_allowed(
     ROOT / "build_legacy",
     ROOT / "examples" / "01_core_runtime",
 )
-
-class FakeSerialException(Exception):
-    pass
-
-
-class FakeTouch:
-    def __init__(self, kwargs: dict) -> None:
-        self.kwargs = kwargs
-        self.dtr_changes: list[bool] = []
-
-    def __enter__(self) -> "FakeTouch":
-        return self
-
-    def __exit__(self, exc_type, exc, traceback) -> None:
-        return None
-
-    @property
-    def dtr(self) -> bool:
-        return self.dtr_changes[-1] if self.dtr_changes else False
-
-    @dtr.setter
-    def dtr(self, value: bool) -> None:
-        self.dtr_changes.append(value)
-
-
-created: list[FakeTouch] = []
-
-
-def serial_factory(**kwargs):
-    touch = FakeTouch(kwargs)
-    created.append(touch)
-    return touch
-
-
-fake_serial = SimpleNamespace(
-    Serial=serial_factory,
-    SerialException=FakeSerialException,
-)
-
-with patch.dict(sys.modules, {"serial": fake_serial}), patch.object(
-    module.time, "sleep", return_value=None
-):
-    status = module.touch_rp_bootloader_port("/dev/ttyACM7")
-
-assert status == 0
-assert len(created) == 1
-assert created[0].kwargs["port"] == "/dev/ttyACM7"
-assert created[0].kwargs["baudrate"] == 1200
-assert created[0].dtr_changes == [True, False]
-
-
-class DisconnectingTouch(FakeTouch):
-    @FakeTouch.dtr.setter
-    def dtr(self, value: bool) -> None:
-        self.dtr_changes.append(value)
-        if not value:
-            raise OSError(errno.EIO, "device entered BOOTSEL")
-
-
-def disconnecting_serial_factory(**kwargs):
-    return DisconnectingTouch(kwargs)
-
-
-disconnecting_serial = SimpleNamespace(
-    Serial=disconnecting_serial_factory,
-    SerialException=FakeSerialException,
-)
-with patch.dict(sys.modules, {"serial": disconnecting_serial}), patch.object(
-    module.time, "sleep", return_value=None
-):
-    assert module.touch_rp_bootloader_port("/dev/ttyACM7") == 0
 
 serial_style_config = {
     "toolchain": "cmake",
@@ -517,11 +449,7 @@ with patch.object(
 ), patch.object(
     module, "command_build", return_value=0
 ) as build, patch.object(
-    module, "bootsel_candidate_ids", return_value={"block:/dev/sdd1"}
-), patch.object(
-    module, "touch_rp_bootloader_port", return_value=0
-) as touch, patch.object(
-    module, "command_upload_uf2", return_value=0
+    module, "upload_built_image", return_value=0
 ) as upload_uf2, patch.object(
     module, "run_cmake_upload"
 ) as cmake_upload, patch.object(
@@ -530,62 +458,123 @@ with patch.object(
     status = module.command_upload(upload_args)
 
 assert status == 0
-build.assert_called_once()
-touch.assert_called_once_with("/dev/ttyACM7")
+build.assert_not_called()
 upload_uf2.assert_called_once_with(
-    upload_args,
-    build_first=False,
-    bootsel_wait_s=8.0,
-    excluded_bootsel_ids={"block:/dev/sdd1"},
+    upload_args, ROOT / "examples" / "01_core_runtime", serial_style_config,
+    port="/dev/serial/by-id/usb-Fixture-if00", build_port="/dev/ttyACM7",
+    allow_unverified_port=False,
 )
 cmake_upload.assert_not_called()
 
-with patch.object(
-    module,
-    "find_single_bootsel_mount",
-    side_effect=[(None, []), (boot_mount, [str(boot_mount)])],
-), patch.object(module.time, "sleep", return_value=None):
-    mount, candidates = module.wait_for_single_bootsel_mount(1.0)
 
-assert mount == boot_mount
-assert candidates == [str(boot_mount)]
-
-ambiguous = ["/media/test/RPI-RP2", "/media/test/RP2350"]
-with patch.object(
-    module, "find_single_bootsel_mount", return_value=(None, ambiguous)
-):
-    mount, candidates = module.wait_for_single_bootsel_mount(1.0)
-
-assert mount is None
-assert candidates == ambiguous
-
-old_mount = Path("/media/test/RP2350")
-new_mount = Path("/media/test/RPI-RP2")
-blocks = [
-    {
-        "path": "/dev/sdd1",
-        "label": "RP2350",
-        "fstype": "vfat",
-        "mountpoints": [str(old_mount)],
-    },
-    {
-        "path": "/dev/sde1",
-        "label": "RPI-RP2",
-        "fstype": "vfat",
-        "mountpoints": [str(new_mount)],
-    },
-]
-with patch.object(module, "find_bootsel_blocks", return_value=blocks), patch.object(
-    module, "find_bootsel_mounts", return_value=[old_mount, new_mount]
-):
-    assert module.bootsel_candidate_ids() == {
-        "block:/dev/sdd1",
-        "block:/dev/sde1",
+# The original selection, the native plan (possibly made after taking the
+# build lock), and the current project must agree before the adapter sends
+# an image. The neutral firmware has its own identity in the native plan.
+with TemporaryDirectory(prefix="jh-upload-guard-") as work:
+    project = Path(work)
+    selected = {
+        "target": "rp2040", "board": "pico", "toolchain": "cmake",
+        "upload": {"strategy": "uf2", "bootselVolume": "fixture"},
+        "identity": {"enabled": True, "usbSerialNumber": "A"},
+        "ota": {"hostname": "A"}, "artifacts": {"ota": "A.ota", "uf2": "A.uf2"},
     }
-    mount, candidates = module.find_single_bootsel_mount({"block:/dev/sdd1"})
+    for action, update, during_build in (
+        ("upload-ota", {"ota": {"hostname": "B"}}, False),
+        ("upload-ota", {"ota": {"hostname": "A", "host": "192.0.2.11"}}, True),
+        ("upload-ota", {"artifacts": {"ota": "B.ota", "uf2": "A.uf2"}}, False),
+        ("upload-uf2", {"artifacts": {"ota": "A.ota", "uf2": "B.uf2"}}, False),
+        ("clear-identity", {"identity": {"enabled": True, "usbSerialNumber": "B"}}, True),
+        ("upload-uf2", {"board": "pico2"}, True),
+    ):
+        args = module.build_parser().parse_args([action, "--project", str(project)])
+        updated = {**selected, **update}
+        # Cover both independent comparisons: a transient selection in the
+        # plan, or a late edit after an otherwise matching plan.
+        current = updated if during_build else selected
+        configured = dict(selected if during_build else updated)
+        if action == "clear-identity":
+            configured["identity"] = {"enabled": False}
+        def finish_build(command, _env, **_kwargs):
+            image = "ota" if action == "upload-ota" else "uf2"
+            directory = Path(command[command.index(f"--{image}-copy") + 1])
+            output = directory / f"firmware.{image}"
+            output.write_bytes(b"fixture")
+            return 0, json.dumps({
+                "config": configured, "plan": {"artifactDir": work, "cmakeBuildDir": work},
+                image: str(output),
+            })
+        with patch.object(module, "load_config_for_action", side_effect=[
+            (project, selected, 0), (project, current, 0)
+        ]), patch.object(module, "bootsel_inventory", return_value=(["fixture"], [])), patch.object(
+            module.hal_script("project_config"), "jh_executable", return_value="jh"
+        ), patch.object(module, "run_cancellable_jh", side_effect=finish_build) as child, patch.object(
+            module, "upload_ota_copy", side_effect=AssertionError("OTA reached the transport")
+        ), patch.object(module, "upload_uf2_artifact", side_effect=AssertionError("UF2 reached the transport")):
+            assert module.dispatch(args) == module.EXIT_UNSAFE_DEVICE
+            assert child.call_count == 1 and child.call_args.args[0][1] == "compile"
 
-assert mount == new_mount
-assert candidates == [str(new_mount)]
+    args = module.build_parser().parse_args(["upload-ota", "--project", str(project), "--host", "192.0.2.20"])
+    changed_host = {**selected, "ota": {"hostname": "A", "host": "192.0.2.11"}}
+    with patch.object(module, "load_config_for_action", return_value=(project, changed_host, 0)):
+        assert module.recheck_upload_config(args, project, selected, changed_host, "ota", None) == 0
+
+    for action in ("upload-uf2", "clear-identity", "upload-ota"):
+        args = module.build_parser().parse_args([action, "--project", str(project)])
+        with patch.object(module, "load_config_for_action", return_value=(project, selected, 0)), patch.object(
+            module, "bootsel_inventory", return_value=(["fixture"], [])
+        ), patch.object(module.tempfile, "tempdir", str(project / "removed-temp-root")), patch.object(
+            module, "run_cancellable_jh"
+        ) as child:
+            assert module.dispatch(args) == module.EXIT_UPLOAD
+            child.assert_not_called()
+
+    args = module.build_parser().parse_args(["upload-uf2", "--project", str(project)])
+    with patch.object(module, "get_platform_adapter", return_value=module.UnsupportedPlatformAdapter()), patch.object(
+        module, "load_config_for_action", return_value=(project, selected, 0)
+    ), patch.object(module, "compile_firmware", side_effect=AssertionError("unsupported BOOTSEL started the build")) as build:
+        assert module.command_upload_uf2(args) == module.EXIT_UNSUPPORTED
+        build.assert_not_called()
+
+    # Exercise the compile JSON, private copy and native upload in one
+    # call: the serial selection and the ESP digest must reach the sender.
+    digest = hashlib.sha256(b"built image").hexdigest()
+    port = "/dev/serial/by-id/usb-fixture"
+    for image, outside, native_digest, expected_status in (
+        ("uf2", False, None, 0), ("uf2", True, None, module.EXIT_BUILD),
+        ("ota", False, digest, 0), ("ota", True, digest, module.EXIT_BUILD),
+        ("ota", False, None, module.EXIT_BUILD), ("ota", False, "xyz", module.EXIT_BUILD),
+    ):
+        cfg = selected if image == "uf2" else {
+            "toolchain": "esp-idf", "target": "esp32s3",
+            "ota": {"host": "192.0.2.1", "allowEmptyPassword": True},
+        }
+        args.host = None
+        sent = []
+
+        def native_step(command, _env, **kwargs):
+            if command[1] != "compile":
+                sent.append(command)
+                return 0, None
+            directory = Path(command[command.index(f"--{image}-copy") + 1])
+            name = "firmware.uf2" if image == "uf2" else "application.bin"
+            output = (project if outside else directory) / name
+            output.write_bytes(b"built image")
+            reply = {"config": cfg, "plan": {"artifactDir": work, "cmakeBuildDir": work}, image: str(output)}
+            if native_digest is not None:
+                reply["otaSha256"] = native_digest
+            return 0, json.dumps(reply)
+
+        with patch.object(module, "load_config_for_action", return_value=(project, cfg, 0)), patch.object(
+            module.hal_script("project_config"), "jh_executable", return_value="jh"
+        ), patch.object(module, "run_cancellable_jh", side_effect=native_step), patch.object(module, "print_memory_map_overview"):
+            assert module.upload_built_image(args, project, cfg, image=image, port=port) == expected_status
+        if expected_status:
+            assert not sent
+        elif image == "uf2":
+            assert len(sent) == 1 and f"--port={port}" in sent[0] and "--identity-json" in sent[0]
+        else:
+            assert len(sent) == 1 and sent[0][sent[0].index("--sha256") + 1] == digest
+
 
 device = {
     "address": "192.0.2.10",
@@ -596,6 +585,52 @@ device = {
     "generation": 12,
     "bootMode": 2,
 }
+
+if os.name != "nt":
+    # This child exits successfully in response to the forwarded signal.
+    # The canceled operation must still end before another upload stage.
+    clean_exit = [
+        sys.executable, "-c",
+        "import os, signal, sys, time\n"
+        "signal.signal(signal.SIGINT, lambda *_: sys.exit(0))\n"
+        "os.kill(os.getppid(), signal.SIGINT)\n"
+        "time.sleep(3)\n"
+        "sys.exit(1)\n",
+    ]
+    assert module.run_cancellable_jh(clean_exit, os.environ.copy())[0] == 130
+    assert module.run_cancellable_jh(clean_exit, os.environ.copy(), clean_monitor_interrupt=True)[0] == 0
+
+    with TemporaryDirectory(prefix="jh-ota-cancel-") as work:
+        root = Path(work)
+        config = {"target": "rp2040", "ota": {"allowEmptyPassword": True}}
+        args = SimpleNamespace(host=None, interactive=True)
+        devices = [device, {**device, "address": "192.0.2.11"}]
+
+        def finish_image(*_args, ota_copy, **_kwargs):
+            output = ota_copy / "firmware.ota"
+            output.write_bytes(b"fixture")
+            return 0, {"otaCopy": str(output)}
+
+        def cancel_selection(_prompt):
+            assert list(root.glob("jh-ota-*/firmware.ota"))
+            signal.raise_signal(signum)
+            raise AssertionError("selection continued after cancellation")
+
+        def unhandled(_signal, _frame):
+            raise AssertionError("signal reached the caller before upload cleanup")
+
+        for signum in (signal.SIGTERM, signal.SIGHUP):
+            original = signal.signal(signum, unhandled)
+            try:
+                with patch.object(module, "compile_firmware", side_effect=finish_image), patch.object(
+                    module.tempfile, "tempdir", work
+                ), patch.object(module, "native_ota_devices", return_value=devices), patch.object(
+                    sys.stdin, "isatty", return_value=True
+                ), patch("builtins.input", side_effect=cancel_selection):
+                    assert module.upload_built_image(args, root, config, image="ota") == 130
+                assert not list(root.iterdir()) and signal.getsignal(signum) is unhandled
+            finally:
+                signal.signal(signum, original)
 
 discover_args = SimpleNamespace(host=None, json=False)
 with patch.object(
@@ -643,19 +678,7 @@ with TemporaryDirectory(prefix="jh-esp-ota-") as temporary_dir:
     esp_application = esp_build / "application.bin"
     esp_payload = b"\xe9raw-esp-idf-application-image"
     esp_application.write_bytes(esp_payload)
-    esp_manifest = {
-        "integration": {
-            "resolvedFeatures": ["HAL_ENABLE_FREERTOS", "HAL_ENABLE_OTA"]
-        },
-        "flashImages": [
-            {
-                "offset": "0x20000",
-                "path": "application.bin",
-                "size": len(esp_payload),
-                "sha256": hashlib.sha256(esp_payload).hexdigest(),
-            }
-        ],
-    }
+    esp_digest = hashlib.sha256(esp_payload).hexdigest()
     esp_config = {
         "toolchain": "esp-idf",
         "target": "esp32s3",
@@ -667,40 +690,9 @@ with TemporaryDirectory(prefix="jh-esp-ota-") as temporary_dir:
             "allowEmptyPassword": True,
         },
     }
-    with patch.object(
-        module,
-        "validate_esp_idf_artifact_manifest",
-        return_value=(
-            esp_manifest,
-            {"applicationBinary": esp_application},
-            [esp_application],
-        ),
-    ), patch.object(
-        module,
-        "_esp_idf_artifact_path",
-        side_effect=AssertionError("validated paths must not be resolved twice"),
-    ):
-        source, image = module.esp_idf_ota_image(esp_config, esp_project)
-    assert source == esp_application
-    assert image == esp_payload
-
-    invalid_manifest = json.loads(json.dumps(esp_manifest))
-    invalid_manifest["flashImages"][0]["sha256"] = "0" * 64
-    with patch.object(
-        module,
-        "validate_esp_idf_artifact_manifest",
-        return_value=(
-            invalid_manifest,
-            {"applicationBinary": esp_application},
-            [esp_application],
-        ),
-    ):
-        try:
-            module.esp_idf_ota_image(esp_config, esp_project)
-        except ValueError as error:
-            assert "differs from its manifest" in str(error)
-        else:
-            raise AssertionError("ESP OTA accepted an application hash mismatch")
+    # A later ESP build may already have withdrawn its published manifest.
+    # The upload still uses the SHA-256 verified for the private copy.
+    assert not (esp_build / "jh_esp_idf_artifacts.json").exists()
 
     esp_upload_args = SimpleNamespace(host=None, interactive=False)
     jh_path = str(esp_project / "jh")
@@ -709,12 +701,10 @@ with TemporaryDirectory(prefix="jh-esp-ota-") as temporary_dir:
         "load_config_for_action",
         return_value=(esp_project, esp_config, 0),
     ), patch.object(
-        module, "command_build", return_value=0
+        module, "compile_firmware",
+        return_value=(0, {"artifactDir": str(esp_build), "otaCopy": str(esp_application),
+                        "otaSha256": esp_digest}),
     ) as esp_build_mock, patch.object(
-        module,
-        "esp_idf_ota_image",
-        return_value=(esp_application, esp_payload),
-    ), patch.object(
         module.hal_script("project_config"), "jh_executable", return_value=jh_path,
     ), patch.object(
         module, "run_cancellable_jh", return_value=(0, None)
@@ -724,6 +714,9 @@ with TemporaryDirectory(prefix="jh-esp-ota-") as temporary_dir:
         assert module.command_upload_ota(esp_upload_args) == 0
 
     esp_build_mock.assert_called_once()
+    # The upload builds with the configuration check and sends jh's copy.
+    assert esp_build_mock.call_args.kwargs["check_upload_config"] is True
+    assert esp_build_mock.call_args.kwargs["ota_copy"] is not None
     esp_upload_mock.assert_called_once()
     assert esp_upload_mock.call_args.args[0] == [
         jh_path, "ota", "upload", "--file", str(esp_application),
@@ -750,10 +743,10 @@ with TemporaryDirectory(prefix="jh-esp-ota-") as temporary_dir:
         module,
         "load_config_for_action",
         return_value=(esp_project, discovered_config, 0),
-    ), patch.object(module, "command_build", return_value=0), patch.object(
-        module,
-        "esp_idf_ota_image",
-        return_value=(esp_application, esp_payload),
+    ), patch.object(
+        module, "compile_firmware",
+        return_value=(0, {"artifactDir": str(esp_build), "otaCopy": str(esp_application),
+                        "otaSha256": esp_digest}),
     ), patch.dict(os.environ, {"TEST_JH_OTA_UPLOAD_SECRET": "fake-secret"}), patch.object(
         module, "native_ota_devices", return_value=[discovered_device]
     ) as discovered_mock, patch.object(

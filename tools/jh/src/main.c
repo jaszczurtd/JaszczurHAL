@@ -31,11 +31,13 @@ static const option_spec_t options[] = {
     {"check", NULL,
      "Compare the output without changing files; exit 1 on drift"},
     {"max-bytes", "<count>",
-     "Maximum input bytes (default 16777216, maximum 67108864)"},
+     "Maximum input bytes (JSON: default 16777216, maximum 67108864; "
+     "UF2: default 134217728)"},
     {"git", "<path>", "Absolute Git executable path (repository files)"},
     {"timeout-ms", "<count>",
      "Child process timeout; zero waits indefinitely (OTA discovery and "
-     "upload: positive network wait)"},
+     "upload: positive network wait; bootsel upload: drive wait, positive "
+     "with --port, zero checks once)"},
     {"header", "<path>",
      "Project hal_project_config.h to evaluate (config inspect)"},
     {"define", "<NAME[=VALUE]>",
@@ -143,11 +145,18 @@ static const option_spec_t options[] = {
      "Run the CMake configure of the planned build and stop (compile)"},
     {"compile-db", NULL, "Build and publish the compile database (compile)"},
     {"neutral-identity", NULL, "Build neutral RP firmware (compile)"},
+    {"uf2-copy", "<dir>",
+     "Copy the UF2 image of the build into this directory before the build "
+     "lock is released (compile)"},
+    {"ota-copy", "<dir>",
+     "Copy the OTA image of the build into this directory before the build "
+     "lock is released (compile)"},
     {"debug", NULL, "Build the debug configuration of the project (compile)"},
     {"python", "<path>",
      "Python3_EXECUTABLE of the configure (compile; default: "
      "JH_COMPONENT_PYTHON, then python3 or python from PATH)"},
-    {"bootsel-volume", "<path>", "BOOTSEL volume of the upload (compile)"},
+    {"bootsel-volume", "<id>",
+     "Select a BOOTSEL mount, block path or volume GUID"},
     {"host", "<name|IPv4>", "Explicit destination for OTA discovery or upload"},
     {"listen-port", "<port>",
      "OTA discovery reply or upload TCP callback port (0 selects a free port)"},
@@ -167,6 +176,8 @@ static const option_spec_t options[] = {
      "Normalized USB identity text the monitor accepts; repeatable"},
     {"identity-json", "<json>",
      "Project USB identity object (usbVid, usbPid, usbProduct, ...)"},
+    {"verified", NULL, "List only verified ports in order of match score"},
+    {"require-available", NULL, "Require the selected serial port to exist"},
     {"verbose", NULL, "Set the verbose flag of the project (compile)"},
     {"json", NULL, "Write a versioned JSON result on stdout"},
     {"json-version", "<major>",
@@ -357,7 +368,7 @@ static const jh_command_spec_t commands[] = {
      {opt_root, opt_project, opt_target, opt_board_option, opt_assembly,
       opt_variant_option, opt_port, opt_bootsel_volume, opt_python, opt_verbose,
       opt_debug, opt_dry_run, opt_configure_only, opt_compile_db,
-      opt_neutral_identity, opt_count}},
+      opt_neutral_identity, opt_uf2_copy, opt_ota_copy, opt_count}},
     {"ota",
      "discover",
      "ota.discover",
@@ -368,7 +379,24 @@ static const jh_command_spec_t commands[] = {
      {opt_file, opt_target, opt_host, opt_port, opt_listen_port, opt_timeout_ms,
       opt_password_env, opt_allow_empty_password, opt_slot_size, opt_sha256,
       opt_output, opt_count}},
-    {"serial", "list", "serial.list", {opt_identity_json, opt_count}},
+    {"serial",
+     "list",
+     "serial.list",
+     {opt_identity_json, opt_verified, opt_count}},
+    {"serial",
+     "check",
+     "serial.check",
+     {opt_port, opt_identity_json, opt_require_available, opt_count}},
+    {"bootsel", "list", "bootsel.list", {opt_bootsel_volume, opt_count}},
+    {"bootsel",
+     "validate",
+     "bootsel.validate",
+     {opt_file, opt_max_bytes, opt_count}},
+    {"bootsel",
+     "upload",
+     "bootsel.upload",
+     {opt_file, opt_port, opt_identity_json, opt_bootsel_volume, opt_timeout_ms,
+      opt_max_bytes, opt_count}},
     {"monitor",
      "",
      "monitor",
@@ -432,7 +460,8 @@ static const char usage[] =
     " [options]\n"
     "       jh compile --root <path> --project <path>"
     " [--dry-run | --configure-only] [--compile-db | --neutral-identity]"
-    " [options]\n\n"
+    " [--uf2-copy <dir>] [--ota-copy <dir>] [options]\n\n";
+static const char device_usage[] =
     "       jh ota discover [--host <name|IPv4>] [--port <port>]\n"
     "          [--listen-port <port>] [--timeout-ms <count>] [--json]\n"
     "       jh ota upload --file <path> --target <id> --host <name|IPv4>\n"
@@ -440,7 +469,14 @@ static const char usage[] =
     "<port>]\n"
     "          [--listen-port <port>] [--slot-size <bytes>] [--sha256 <hex>]\n"
     "          [--output <signed.ota>] [--timeout-ms <count>] [--json]\n"
-    "       jh serial list [--identity-json <json>] [--json]\n"
+    "       jh serial list [--identity-json <json>] [--verified] [--json]\n"
+    "       jh serial check --port <port> [--identity-json <json>] "
+    "[--require-available]\n"
+    "       jh bootsel list [--bootsel-volume <id>] [--json]\n"
+    "       jh bootsel validate --file <uf2> [--json]\n"
+    "       jh bootsel upload --file <uf2> [--bootsel-volume <id>] [--port "
+    "<port>]\n"
+    "          [--identity-json <json>] [--timeout-ms <count>] [--json]\n"
     "       jh monitor [--port <port>] [--project <path>] [--baud <count>]\n"
     "          [--mode <pico|probe|esp|any>] [--lock-policy <policy>]\n"
     "          [--follow-identity] [--identity-json <json>]\n"
@@ -598,6 +634,7 @@ static void show_help(jh_cli_t *ctx) {
   jb_string_t text = {0};
   hal_status_t status = jb_string_init(&text, jb_heap_allocator());
   jh_put(&text, &status, usage);
+  jh_put(&text, &status, device_usage);
   for (size_t i = 0; i < COUNTOF(options) && status == HAL_OK; ++i) {
     jh_put(&text, &status, "  --");
     jh_put(&text, &status, options[i].name);
@@ -748,6 +785,14 @@ static int dispatch(jh_cli_t *ctx, size_t argc, const char *const *argv) {
     return jh_cli_ota_upload(ctx);
   case cmd_serial_list:
     return jh_cli_serial_list(ctx);
+  case cmd_serial_check:
+    return jh_cli_serial_check(ctx);
+  case cmd_bootsel_list:
+    return jh_cli_bootsel_list(ctx);
+  case cmd_bootsel_validate:
+    return jh_cli_bootsel_validate(ctx);
+  case cmd_bootsel_upload:
+    return jh_cli_bootsel_upload(ctx);
   case cmd_monitor:
     return jh_cli_monitor(ctx);
   }

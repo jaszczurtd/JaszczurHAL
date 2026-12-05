@@ -1,9 +1,7 @@
-/* Serial port records and USB identity matching against the results of the
- * Python adapters (vscode/linux/runtime/adapter.py,
- * vscode/windows/runtime/adapter.py) and vscode/runtime/serial_identity.py
- * for the same fixture ports. */
+/* Serial records and USB identity matching against the results the previous
+ * Linux and Windows Python adapters produced for these fixture ports. */
 #ifndef _WIN32
-#define _POSIX_C_SOURCE 200809L /* symlink */
+#define _XOPEN_SOURCE 700 /* symlink, posix_openpt */
 #endif
 #include "jh_failure.h"
 #include "jh_json_file.h"
@@ -15,6 +13,7 @@
 #include <stdlib.h>
 #include <string.h>
 #ifndef _WIN32
+#include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
@@ -158,6 +157,9 @@ static void test_parse(void) {
     const char *error;
   } ids[] = {
       {"{\"usbVid\":\"10\"}", HAL_OK, 10, -1, ""},
+      {"{\"usbVid\":\"\\uff11\\uff12\\uff13\\uff14\",\"usbPid\":"
+       "\"\\u0664\\u0662\"}",
+       HAL_OK, 0x1234, 42, ""},
       {"{\"usbVid\":\"1a\"}", HAL_OK, 26, -1, ""},
       {"{\"usbVid\":\"12345\"}", HAL_OK, 12345, -1, ""},
       {"{\"usbVid\":\"65536\"}", HAL_EINVAL, -1, -1,
@@ -188,9 +190,7 @@ static void test_parse(void) {
       {"{\"usbVid\":\"10_\"}", HAL_EINVAL, -1, -1,
        "usbVid must be an integer or a USB hexadecimal identifier"},
       {"{\"usbVid\":[1]}", HAL_OK, -1, -1, ""},
-      /* Python accepts the Arabic-Indic digits as 12; documented. */
-      {"{\"usbVid\":\"\\u0661\\u0662\"}", HAL_EINVAL, -1, -1,
-       "usbVid must be an integer or a USB hexadecimal identifier"},
+      {"{\"usbVid\":\"\\u0661\\u0662\"}", HAL_OK, 12, -1, ""},
       {"{\"usbPid\":-0}", HAL_OK, -1, 0, ""},
       {"{\"usbPid\":\"ffff\"}", HAL_OK, -1, 0xFFFF, ""},
       {"{\"usbPid\":\"10000\"}", HAL_OK, -1, 10000, ""},
@@ -758,6 +758,125 @@ static void test_windows(void) {
   jh_serial_records_destroy(&records);
 }
 
+static void test_upload_selection(void) {
+  /* COM1 has only the bus product. The Windows exception permits it, but
+   * its weaker match must follow COM10 and COM2. The tied names sort as
+   * text; enumerating the ports instead gives numeric COM order. */
+  static const jb_serial_port_info_t ports[] = {
+      {.device = "COM2",
+       .manufacturer = "Maker",
+       .product = "Board",
+       .vid = 2,
+       .pid = 3,
+       .has_vid = true,
+       .has_pid = true},
+      {.device = "COM1",
+       .manufacturer = "Microsoft",
+       .bus_description = "Board",
+       .vid = 2,
+       .pid = 3,
+       .has_vid = true,
+       .has_pid = true},
+      {.device = "COM10",
+       .manufacturer = "Maker",
+       .product = "Board",
+       .vid = 2,
+       .pid = 3,
+       .has_vid = true,
+       .has_pid = true},
+      {.device = "COM3", .product = "Other"},
+      {.device = "COM4"}};
+  const jh_serial_source_t source = {JH_SERIAL_WINDOWS, NULL, NULL,
+                                     fixture_visit};
+  const char identity[] = "{\"usbManufacturer\":\"Maker\",\"usbProduct\":"
+                          "\"Board\",\"usbVid\":2,\"usbPid\":3}";
+  jb_vector_t records = {0}, choices = {0};
+  jb_string_t text = {0}, error = {0};
+  jh_serial_expectation_t expected = {0};
+  if (!expect(jh_serial_records_init(&records) == HAL_OK &&
+                  jb_string_init(&text, jb_heap_allocator()) == HAL_OK &&
+                  jb_string_init(&error, jb_heap_allocator()) == HAL_OK &&
+                  jh_serial_expectation_init(&expected) == HAL_OK &&
+                  parse(identity, &expected, &error) == HAL_OK &&
+                  list_ports(&source, ports, COUNTOF(ports), &records),
+              "start serial upload selection"))
+    goto done;
+  if (expect(jh_serial_choices(&records, &expected, true, &choices) == HAL_OK &&
+                 jb_vector_size(&choices) == 3,
+             "rank only verified ports")) {
+    static const char *const order[] = {"COM10", "COM2", "COM1"};
+    for (size_t i = 0; i < COUNTOF(order); ++i) {
+      const jh_serial_choice_t *choice = jb_vector_const_at(&choices, i);
+      (void)expect_text(jb_string_data(&choice->record->device), order[i],
+                        "verified order by score and name");
+    }
+  }
+  jh_serial_choices_destroy(&choices);
+  /* Linux port names may carry any UTF-8 suffix. Two different spellings
+   * of the same folded name retain their original listing order. */
+  jh_serial_record_t *first = jb_vector_at(&records, 1);
+  jh_serial_record_t *second = jb_vector_at(&records, 4);
+  const char first_name[] = "/dev/ttyACMStra\xc3\x9f"
+                            "e";
+  const char second_name[] = "/dev/ttyACMSTRASSE";
+  if (expect(first && second &&
+                 jb_string_assign(&first->device, first_name,
+                                  sizeof first_name - 1) == HAL_OK &&
+                 jb_string_assign(&second->device, second_name,
+                                  sizeof second_name - 1) == HAL_OK &&
+                 jh_serial_choices(&records, &expected, true, &choices) ==
+                     HAL_OK &&
+                 jb_vector_size(&choices) == 3,
+             "rank casefold-equivalent device names")) {
+    const jh_serial_choice_t *a = jb_vector_const_at(&choices, 0);
+    const jh_serial_choice_t *b = jb_vector_const_at(&choices, 1);
+    (void)expect(a->record == first && b->record == second,
+                 "preserve order at equal Unicode keys");
+  }
+  static const struct {
+    const char *port;
+    bool check_identity, require_available;
+    jh_serial_decision_t decision;
+    const char *resolved;
+  } checks[] = {{"//./com2", true, true, JH_PORT_ACCEPTED, "COM2"},
+                {"com3", true, true, JH_PORT_UNVERIFIED, "COM3"},
+                {"com4", true, false, JH_PORT_UNVERIFIED, "COM4"},
+                {"COM9", true, false, JH_PORT_UNKNOWN, "COM9"},
+                {"COM3", false, true, JH_PORT_ACCEPTED, "COM3"},
+                {"com9", false, true, JH_PORT_UNAVAILABLE, "COM9"},
+                {"com9", false, false, JH_PORT_ACCEPTED, "COM9"}};
+  for (size_t i = 0; i < COUNTOF(checks); ++i) {
+    size_t index = SIZE_MAX;
+    jh_serial_match_t match = {0};
+    jh_serial_decision_t decision;
+    if (expect(jh_serial_check(&source, checks[i].port,
+                               checks[i].check_identity ? &expected : NULL,
+                               checks[i].require_available, &text, &records,
+                               &index, &match, &decision) == HAL_OK,
+               "check selected upload port")) {
+      (void)expect(decision == checks[i].decision,
+                   "identity and availability decide upload");
+      (void)expect_text(jb_string_data(&text), checks[i].resolved,
+                        "use the checked port name for upload");
+    }
+  }
+  fixture_ports(NULL, 0);
+  size_t index = SIZE_MAX;
+  jh_serial_match_t match = {0};
+  jh_serial_decision_t decision = JH_PORT_UNKNOWN;
+  (void)expect(
+      jh_serial_check(&source, "COM3", NULL, true, &text, &records, &index,
+                      &match, &decision) == HAL_OK &&
+          decision == JH_PORT_UNAVAILABLE,
+      "refresh Windows availability after disconnect without an identity");
+done:
+  jh_serial_expectation_destroy(&expected);
+  jb_string_destroy(&error);
+  jb_string_destroy(&text);
+  jh_serial_choices_destroy(&choices);
+  jh_serial_records_destroy(&records);
+}
+
 static void test_selection(void) {
   const jh_serial_source_t source = {JH_SERIAL_WINDOWS, NULL, NULL,
                                      fixture_visit};
@@ -1158,7 +1277,7 @@ static void test_linux_tree(const char *parent) {
   } ports_cases[] = {
       {by_id, acm0, 0, true},
       {acm0, acm0, 0, true},
-      {"usb-FTDI_FT232R-if00-port0", "usb-FTDI_FT232R-if00-port0", 2, false},
+      {"usb-FTDI_FT232R-if00-port0", usb0, 2, true},
       {outside, outside, SIZE_MAX, true},
       {extra, extra, 4, true},
       {dangling, dangling, SIZE_MAX, false},
@@ -1260,6 +1379,64 @@ static void test_linux_tree(const char *parent) {
                  "report a failing enumeration on Linux");
   }
   jh_serial_records_destroy(&records);
+#ifdef __linux__
+  /* A saved port can be a TTY, a pseudo-terminal slave or a link to one. */
+  char tty_link[2200];
+  (void)at("tty-link", tty_link, sizeof tty_link);
+  const int master = posix_openpt(O_RDWR | O_NOCTTY);
+  const char *terminal =
+      master >= 0 && grantpt(master) == 0 && unlockpt(master) == 0
+          ? ptsname(master)
+          : NULL;
+  const struct {
+    const char *port;
+    jh_serial_decision_t decision;
+  } available[] = {
+      {acm0, JH_PORT_UNAVAILABLE},        {dev, JH_PORT_UNAVAILABLE},
+      {dangling, JH_PORT_UNAVAILABLE},    {"/dev/null", JH_PORT_UNAVAILABLE},
+      {"/dev/ptmx", JH_PORT_UNAVAILABLE}, {"/dev/tty", JH_PORT_ACCEPTED},
+      {tty_link, JH_PORT_ACCEPTED},       {"usb-test-pty", JH_PORT_ACCEPTED},
+      {terminal, JH_PORT_ACCEPTED}};
+  jb_string_t resolved = {0};
+  char pty_alias[2200];
+  (void)at("dev/serial/by-id/usb-test-pty", pty_alias, sizeof pty_alias);
+  if (expect(terminal != NULL && symlink(terminal, tty_link) == 0 &&
+                 symlink(terminal, pty_alias) == 0 &&
+                 jb_string_init(&resolved, jb_heap_allocator()) == HAL_OK &&
+                 jh_serial_records_init(&records) == HAL_OK,
+             "make a link to a device and a pseudo-terminal")) {
+    for (size_t i = 0; i < COUNTOF(available); ++i) {
+      size_t index = 0;
+      jh_serial_match_t match = {0};
+      jh_serial_decision_t decision = JH_PORT_UNKNOWN;
+      (void)expect(jh_serial_check(&source, available[i].port, NULL, true,
+                                   &resolved, &records, &index, &match,
+                                   &decision) == HAL_OK &&
+                       decision == available[i].decision,
+                   available[i].port);
+    }
+    const char *alias = "usb-test-pty";
+    (void)expect(jb_string_assign(&resolved, alias, strlen(alias)) == HAL_OK &&
+                     jh_serial_resolve(&source, jb_string_data(&resolved),
+                                       &resolved) == HAL_OK &&
+                     strcmp(jb_string_data(&resolved), terminal) == 0,
+                 "resolve the bare alias in place");
+    if (expect(jb_string_assign(&resolved, alias, strlen(alias)) == HAL_OK &&
+                   jh_serial_open_name(&source, jb_string_data(&resolved),
+                                       &resolved) == HAL_OK,
+               "get the path to open for a listed alias")) {
+      int slave = open(jb_string_data(&resolved), O_RDWR | O_NOCTTY);
+      (void)expect(slave >= 0 && isatty(slave),
+                   "open the pseudo-terminal by its bare alias");
+      if (slave >= 0)
+        (void)close(slave);
+    }
+  }
+  jh_serial_records_destroy(&records);
+  jb_string_destroy(&resolved);
+  if (master >= 0)
+    (void)close(master);
+#endif
   (void)expect(jb_temp_dir_remove(&temporary) == HAL_OK,
                "remove the Linux fixture");
 }
@@ -1272,6 +1449,7 @@ int main(int argc, char **argv) {
   test_normalize();
   test_windows();
   test_selection();
+  test_upload_selection();
   test_linux_names();
 #ifndef _WIN32
   test_linux_tree(argv[1]);

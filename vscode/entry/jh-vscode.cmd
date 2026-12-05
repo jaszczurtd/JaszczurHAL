@@ -5,19 +5,9 @@ set "JH_ENTRY_DIR=%~dp0"
 set "JH_ENTRY_PY=%JH_ENTRY_DIR%jh_vscode.py"
 set "JH_MANAGED_PYTHON=%JH_ENTRY_DIR%..\..\.build\windows\venv\Scripts\python.exe"
 
-
-set "JH_PYTHON_CHECK=from serial.tools import list_ports"
-set "JH_PYTHON_REQUIREMENT=Python 3 with pyserial"
-if /i "%~1"=="build" goto build_check
-if /i "%~1"=="build-debug" goto build_check
-if /i "%~1"=="debug" goto build_check
-goto select_python
-
-:build_check
 set "JH_PYTHON_REQUIREMENT=Python 3"
 set "JH_PYTHON_CHECK=import sys; raise SystemExit(sys.version_info.major != 3)"
 
-:select_python
 if defined JH_VSCODE_PYTHON goto check_explicit
 
 if exist "%JH_MANAGED_PYTHON%" (

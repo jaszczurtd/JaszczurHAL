@@ -8,7 +8,6 @@ from pathlib import Path
 import struct
 import sys
 from tempfile import TemporaryDirectory
-from types import SimpleNamespace
 from unittest.mock import patch
 
 
@@ -24,7 +23,9 @@ module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
 
 sys.path.insert(0, str(ROOT))
-from vscode.runtime import jh_vscode as vscode_runtime
+from vscode.runtime.jh_vscode import hal_script
+
+run_jh = hal_script("project_config").run_jh
 
 FLASH_BASE = 0x10000000
 FAMILY_ID = 0xE48BFF56
@@ -160,45 +161,16 @@ with TemporaryDirectory() as temporary_dir:
         struct.unpack_from("<I", block, 24)[0] == mixed_count
         for block in mixed_blocks
     )
-    assert vscode_runtime.validate_uf2_artifact(mixed_merged) is None
-
-    copy_calls: list[tuple[Path, Path]] = []
-    bootsel_mount = temporary / "bootsel"
-    bootsel_mount.mkdir()
-    upload_adapter = SimpleNamespace(
-        durable_copy=lambda source, destination: copy_calls.append(
-            (source, destination)
-        )
-    )
-    with patch.object(
-        vscode_runtime,
-        "find_single_bootsel_mount",
-        return_value=(bootsel_mount, [str(bootsel_mount)]),
-    ), patch.object(
-        vscode_runtime,
-        "get_platform_adapter",
-        return_value=upload_adapter,
-    ), patch.object(
-        vscode_runtime,
-        "print_memory_map_overview",
-    ), patch.object(
-        vscode_runtime.time,
-        "sleep",
-    ):
-        assert vscode_runtime.upload_uf2_artifact(
-            mixed_merged,
-            {},
-            temporary,
-        ) == 0
-    assert copy_calls == [(mixed_merged, bootsel_mount / mixed_merged.name)]
+    status, validation = run_jh(["bootsel", "validate", "--file", str(mixed_merged)])
+    assert status == 0, validation
 
     duplicated_sequence = temporary / "mixed-duplicate.uf2"
     duplicate_blocks = module.uf2_blocks(mixed_merged)
     struct.pack_into("<I", duplicate_blocks[-1], 20, 0)
     duplicated_sequence.write_bytes(b"".join(duplicate_blocks))
-    duplicate_error = vscode_runtime.validate_uf2_artifact(duplicated_sequence)
-    assert duplicate_error is not None
-    assert "duplicates global sequence number 0" in duplicate_error
+    status, validation = run_jh(["bootsel", "validate", "--file", str(duplicated_sequence)])
+    assert status == 6, validation
+    assert "duplicates global sequence number 0" in validation["message"]
 
     conflicting = temporary / "conflicting.uf2"
     write_uf2(conflicting, [(FLASH_BASE, 0x99)])
@@ -280,7 +252,8 @@ with TemporaryDirectory() as temporary_dir:
         for address, block in rp2350_blocks.items()
         if address != 0x10FFFF00
     )
-    assert vscode_runtime.validate_uf2_artifact(merged) is None
+    status, validation = run_jh(["bootsel", "validate", "--file", str(merged)])
+    assert status == 0, validation
 
     # check-range: the page layout a region override must produce.
     slot_start = FLASH_BASE + 0x4000

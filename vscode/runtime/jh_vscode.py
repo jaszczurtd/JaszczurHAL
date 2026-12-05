@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import argparse
-import errno
 import hashlib
 import importlib
 import json
@@ -12,11 +11,12 @@ import os
 import re
 import shutil
 import signal
-import struct
 import subprocess
 import tempfile
 import time
 import sys
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -32,14 +32,13 @@ from vscode.runtime.exit_codes import (
 )
 from vscode.runtime.platform_api import (
     PlatformOperationUnsupported,
+    UnsupportedPlatformAdapter,
     get_platform_adapter,
 )
 from vscode.runtime.serial_identity import (
     IDENTITY_MISSING_METADATA,
     SerialIdentityExpectation,
-    match_serial_identity,
     normalize_identity_text as normalize_serial_identity_text,
-    verified_serial_records,
 )
 from vscode.runtime.monitor.ownership import (
     RELEASE_UPLOAD,
@@ -87,16 +86,6 @@ SUPPORTED_ACTIONS = {
     "check-hardware",
 }
 
-BOOTSEL_LABELS = {"RPI-RP2", "RP2350", "RPI-RP2350"}
-UF2_BLOCK_SIZE = 512
-UF2_MAGIC_START0 = 0x0A324655
-UF2_MAGIC_START1 = 0x9E5D5157
-UF2_MAGIC_END = 0x0AB16F30
-UF2_MAX_PAYLOAD_SIZE = 476
-UF2_FLAG_FAMILY_ID_PRESENT = 0x00002000
-UF2_FLAG_EXTENSION_FLAGS_PRESENT = 0x00008000
-UF2_ABSOLUTE_FAMILY_ID = 0xE48BFF57
-UF2_EXTENSION_RP2_IGNORE_BLOCK = 0x9957E304
 NATIVE_RP_TARGETS = {
     "rp2040",
     "rp2350-arm",
@@ -712,6 +701,19 @@ def cmake_process_environment() -> dict[str, str] | None:
     return environment
 
 
+def run_jh(
+    arguments: list[str], error_type: type[Exception] | None = None
+) -> tuple[int, dict[str, Any]]:
+    """project_config.run_jh with the jh CLI prepared as builds prepare it.
+    On a native Windows host the first call builds the tool with the CMake
+    and environment of the host configuration, which PATH may lack."""
+    project_config = hal_script("project_config")
+    project_config.jh_executable(cmake_program({}), cmake_process_environment())
+    if error_type is None:
+        return project_config.run_jh(arguments)
+    return project_config.run_jh(arguments, error_type)
+
+
 def target_registry_dir() -> Path:
     return jaszczurhal_root() / "boards"
 
@@ -884,7 +886,7 @@ def manifest_configuration_findings(
         raise TypeError(
             f"manifest_configuration_findings takes the manifest path, not {type(path).__name__}"
         )
-    returncode, output = hal_script("project_config").run_jh(
+    returncode, output = run_jh(
         ["config", "manifest", f"--file={path}", f"--label={label}"], ValueError
     )
     if returncode not in (0, 1):
@@ -2276,119 +2278,79 @@ def expected_identity_tokens(config: dict[str, Any]) -> list[str]:
     return [token for token in tokens if token]
 
 
-def expected_serial_identity(config: dict[str, Any]) -> SerialIdentityExpectation:
-    identity = config.get("identity")
-    return SerialIdentityExpectation.from_config(
-        identity if isinstance(identity, dict) else None
+class NativeDeviceError(RuntimeError):
+    """The native device tool failed before it could report a device decision."""
+
+
+def native_device_json(
+    command: list[str], *, allowed_status: tuple[int, ...] = (0,)
+) -> dict[str, Any]:
+    operation = " ".join(command[:2])
+    if isinstance(get_platform_adapter(), UnsupportedPlatformAdapter):
+        raise PlatformOperationUnsupported(f"{operation} is unavailable on {sys.platform}")
+    try:
+        status, response = run_jh(command)
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise NativeDeviceError(f"{operation}: {exc}") from exc
+    if not isinstance(response, dict):
+        raise NativeDeviceError(f"{operation}: invalid jh response")
+    if response.get("status") == "HAL_EUNSUPPORTED":
+        raise PlatformOperationUnsupported(str(response.get("message", operation)))
+    if status not in allowed_status or response.get("status") != "HAL_OK":
+        raise NativeDeviceError(f"{operation}: {response.get('message', f'jh exit {status}')}")
+    return response
+
+
+def identity_json(identity: dict[str, Any] | None) -> str:
+    """--identity-json for jh: the identity as the adapter reads it, so USB
+    IDs pass as numbers whatever digits the configuration spells them with."""
+    return json.dumps(
+        SerialIdentityExpectation.from_config(identity).as_dict(),
+        ensure_ascii=False, separators=(",", ":"),
     )
 
 
-def verified_identity_ports(config: dict[str, Any]) -> list[tuple[Path, Path | None]]:
-    expected = expected_serial_identity(config)
-    matches = verified_serial_records(
-        get_platform_adapter().list_serial_ports(),
-        expected,
-    )
-    return [
-        (
-            Path(record.device),
-            Path(record.aliases[0]) if record.aliases else None,
-        )
-        for record, _match in matches
-    ]
+def serial_port_records(
+    config: dict[str, Any] | None = None, *, verified: bool = False
+) -> list[dict[str, Any]]:
+    command = ["serial", "list"]
+    if config and isinstance(config.get("identity"), dict):
+        command.extend(["--identity-json", identity_json(config["identity"])])
+    if verified:
+        command.append("--verified")
+    return native_device_json(command)["ports"]
 
 
-def serial_candidate_paths() -> list[Path]:
-    return get_platform_adapter().serial_candidate_paths()
+def serial_port_fits_argv(port: str) -> bool:
+    try:
+        port.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return "\0" not in port
 
 
-def serial_port_records(config: dict[str, Any] | None = None) -> list[dict[str, Any]]:
-    expected = expected_serial_identity(config or {})
-    records: list[dict[str, Any]] = []
-    for port in get_platform_adapter().list_serial_ports():
-        match = match_serial_identity(port, expected)
-        records.append(
-            {
-                "port": port.device,
-                "platform": port.platform,
-                "aliases": list(port.aliases),
-                "platformIdentity": port.platform_identity or None,
-                "vid": port.vid,
-                "pid": port.pid,
-                "serialNumber": port.serial_number or None,
-                "manufacturer": port.manufacturer or None,
-                "product": port.product or None,
-                "interface": port.interface or None,
-                "location": port.location or None,
-                "hwid": port.hwid or None,
-                "description": port.description or None,
-                "identityStatus": match.status,
-                "identityScore": match.score,
-                "identityReason": match.reason(),
-                "verifiedForProject": match.verified,
-            }
-        )
-    return records
+def serial_port_check(
+    port: str, identity: dict[str, Any] | None = None, *, require_available: bool = False
+) -> dict[str, Any]:
+    if not serial_port_fits_argv(port):
+        # A stale saved value may contain NUL or a surrogate. Neither can
+        # represent a port name in the UTF-8 argument accepted by jh.
+        return {"status": "HAL_OK", "port": port, "record": None,
+                "decision": "unknown" if identity is not None else "unavailable"}
+    command = ["serial", "check", f"--port={port}"]
+    if identity is not None:
+        command.extend(["--identity-json", identity_json(identity)])
+    if require_available:
+        command.append("--require-available")
+    return native_device_json(command, allowed_status=(0, 1))
 
 
-def bootsel_inventory() -> tuple[list[str], list[dict[str, str | None]]]:
-    mounts = find_bootsel_mounts()
-    blocks = find_bootsel_blocks()
-    block_mounts = [
-        mount
-        for mount in (bootsel_mountpoint(block) for block in blocks)
-        if mount
-    ]
-    for mount in block_mounts:
-        if mount not in mounts:
-            mounts.append(mount)
-
-    unique_mounts = sorted(set(mounts))
-    unmounted = [block for block in blocks if bootsel_mountpoint(block) is None]
-    candidates = [str(mount) for mount in unique_mounts] + [
-        str(block.get("path")) for block in unmounted if block.get("path")
-    ]
-    records = [
-        {
-            "path": str(block.get("path")) if block.get("path") else None,
-            "mount": str(mount) if mount else None,
-            "volumeGuid": (
-                str(block.get("volumeGuid")) if block.get("volumeGuid") else None
-            ),
-            "label": str(block.get("label")) if block.get("label") else None,
-            "filesystem": str(block.get("fstype")) if block.get("fstype") else None,
-        }
-        for block in blocks
-        for mount in [bootsel_mountpoint(block)]
-    ]
-    known_mounts = {
-        mount
-        for block in blocks
-        for mount in [bootsel_mountpoint(block)]
-        if mount is not None
-    }
-    records.extend(
-        {
-            "path": None,
-            "mount": str(mount),
-            "volumeGuid": None,
-            "label": None,
-            "filesystem": None,
-        }
-        for mount in unique_mounts
-        if mount not in known_mounts
-    )
-    records.sort(
-        key=lambda record: str(
-            record["mount"] or record["volumeGuid"] or record["path"] or ""
-        ).casefold()
-    )
-    return candidates, records
-
-
-def bootsel_candidates_without_mount() -> list[str]:
-    candidates, _records = bootsel_inventory()
-    return candidates
+def bootsel_inventory(selected_id: str | None = None) -> tuple[list[str], list[dict[str, str | None]]]:
+    command = ["bootsel", "list"]
+    if selected_id:
+        command.append(f"--bootsel-volume={selected_id}")
+    inventory = native_device_json(command)
+    return inventory["bootsel"], inventory["bootselRecords"]
 
 
 def command_list_ports(args: argparse.Namespace) -> int:
@@ -2400,11 +2362,11 @@ def command_list_ports(args: argparse.Namespace) -> int:
             return EXIT_CONFIG
         try:
             config = load_project_config(
-            project_dir,
-            target_override=getattr(args, "target", None),
-            board_override=getattr(args, "board", None),
-            assembly_override=getattr(args, "assembly", None),
-        )
+                project_dir,
+                target_override=getattr(args, "target", None),
+                board_override=getattr(args, "board", None),
+                assembly_override=getattr(args, "assembly", None),
+            )
         except ValueError as exc:
             print(f"error: {exc}", file=sys.stderr)
             return EXIT_CONFIG
@@ -2493,8 +2455,8 @@ def command_change_port(args: argparse.Namespace) -> int:
         return EXIT_CONFIG
 
     selected = args.port
-    records = serial_port_records()
     if not selected:
+        records = serial_port_records()
         if not records:
             print("error: no serial ports found; connect a device or pass --port <path>", file=sys.stderr)
             return EXIT_CONFIG
@@ -2521,11 +2483,11 @@ def command_change_port(args: argparse.Namespace) -> int:
                 return EXIT_USAGE
             selected = records[index - 1]["port"]
 
-    selected_value = get_platform_adapter().resolve_serial_port(str(selected))
-    if not get_platform_adapter().serial_port_exists(selected_value):
+    checked = serial_port_check(str(selected), require_available=True)
+    selected_value = checked["port"]
+    if checked["decision"] != "accepted":
         print(f"error: serial port does not exist: {selected_value}", file=sys.stderr)
         return EXIT_CONFIG
-    selected_value = get_platform_adapter().resolve_serial_port(selected_value)
 
     vscode_dir = project_dir / ".vscode"
     local_path = vscode_dir / LOCAL_STATE_FILENAME
@@ -2540,23 +2502,25 @@ def command_change_port(args: argparse.Namespace) -> int:
 
 
 def select_verified_identity_port(config: dict[str, Any]) -> tuple[str | None, int]:
-    matches = verified_identity_ports(config)
+    matches = serial_port_records(config, verified=True)
     if len(matches) == 1:
-        port, link = matches[0]
+        record = matches[0]
+        port = record["port"]
+        link = Path(record["aliases"][0]) if record["aliases"] else None
         if link is not None:
             print(yellow_text(f"Using verified serial port: {port} ({link.name})"))
             if link.is_absolute():
                 return str(link), 0
-            if get_platform_adapter().platform_name == "linux":
+            if record["platform"] == "linux":
                 return str(Path("/dev/serial/by-id") / link.name), 0
         else:
             print(yellow_text(f"Using verified serial port: {port} (matched USB metadata)"))
         return str(port), 0
     if len(matches) > 1:
         print("error: multiple verified serial ports match this project identity:", file=sys.stderr)
-        for port, link in matches:
-            suffix = f" ({link.name})" if link is not None else " (matched USB metadata)"
-            print(f"  {port}{suffix}", file=sys.stderr)
+        for record in matches:
+            suffix = f" ({Path(record['aliases'][0]).name})" if record["aliases"] else " (matched USB metadata)"
+            print(f"  {record['port']}{suffix}", file=sys.stderr)
         print("error: pass --port explicitly to choose one", file=sys.stderr)
         return None, EXIT_UNSAFE_DEVICE
     return None, 0
@@ -2603,11 +2567,11 @@ def print_identity_upload_requirements(config: dict[str, Any]) -> None:
 
 
 def resolve_upload_port_for_tool(port: str) -> str:
-    return get_platform_adapter().resolve_serial_port(port)
+    return serial_port_check(port)["port"]
 
 
 def upload_port_path_exists(port: str) -> bool:
-    return get_platform_adapter().serial_port_exists(port)
+    return bool(port) and serial_port_check(port, require_available=True)["decision"] == "accepted"
 
 
 def _resolve_checked_upload_port(
@@ -2628,41 +2592,33 @@ def _resolve_checked_upload_port(
     if not port:
         return None, 0
 
-    adapter = get_platform_adapter()
-    resolved = adapter.resolve_serial_port(port)
-    if not identity_required or allow_unverified:
-        if require_available and not adapter.serial_port_exists(resolved):
-            print(
-                f"error: selected upload port is stale or unavailable: {resolved}",
-                file=sys.stderr,
-            )
-            return None, EXIT_UNSAFE_DEVICE
+    checked = serial_port_check(
+        port, config["identity"] if identity_required and not allow_unverified else None,
+        require_available=require_available,
+    )
+    resolved = checked["port"]
+    decision = checked["decision"]
+    if decision == "accepted":
         return resolved, 0
-
-    record = adapter.serial_port_record(resolved)
-    if record is None:
+    if decision == "unavailable":
+        print(f"error: selected upload port is stale or unavailable: {resolved}", file=sys.stderr)
+        return None, EXIT_UNSAFE_DEVICE
+    if decision == "unknown":
         print(f"error: selected serial port is stale or unavailable: {resolved}", file=sys.stderr)
         return None, EXIT_UNSAFE_DEVICE
+    if decision != "unverified":
+        raise NativeDeviceError(f"serial check: unexpected decision {decision!r}")
 
-    match = match_serial_identity(record, expected_serial_identity(config))
-    if match.verified:
-        if require_available and not adapter.serial_port_exists(resolved):
-            print(
-                f"error: selected upload port is stale or unavailable: {resolved}",
-                file=sys.stderr,
-            )
-            return None, EXIT_UNSAFE_DEVICE
-        return resolved, 0
-
+    record = checked["record"]
     print(f"error: refusing upload to unverified port: {resolved}", file=sys.stderr)
     print(f"error: expected USB identity: {identity_display_text(config)}", file=sys.stderr)
-    if match.status == IDENTITY_MISSING_METADATA:
-        print(f"error: port metadata is incomplete: {match.reason()}", file=sys.stderr)
+    if record["identityStatus"] == IDENTITY_MISSING_METADATA:
+        print(f"error: port metadata is incomplete: {record['identityReason']}", file=sys.stderr)
     else:
-        print(f"error: port identity {match.reason()}", file=sys.stderr)
-    if record.aliases:
+        print(f"error: port identity {record['identityReason']}", file=sys.stderr)
+    if record["aliases"]:
         print("error: serial aliases for this port:", file=sys.stderr)
-        for alias in record.aliases:
+        for alias in record["aliases"]:
             print(f"  {alias}", file=sys.stderr)
     print("error: for first flash of a clean board, pass --allow-unverified-port with an explicit --port", file=sys.stderr)
     return None, EXIT_UNSAFE_DEVICE
@@ -2906,16 +2862,6 @@ def esp_idf_runner(config: dict[str, Any], project_dir: Path) -> Path:
     return path.resolve()
 
 
-def esp_idf_manifest_path(config: dict[str, Any], project_dir: Path) -> Path:
-    value = esp_idf_configuration(config).get("artifactManifest")
-    if not isinstance(value, str) or not value.strip():
-        raise ValueError("ESP-IDF target is missing its artifact manifest path")
-    path = Path(value).expanduser()
-    if not path.is_absolute():
-        path = project_dir / path
-    return path.resolve()
-
-
 def esp_idf_runner_command(
     config: dict[str, Any],
     project_dir: Path,
@@ -3007,85 +2953,6 @@ def run_esp_idf_action(
         command, verbose=as_bool(config.get("verbose")),
         environment=cmake_process_environment(),
     )
-
-
-def _esp_idf_artifact_path(
-    build_dir: Path,
-    raw_path: Any,
-    field: str,
-) -> Path:
-    if not isinstance(raw_path, str) or not raw_path.strip():
-        raise ValueError(f"ESP-IDF artifact manifest field {field} is invalid")
-    relative = Path(raw_path)
-    if relative.is_absolute():
-        raise ValueError(
-            f"ESP-IDF artifact manifest field {field} must be relative"
-        )
-    resolved = (build_dir / relative).resolve()
-    if not path_within(resolved, build_dir):
-        raise ValueError(
-            f"ESP-IDF artifact manifest field {field} escapes the build directory"
-        )
-    if not resolved.is_file():
-        raise ValueError(f"ESP-IDF artifact is missing: {resolved}")
-    return resolved
-
-
-def validate_esp_idf_artifact_manifest(
-    config: dict[str, Any], project_dir: Path
-) -> tuple[dict[str, Any], dict[str, Path], list[Path]]:
-    manifest_path = esp_idf_manifest_path(config, project_dir)
-    try:
-        manifest = load_json_file(manifest_path)
-    except (OSError, ValueError) as exc:
-        raise ValueError(
-            f"cannot load ESP-IDF artifact manifest {manifest_path}: {exc}"
-        ) from exc
-    if manifest.get("schemaVersion") != 1:
-        raise ValueError("ESP-IDF artifact manifest has an unsupported schema")
-    if manifest.get("target") != config.get("target"):
-        raise ValueError("ESP-IDF artifact manifest target does not match the build")
-    if manifest.get("board") != config.get("board"):
-        raise ValueError("ESP-IDF artifact manifest board does not match the build")
-    if manifest.get("assembly") != config.get("assembly"):
-        raise ValueError("ESP-IDF artifact manifest assembly does not match the build")
-
-    build_dir = get_build_dir(config, project_dir).resolve()
-    artifacts_raw = manifest.get("artifacts")
-    if not isinstance(artifacts_raw, dict):
-        raise ValueError("ESP-IDF artifact manifest is missing artifacts")
-    artifacts = {
-        str(name): _esp_idf_artifact_path(
-            build_dir, value, f"artifacts.{name}"
-        )
-        for name, value in artifacts_raw.items()
-    }
-
-    flash_images_raw = manifest.get("flashImages")
-    if not isinstance(flash_images_raw, list) or not flash_images_raw:
-        raise ValueError("ESP-IDF artifact manifest is missing flash images")
-    flash_images: list[Path] = []
-    seen_paths: set[Path] = set()
-    seen_offsets: set[str] = set()
-    for index, item in enumerate(flash_images_raw):
-        if not isinstance(item, dict):
-            raise ValueError(
-                f"ESP-IDF artifact manifest flashImages[{index}] is invalid"
-            )
-        offset = item.get("offset")
-        if not isinstance(offset, str) or not offset.strip():
-            raise ValueError(
-                f"ESP-IDF artifact manifest flashImages[{index}].offset is invalid"
-            )
-        path = _esp_idf_artifact_path(
-            build_dir, item.get("path"), f"flashImages[{index}].path"
-        )
-        if offset in seen_offsets or path in seen_paths:
-            raise ValueError("ESP-IDF artifact manifest has duplicate flash images")
-        seen_offsets.add(offset)
-        seen_paths.add(path)
-        flash_images.append(path)
-    return manifest, artifacts, flash_images
 
 
 def memory_overview_enabled() -> bool:
@@ -3439,8 +3306,23 @@ def managed_build_dir_allowed(build_dir: Path, project_dir: Path) -> bool:
     )
 
 
+@contextmanager
+def cancellation_signals(handler: Callable[[int, Any], None]) -> Iterator[None]:
+    previous = {}
+    try:
+        if os.name != "nt":
+            for signum in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+                if signal.getsignal(signum) != signal.SIG_IGN or signum == signal.SIGINT:
+                    previous[signum] = signal.signal(signum, handler)
+        yield
+    finally:
+        for signum, original in previous.items():
+            signal.signal(signum, original)
+
+
 def run_cancellable_jh(
-    command: list[str], environment: dict[str, str], *, capture_stdout: bool = False
+    command: list[str], environment: dict[str, str], *, capture_stdout: bool = False,
+    clean_monitor_interrupt: bool = False,
 ) -> tuple[int, str | None]:
     """Forward task cancellation to jh and wait for it to exit."""
     process = None
@@ -3455,13 +3337,7 @@ def run_cancellable_jh(
             except ProcessLookupError:
                 pass
 
-    previous = {}
-    try:
-        if os.name != "nt":
-            for signum in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
-                handler = signal.getsignal(signum)
-                if handler != signal.SIG_IGN or signum == signal.SIGINT:
-                    previous[signum] = signal.signal(signum, forward)
+    with cancellation_signals(forward):
         with subprocess.Popen(
             command,
             env=environment,
@@ -3476,15 +3352,72 @@ def run_cancellable_jh(
                 output, _ = child.communicate()
             except KeyboardInterrupt:
                 # Console cancellation also reaches the native Windows child.
+                pending_signal = signal.SIGINT
                 output, _ = child.communicate()
-    finally:
-        for signum, handler in previous.items():
-            signal.signal(signum, handler)
 
-    rc = child.returncode
-    if pending_signal is not None and rc == -pending_signal:
-        rc = 130
-    return rc, output
+    if pending_signal is not None:
+        if clean_monitor_interrupt and pending_signal == signal.SIGINT and child.returncode == 0:
+            return 0, output
+        return 130, output
+    return child.returncode, output
+
+
+def upload_config_fields(
+    config: dict[str, Any], image: str | None, host: str | None = None,
+) -> dict[str, Any]:
+    fields = {key: config.get(key) for key in (
+        "toolchain", "target", "board", "assembly", "variant", "identity",
+        "upload", "uploadPort", "cmake", "cmakeBuildDir", "buildDir", "featureResolution",
+    )}
+    if image == "ota":
+        ota = resolved_ota_config(config)
+        if host:
+            ota["host"] = host
+        fields["ota"] = ota
+        if config.get("toolchain") == "esp-idf":
+            fields["espIdf"] = config.get("espIdf")
+            return fields
+    if image in {"uf2", "ota"}:
+        artifacts = config.get("artifacts")
+        fields[f"artifacts.{image}"] = artifacts.get(image) if isinstance(artifacts, dict) else None
+    return fields
+
+
+def recheck_upload_config(
+    args: argparse.Namespace, project_dir: Path, config: dict[str, Any],
+    configured: dict[str, Any], image: str | None, build_port: str | None,
+) -> int:
+    host = getattr(args, "host", None)
+    selected = upload_config_fields(config, image, host)
+    # Use the original CLI selections here: a port resolved for CMake
+    # must not hide a change to the user's saved serial port.
+    try:
+        current_project, current, status = load_config_for_action(args)
+    except OSError as exc:
+        print(f"error: cannot recheck the selected project after the build: {exc}", file=sys.stderr)
+        return EXIT_UNSAFE_DEVICE
+    if status or current_project != project_dir:
+        print("error: cannot recheck the selected project after the build", file=sys.stderr)
+        return EXIT_UNSAFE_DEVICE
+    current_fields = upload_config_fields(current, image, host)
+    changed = {key for key in selected if selected[key] != current_fields.get(key)}
+    # jh may have replanned after waiting for the build lock. Its
+    # neutral plan intentionally replaces the project identity and tree.
+    built = upload_config_fields(configured, image, host)
+    if image == "neutral":
+        for key in ("identity", "cmake", "cmakeBuildDir", "buildDir"):
+            built.pop(key)
+    if build_port:
+        selected["uploadPort"] = build_port
+        selected["upload"] = {**(config.get("upload") or {}), "port": build_port}
+    changed.update(key for key in built if built[key] != selected.get(key))
+    if changed:
+        print(
+            f"error: project configuration changed before upload ({', '.join(sorted(changed))})",
+            file=sys.stderr,
+        )
+        return EXIT_UNSAFE_DEVICE
+    return 0
 
 
 def compile_firmware(
@@ -3496,8 +3429,15 @@ def compile_firmware(
     show_memory_overview: bool = True,
     read_plan: bool = False,
     check_upload_config: bool = False,
+    build_port: str | None = None,
+    uf2_copy: Path | None = None,
+    ota_copy: Path | None = None,
 ) -> tuple[int, dict[str, Any]]:
-    """Run the native build and forward task cancellation to its lock owner."""
+    """Run the native build and forward task cancellation to its lock owner.
+    With uf2_copy or ota_copy (an existing directory, requires read_plan) jh
+    copies the UF2 or OTA image of this build there before it releases the
+    build lock, and the returned plan carries the copy's path as uf2Copy or
+    otaCopy."""
     project_config = hal_script("project_config")
     try:
         executable = project_config.jh_executable(
@@ -3512,7 +3452,7 @@ def compile_firmware(
         "--project", str(project_dir), "--python", sys.executable,
     ]
     for key in ("target", "board", "assembly", "variant", "port", "bootsel_volume"):
-        value = getattr(args, key, None)
+        value = build_port if key == "port" and build_port else getattr(args, key, None)
         if value:
             command.extend(["--" + key.replace("_", "-"), str(value)])
     if getattr(args, "verbose", False):
@@ -3521,6 +3461,10 @@ def compile_firmware(
         command.append(mode)
     if read_plan:
         command.append("--json")
+    if uf2_copy is not None:
+        command.extend(["--uf2-copy", str(uf2_copy)])
+    if ota_copy is not None:
+        command.extend(["--ota-copy", str(ota_copy)])
 
     environment = os.environ.copy()
     if not show_memory_overview:
@@ -3544,7 +3488,12 @@ def compile_firmware(
     try:
         result = json.loads(output)
         plan = result["plan"]
-        required = ("artifactDir", "compileDatabase" if mode == "--compile-db" else "cmakeBuildDir")
+        if mode == "--compile-db":
+            required: tuple[str, ...] = ("artifactDir", "compileDatabase")
+        elif config.get("toolchain") == "esp-idf":
+            required = ("artifactDir",)
+        else:
+            required = ("artifactDir", "cmakeBuildDir")
         if not isinstance(plan, dict) or not all(
             isinstance(plan.get(key), str) and plan[key] for key in required
         ):
@@ -3553,20 +3502,31 @@ def compile_firmware(
             configured = result["config"]
             if not isinstance(configured, dict):
                 raise ValueError("build result must include the configured project")
-            # Compare what jh actually configured, including any replan after
-            # waiting for its build lock. That plan will supply the upload tree.
-            upload_keys = (
-                "toolchain", "target", "board", "assembly", "variant",
-                "identity", "upload", "uploadPort", "cmake", "cmakeBuildDir",
-                "buildDir", "featureResolution",
-            )
-            changed = [key for key in upload_keys if configured.get(key) != config.get(key)]
-            if changed:
-                print(
-                    f"error: project configuration changed before upload ({', '.join(changed)})",
-                    file=sys.stderr,
-                )
-                return EXIT_UNSAFE_DEVICE, {}
+            image = None
+            if mode == "--neutral-identity":
+                image = "neutral"
+            elif ota_copy is not None:
+                image = "ota"
+            elif uf2_copy is not None:
+                image = "uf2"
+            status = recheck_upload_config(args, project_dir, config, configured, image, build_port)
+            if status:
+                return status, {}
+        for directory, field, key in ((uf2_copy, "uf2", "uf2Copy"), (ota_copy, "ota", "otaCopy")):
+            if directory is None:
+                continue
+            copy = result[field]
+            if not isinstance(copy, str) or Path(copy).parent != directory:
+                raise ValueError(f"build result must name its {field} copy in {directory}")
+            if not Path(copy).is_file():
+                print(f"error: temporary {field.upper()} image is unavailable: {copy}", file=sys.stderr)
+                return EXIT_UPLOAD, {}
+            plan = {**plan, key: copy}
+        if ota_copy is not None and config.get("toolchain") == "esp-idf":
+            digest = result.get("otaSha256")
+            if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+                raise ValueError("ESP-IDF build result must include the OTA image SHA-256")
+            plan["otaSha256"] = digest
         return 0, plan
     except (KeyError, TypeError, ValueError) as exc:
         print(f"error: invalid jh compile result: {exc}", file=sys.stderr)
@@ -3580,11 +3540,9 @@ def run_cmake_upload(
     *,
     port: str | None = None,
 ) -> int:
-    if port is not None:
-        args = argparse.Namespace(**{**vars(args), "port": port})
     status, plan = compile_firmware(
         args, project_dir, config, mode="--configure-only", read_plan=True,
-        check_upload_config=True,
+        check_upload_config=True, build_port=port,
     )
     if status != 0:
         return status
@@ -3742,26 +3700,22 @@ def command_upload(args: argparse.Namespace) -> int:
             return 0
         return EXIT_UPLOAD
     if native_rp_serial_upload and bootsel_volume:
-        _, selected_candidates = find_single_bootsel_mount(
-            selected_id=bootsel_volume
-        )
+        selected_candidates, _ = bootsel_inventory(bootsel_volume)
         if selected_candidates:
             print(
                 "Explicit BOOTSEL volume detected, using UF2 upload: "
                 f"{bootsel_volume}"
             )
-            return command_upload_uf2(args)
+            return upload_built_image(args, project_dir, config)
     if native_rp_serial_upload and not args.port and port:
         if not upload_port_path_exists(str(port)):
-            _, bootsel_candidates = find_single_bootsel_mount(
-                selected_id=bootsel_volume
-            )
+            bootsel_candidates, _ = bootsel_inventory(bootsel_volume)
             if bootsel_candidates:
                 print(
                     "Configured serial upload port is unavailable; "
                     "BOOTSEL device detected, using UF2 upload."
                 )
-                return command_upload_uf2(args)
+                return upload_built_image(args, project_dir, config)
             if identity_enabled(config):
                 detected_port, detect_status = select_verified_identity_port(config)
                 if detect_status != 0:
@@ -3773,18 +3727,16 @@ def command_upload(args: argparse.Namespace) -> int:
                     )
                     port = detected_port
     if not port:
-        _, bootsel_candidates = find_single_bootsel_mount(
-            selected_id=bootsel_volume
-        )
+        bootsel_candidates, _ = bootsel_inventory(bootsel_volume)
         if bootsel_candidates:
             print("No serial upload port configured; BOOTSEL device detected, using UF2 upload.")
-            return command_upload_uf2(args)
+            return upload_built_image(args, project_dir, config)
         if identity_enabled(config):
             port, detect_status = select_verified_identity_port(config)
             if detect_status != 0:
                 return detect_status
         if native_rp_serial_upload and not port:
-            return command_upload_uf2(args)
+            return upload_built_image(args, project_dir, config)
 
     verify_status = verify_upload_port(config, str(port or ""), allow_unverified=args.allow_unverified_port)
     if verify_status != 0:
@@ -3792,29 +3744,14 @@ def command_upload(args: argparse.Namespace) -> int:
     upload_port = None
     if port:
         upload_port = resolve_upload_port_for_tool(str(port))
-        config["uploadPort"] = upload_port
-        upload = dict(config.get("upload") or {})
-        upload["port"] = upload_port
-        config["upload"] = upload
         release_status = release_port_for_upload(upload_port, project_dir)
         if release_status != 0:
             return release_status
     try:
         if native_rp_serial_upload:
-            build_status = command_build(
-                args, debug=False, show_memory_overview=False
-            )
-            if build_status != 0:
-                return build_status
-            existing_bootsel_ids = bootsel_candidate_ids()
-            touch_status = touch_rp_bootloader_port(str(config["uploadPort"]))
-            if touch_status != 0:
-                return touch_status
-            return command_upload_uf2(
-                args,
-                build_first=False,
-                bootsel_wait_s=8.0,
-                excluded_bootsel_ids=existing_bootsel_ids,
+            return upload_built_image(
+                args, project_dir, config, port=str(port), build_port=upload_port,
+                allow_unverified_port=args.allow_unverified_port,
             )
         rc = run_cmake_upload(args, project_dir, config, port=upload_port)
     finally:
@@ -3825,234 +3762,49 @@ def command_upload(args: argparse.Namespace) -> int:
     return EXIT_UPLOAD
 
 
-def find_configured_uf2(config: dict[str, Any]) -> Path | None:
-    artifacts = config.get("artifacts")
-    if not isinstance(artifacts, dict):
-        return None
-    uf2 = artifacts.get("uf2")
-    if not uf2:
-        return None
-    path = Path(str(uf2)).expanduser()
-    if path.is_file():
-        return path
-    return None
-
-
-def find_uf2(build_dir: Path) -> Path | None:
-    matches = sorted(build_dir.rglob("*.uf2"))
-    if not matches:
-        return None
-    if len(matches) == 1:
-        return matches[0]
-    exact = [path for path in matches if path.parent == build_dir]
-    if len(exact) == 1:
-        return exact[0]
-    print("error: multiple UF2 artifacts found:", file=sys.stderr)
-    for path in matches:
-        print(f"  {path}", file=sys.stderr)
-    return None
-
-
-def find_bootsel_mounts() -> list[Path]:
-    return get_platform_adapter().find_bootsel_mounts(BOOTSEL_LABELS)
-
-
-def find_bootsel_blocks() -> list[dict[str, Any]]:
-    return get_platform_adapter().find_bootsel_blocks(BOOTSEL_LABELS)
-
-
-def bootsel_mountpoint(block: dict[str, Any]) -> Path | None:
-    mountpoints = block.get("mountpoints")
-    if isinstance(mountpoints, list):
-        for mountpoint in mountpoints:
-            if mountpoint:
-                return Path(str(mountpoint))
-    mountpoint = block.get("mountpoint")
-    return Path(str(mountpoint)) if mountpoint else None
-
-
-def mount_bootsel_block(block: dict[str, Any]) -> Path | None:
-    return get_platform_adapter().mount_bootsel_block(
-        block,
-        BOOTSEL_LABELS,
-        bootsel_mountpoint,
-    )
-
-
-def bootsel_candidate_ids() -> set[str]:
-    blocks = find_bootsel_blocks()
-    ids = {
-        f"block:{block.get('path')}"
-        for block in blocks
-        if block.get("path")
-    }
-    block_mounts = {
-        mount
-        for mount in (bootsel_mountpoint(block) for block in blocks)
-        if mount is not None
-    }
-    ids.update(
-        f"mount:{mount}"
-        for mount in find_bootsel_mounts()
-        if mount not in block_mounts
-    )
-    return ids
-
-
-def _normalized_bootsel_selection(value: str | Path) -> str:
-    return str(value).strip().rstrip("\\/").casefold()
-
-
-def bootsel_selection_matches(block: dict[str, Any], selected_id: str) -> bool:
-    selected = _normalized_bootsel_selection(selected_id)
-    if not selected:
-        return False
-    identities = [
-        block.get("path"),
-        block.get("volumeGuid"),
-        bootsel_mountpoint(block),
-    ]
-    return any(
-        identity is not None
-        and _normalized_bootsel_selection(identity) == selected
-        for identity in identities
-    )
-
-
-def find_single_bootsel_mount(
-    excluded_ids: set[str] | None = None,
-    selected_id: str | None = None,
-) -> tuple[Path | None, list[str]]:
-    excluded = excluded_ids or set()
-    all_blocks = find_bootsel_blocks()
-    if selected_id:
-        blocks = [
-            block
-            for block in all_blocks
-            if bootsel_selection_matches(block, selected_id)
-        ]
-        excluded_mounts: set[Path] = set()
-    else:
-        blocks = [
-            block
-            for block in all_blocks
-            if f"block:{block.get('path')}" not in excluded
-        ]
-        excluded_mounts = {
-            mount
-            for block in all_blocks
-            if f"block:{block.get('path')}" in excluded
-            for mount in [bootsel_mountpoint(block)]
-            if mount is not None
-        }
-    mounts = [
-        mount
-        for mount in find_bootsel_mounts()
-        if (
-            (
-                not selected_id
-                and f"mount:{mount}" not in excluded
-                and mount not in excluded_mounts
-            )
-            or (
-                selected_id
-                and _normalized_bootsel_selection(mount)
-                == _normalized_bootsel_selection(selected_id)
-            )
-        )
-    ]
-    block_mounts = [mount for mount in (bootsel_mountpoint(block) for block in blocks) if mount]
-    for mount in block_mounts:
-        if mount not in mounts:
-            mounts.append(mount)
-
-    unique_mounts = sorted(set(mounts))
-    unmounted = [block for block in blocks if bootsel_mountpoint(block) is None]
-    candidates = [str(mount) for mount in unique_mounts] + [
-        str(block.get("path")) for block in unmounted if block.get("path")
-    ]
-    if len(candidates) != 1:
-        return None, candidates
-    if unique_mounts:
-        return unique_mounts[0], candidates
-    return mount_bootsel_block(unmounted[0]), candidates
-
-
-def wait_for_single_bootsel_mount(
-    timeout_s: float,
-    excluded_ids: set[str] | None = None,
-    selected_id: str | None = None,
-) -> tuple[Path | None, list[str]]:
-    deadline = time.monotonic() + timeout_s
-    last_candidates: list[str] = []
-    while True:
-        mount, candidates = find_single_bootsel_mount(
-            excluded_ids,
-            selected_id,
-        )
-        last_candidates = candidates
-        if mount is not None or len(candidates) > 1:
-            return mount, candidates
-        if time.monotonic() >= deadline:
-            return None, last_candidates
-        time.sleep(0.1)
-
-
-def touch_rp_bootloader_port(port: str) -> int:
-    try:
-        import serial
-    except ImportError:
-        print(
-            "error: native RP auto-upload requires pyserial for the 1200-bps bootloader touch",
-            file=sys.stderr,
-        )
-        return EXIT_UPLOAD
-
-    print(f"Requesting BOOTSEL via 1200-bps touch on {port}", flush=True)
-    opened = False
-    try:
-        with serial.Serial(
-            port=port,
-            baudrate=1200,
-            timeout=0.25,
-            write_timeout=0.25,
-        ) as touch:
-            opened = True
-            touch.dtr = True
-            time.sleep(0.05)
-            touch.dtr = False
-            time.sleep(0.05)
-    except (OSError, serial.SerialException) as exc:
-        expected_disconnect = getattr(exc, "errno", None) in {
-            errno.EIO,
-            errno.ENODEV,
-        }
-        if opened and get_platform_adapter().platform_name == "windows":
-            expected_disconnect = True
-        if expected_disconnect:
-            print(
-                "Serial port disconnected during the bootloader touch; "
-                "waiting for BOOTSEL."
-            )
-            return 0
-        print(f"error: 1200-bps bootloader touch failed on {port}: {exc}", file=sys.stderr)
-        return EXIT_UPLOAD
-    return 0
-
-
-def command_upload_uf2(
-    args: argparse.Namespace,
-    *,
-    build_first: bool = True,
-    bootsel_wait_s: float = 0.0,
-    excluded_bootsel_ids: set[str] | None = None,
-) -> int:
+def command_upload_uf2(args: argparse.Namespace) -> int:
     project_dir, config, status = load_config_for_action(args)
     if status != 0:
         return status
 
+    return upload_built_image(args, project_dir, config)
+
+
+@contextmanager
+def temporary_upload_directory(prefix: str) -> Iterator[Path]:
+    # Defer cancellation during creation and removal. While the directory
+    # exists, interrupt either the interactive selection or the current jh
+    # process (which installs its own forwarding handler while it runs).
+    canceled = False
+    selecting_or_uploading = False
+
+    def cancel(_signum: int, _frame: Any) -> None:
+        nonlocal canceled
+        canceled = True
+        if selecting_or_uploading:
+            raise KeyboardInterrupt
+
+    with cancellation_signals(cancel):
+        with tempfile.TemporaryDirectory(prefix=prefix) as directory:
+            try:
+                selecting_or_uploading = True
+                if canceled:
+                    raise KeyboardInterrupt
+                yield Path(directory)
+            finally:
+                selecting_or_uploading = False
+    if canceled:
+        raise KeyboardInterrupt
+
+
+def upload_built_image(
+    args: argparse.Namespace, project_dir: Path, config: dict[str, Any], *,
+    image: str = "uf2", port: str | None = None, build_port: str | None = None,
+    allow_unverified_port: bool = False,
+) -> int:
+    """Send the image jh copied before releasing the build lock."""
     target = config.get("target")
-    if target and str(target) not in UF2_TARGETS:
+    if image == "uf2" and target and str(target) not in UF2_TARGETS:
         print(
             f"error: upload-uf2 is RP-family/UF2 only; active target is {target_display_name(config)}",
             file=sys.stderr,
@@ -4063,191 +3815,60 @@ def command_upload_uf2(
         )
         return EXIT_UNSUPPORTED
 
-    if build_first:
-        build_status = command_build(args, debug=False, show_memory_overview=False)
-        if build_status != 0:
-            return build_status
-
-    build_dir = Path(str(config.get("buildDir") or project_dir / ".build")).expanduser()
-    if not build_dir.is_absolute():
-        build_dir = project_dir / build_dir
-    uf2 = find_configured_uf2(config) or find_uf2(build_dir)
-    if uf2 is None:
-        print(f"error: no unique UF2 artifact found in {build_dir}", file=sys.stderr)
+    ota = image == "ota"
+    neutral = image == "neutral"
+    if not ota and isinstance(get_platform_adapter(), UnsupportedPlatformAdapter):
+        print(f"error: BOOTSEL upload is unavailable on {sys.platform}", file=sys.stderr)
+        return EXIT_UNSUPPORTED
+    try:
+        with temporary_upload_directory("jh-ota-" if ota else "jh-uf2-") as directory:
+            status, plan = compile_firmware(
+                args, project_dir, config, mode="--neutral-identity" if neutral else None,
+                show_memory_overview=False, read_plan=True, check_upload_config=True,
+                build_port=build_port, uf2_copy=None if ota else directory,
+                ota_copy=directory if ota else None,
+            )
+            if status:
+                return status
+            if ota:
+                return upload_ota_copy(
+                    args, project_dir, config, Path(plan["otaCopy"]), plan.get("otaSha256"),
+                )
+            return upload_uf2_artifact(
+                Path(plan["uf2Copy"]), config, project_dir, port=port,
+                allow_unverified_port=allow_unverified_port,
+                memory_overview_elf=Path(plan["cmakeBuildDir"]) / "firmware.elf" if neutral else None,
+            )
+    except KeyboardInterrupt:
+        return 130
+    except OSError as exc:
+        print(f"error: cannot prepare or use the temporary upload image: {exc}", file=sys.stderr)
         return EXIT_UPLOAD
-
-    return upload_uf2_artifact(
-        uf2,
-        config,
-        project_dir,
-        bootsel_wait_s=bootsel_wait_s,
-        excluded_bootsel_ids=excluded_bootsel_ids,
-        selected_bootsel_id=configured_bootsel_volume(config),
-    )
-
-
-def validate_uf2_artifact(uf2: Path) -> str | None:
-    try:
-        file_size = uf2.stat().st_size
-    except OSError as exc:
-        return f"cannot read artifact metadata: {exc}"
-    if file_size == 0:
-        return "artifact is empty"
-    if file_size % UF2_BLOCK_SIZE != 0:
-        return f"size {file_size} is not a multiple of {UF2_BLOCK_SIZE} bytes"
-
-    block_count = file_size // UF2_BLOCK_SIZE
-    group_counts: dict[int, int] = {}
-    group_blocks: dict[int, set[int]] = {}
-    try:
-        with uf2.open("rb") as artifact:
-            for index in range(block_count):
-                block = artifact.read(UF2_BLOCK_SIZE)
-                if len(block) != UF2_BLOCK_SIZE:
-                    return f"block {index} is truncated"
-                (
-                    magic0,
-                    magic1,
-                    flags,
-                    _target_address,
-                    payload_size,
-                    block_number,
-                    declared_count,
-                    family_id,
-                ) = struct.unpack_from("<IIIIIIII", block, 0)
-                magic_end = struct.unpack_from("<I", block, 508)[0]
-                if (
-                    magic0 != UF2_MAGIC_START0
-                    or magic1 != UF2_MAGIC_START1
-                    or magic_end != UF2_MAGIC_END
-                ):
-                    return f"block {index} has invalid UF2 magic"
-                if payload_size == 0 or payload_size > UF2_MAX_PAYLOAD_SIZE:
-                    return f"block {index} has invalid payload size {payload_size}"
-                if declared_count == 0 or block_number >= declared_count:
-                    return f"block {index} has invalid sequence number {block_number}"
-                is_rp2350_absolute_ignore = (
-                    family_id == UF2_ABSOLUTE_FAMILY_ID
-                    and flags
-                    == UF2_FLAG_FAMILY_ID_PRESENT
-                    | UF2_FLAG_EXTENSION_FLAGS_PRESENT
-                    and payload_size == 256
-                    and block_number == 0
-                    and declared_count == 2
-                    and all(value == 0xEF for value in block[32:288])
-                    and struct.unpack_from("<I", block, 32 + payload_size)[0]
-                    == UF2_EXTENSION_RP2_IGNORE_BLOCK
-                )
-                if is_rp2350_absolute_ignore:
-                    continue
-
-                group_key = (
-                    family_id
-                    if flags & UF2_FLAG_FAMILY_ID_PRESENT
-                    else -1
-                )
-                previous_count = group_counts.setdefault(group_key, declared_count)
-                if previous_count != declared_count:
-                    return f"block {index} changes its UF2 group block count"
-                seen = group_blocks.setdefault(group_key, set())
-                if block_number in seen:
-                    return f"block {index} duplicates sequence number {block_number}"
-                seen.add(block_number)
-            if artifact.read(1):
-                return "artifact changed while it was being validated"
-    except OSError as exc:
-        return f"cannot read artifact: {exc}"
-
-    if not group_counts:
-        return "artifact has no programmable UF2 blocks"
-
-    grouped_block_total = sum(len(blocks) for blocks in group_blocks.values())
-    if (
-        grouped_block_total == block_count
-        and all(count == block_count for count in group_counts.values())
-    ):
-        global_blocks: set[int] = set()
-        for blocks in group_blocks.values():
-            overlap = global_blocks.intersection(blocks)
-            if overlap:
-                duplicate = min(overlap)
-                return f"merged UF2 duplicates global sequence number {duplicate}"
-            global_blocks.update(blocks)
-        if len(global_blocks) != block_count:
-            return (
-                f"merged UF2 declares {block_count} blocks but contains "
-                f"{len(global_blocks)} unique sequence numbers"
-            )
-        return None
-
-    for group_key, declared_count in group_counts.items():
-        seen = group_blocks.get(group_key, set())
-        if len(seen) != declared_count:
-            return (
-                f"UF2 group 0x{group_key & 0xFFFFFFFF:08x} declares "
-                f"{declared_count} blocks but contains {len(seen)}"
-            )
-    return None
 
 
 def upload_uf2_artifact(
-    uf2: Path,
-    config: dict[str, Any],
-    project_dir: Path,
-    *,
-    bootsel_wait_s: float = 0.0,
-    excluded_bootsel_ids: set[str] | None = None,
-    selected_bootsel_id: str | None = None,
+    uf2: Path, config: dict[str, Any], project_dir: Path, *,
+    port: str | None = None, allow_unverified_port: bool = False,
     memory_overview_elf: Path | None = None,
 ) -> int:
-    validation_error = validate_uf2_artifact(uf2)
-    if validation_error:
-        print(
-            f"error: invalid or incomplete UF2 artifact {uf2}: {validation_error}",
-            file=sys.stderr,
-        )
-        return EXIT_UPLOAD
-    if bootsel_wait_s > 0.0:
-        mount, bootsel_candidates = wait_for_single_bootsel_mount(
-            bootsel_wait_s,
-            excluded_bootsel_ids,
-            selected_bootsel_id,
-        )
-    else:
-        mount, bootsel_candidates = find_single_bootsel_mount(
-            selected_id=selected_bootsel_id
-        )
-    if not bootsel_candidates:
-        print("error: BOOTSEL drive not found", file=sys.stderr)
-        return EXIT_UNSAFE_DEVICE
-    if len(bootsel_candidates) > 1:
-        print("error: multiple BOOTSEL drives found; refusing to guess", file=sys.stderr)
-        for candidate in bootsel_candidates:
-            print(f"  {candidate}", file=sys.stderr)
-        return EXIT_UNSAFE_DEVICE
-    if mount is None:
-        print("error: BOOTSEL drive found but could not be mounted", file=sys.stderr)
-        return EXIT_UNSAFE_DEVICE
-
-    destination = mount / uf2.name
-    print(f"Copying {uf2} -> {destination}")
     try:
-        get_platform_adapter().durable_copy(uf2, destination)
-    except PermissionError as exc:
-        print(
-            f"error: BOOTSEL drive is read-only or access was denied: {exc}",
-            file=sys.stderr,
-        )
+        environment = cmake_process_environment()
+        executable = hal_script("project_config").jh_executable(cmake_program(config), environment)
+        command = [executable, "bootsel", "upload", "--file", str(uf2)]
+        volume = configured_bootsel_volume(config)
+        if volume:
+            command.append(f"--bootsel-volume={volume}")
+        if port:
+            command.append(f"--port={port}")
+            if identity_enabled(config) and not allow_unverified_port:
+                command.extend(["--identity-json", identity_json(config["identity"])])
+        status, _ = run_cancellable_jh(command, environment if environment is not None else os.environ.copy())
+    except (OSError, RuntimeError, ValueError) as exc:
+        print(f"error: BOOTSEL upload failed: {exc}", file=sys.stderr)
         return EXIT_UPLOAD
-    except FileNotFoundError as exc:
-        print(f"error: BOOTSEL drive disappeared during UF2 copy: {exc}", file=sys.stderr)
-        return EXIT_UPLOAD
-    except OSError as exc:
-        print(f"error: UF2 copy failed: {exc}", file=sys.stderr)
-        return EXIT_UPLOAD
-    print_memory_map_overview(config, project_dir, elf=memory_overview_elf)
-    time.sleep(0.2)
-    return 0
+    if status == 0:
+        print_memory_map_overview(config, project_dir, elf=memory_overview_elf)
+    return status if status in {0, EXIT_UNSAFE_DEVICE, EXIT_UNSUPPORTED, 130} else EXIT_UPLOAD
 
 
 def resolved_ota_config(config: dict[str, Any]) -> dict[str, Any]:
@@ -4293,7 +3914,7 @@ def native_ota_devices(
                "--listen-port", str(listen_port)]
     if destination:
         command.extend(["--host", str(destination)])
-    status, response = hal_script("project_config").run_jh(command)
+    status, response = run_jh(command)
     if status != 0:
         raise RuntimeError(str(response.get("message", status)))
     return response["devices"]
@@ -4313,73 +3934,6 @@ def command_ota_discover(args: argparse.Namespace) -> int:
         return EXIT_UPLOAD
     print_ota_devices(devices, as_json=args.json)
     return 0
-
-
-def find_configured_ota(config: dict[str, Any]) -> Path | None:
-    artifacts = config.get("artifacts")
-    if not isinstance(artifacts, dict) or not artifacts.get("ota"):
-        return None
-    path = Path(str(artifacts["ota"])).expanduser()
-    return path if path.is_file() else None
-
-
-def find_ota(build_dir: Path) -> Path | None:
-    matches = sorted(
-        path for path in build_dir.rglob("*.ota") if not path.name.endswith(".signed.ota")
-    )
-    if len(matches) == 1:
-        return matches[0]
-    exact = [path for path in matches if path.parent == build_dir]
-    return exact[0] if len(exact) == 1 else None
-
-
-def esp_idf_ota_image(
-    config: dict[str, Any], project_dir: Path
-) -> tuple[Path, bytes]:
-    """Return the validated raw ESP-IDF application image for OTA."""
-    manifest, artifacts, flash_images = validate_esp_idf_artifact_manifest(
-        config, project_dir
-    )
-    integration = manifest.get("integration")
-    resolved = (
-        integration.get("resolvedFeatures")
-        if isinstance(integration, dict)
-        else None
-    )
-    if not isinstance(resolved, list) or "HAL_ENABLE_OTA" not in resolved:
-        raise ValueError("ESP-IDF artifact was not built with HAL_ENABLE_OTA")
-
-    application = artifacts.get("applicationBinary")
-    if application is None or application not in flash_images:
-        raise ValueError(
-            "ESP-IDF artifact manifest does not identify its application flash image"
-        )
-    flash_records = manifest.get("flashImages")
-    application_index = flash_images.index(application)
-    if (
-        not isinstance(flash_records, list)
-        or application_index >= len(flash_records)
-        or not isinstance(flash_records[application_index], dict)
-    ):
-        raise ValueError("ESP-IDF application image has no flash manifest record")
-    # The validator returns paths in flashImages order. Reuse that mapping:
-    # resolving a validated path again is redundant and may rewrite a Windows
-    # junction/short-path alias into a different lexical Path.
-    record = flash_records[application_index]
-
-    image = application.read_bytes()
-    if not image:
-        raise ValueError("ESP-IDF OTA application image is empty")
-    expected_size = record.get("size")
-    expected_sha256 = record.get("sha256")
-    if (
-        not isinstance(expected_size, int)
-        or expected_size != len(image)
-        or not isinstance(expected_sha256, str)
-        or hashlib.sha256(image).hexdigest() != expected_sha256
-    ):
-        raise ValueError("ESP-IDF OTA application image differs from its manifest")
-    return application, image
 
 
 def choose_ota_device(
@@ -4417,22 +3971,14 @@ def choose_ota_device(
     return None
 
 
-def command_upload_ota(args: argparse.Namespace) -> int:
-    project_dir, config, status = load_config_for_action(args)
-    if status != 0:
-        return status
+def upload_ota_copy(
+    args: argparse.Namespace, project_dir: Path, config: dict[str, Any], copy: Path,
+    ota_sha256: str | None,
+) -> int:
+    """Discover the OTA device and send copy, the OTA image jh copied from
+    the build that just ran."""
     target = str(config.get("target") or "")
-    native_rp = target in NATIVE_RP_TARGETS
     esp_idf = config.get("toolchain") == "esp-idf"
-    if not native_rp and not esp_idf:
-        print(
-            "error: upload-ota requires a native RP or ESP-IDF target",
-            file=sys.stderr,
-        )
-        return EXIT_UNSUPPORTED
-    build_status = command_build(args, debug=False, show_memory_overview=False)
-    if build_status != 0:
-        return build_status
     ota = resolved_ota_config(config)
     try:
         password = ota_password(ota)
@@ -4470,22 +4016,18 @@ def command_upload_ota(args: argparse.Namespace) -> int:
         build_dir = get_build_dir(config, project_dir)
         artifact_options: list[str]
         if esp_idf:
-            source, container = esp_idf_ota_image(config, project_dir)
-            artifact_options = ["--sha256", hashlib.sha256(container).hexdigest()]
+            if not ota_sha256:
+                raise ValueError("ESP-IDF build omitted the OTA application SHA-256")
+            artifact_options = ["--sha256", ota_sha256]
         else:
-            source = find_configured_ota(config) or find_ota(build_dir)
-            if source is None:
-                raise ValueError(
-                    f"no unique OTA artifact found in {build_dir}"
-                )
-            signed = build_dir / f"{source.stem}.signed.ota"
+            signed = build_dir / f"{copy.stem}.signed.ota"
             artifact_options = ["--output", str(signed)]
         environment = cmake_process_environment()
         executable = hal_script("project_config").jh_executable(
             cmake_program(config), environment
         )
         command = [
-            executable, "ota", "upload", "--file", str(source),
+            executable, "ota", "upload", "--file", str(copy),
             "--target", target, "--host", str(device["address"]),
             "--port", str(device["port"]), "--listen-port", str(listen_port),
             *artifact_options,
@@ -4506,6 +4048,25 @@ def command_upload_ota(args: argparse.Namespace) -> int:
     except (OSError, RuntimeError, ValueError) as exc:
         print(f"error: OTA upload failed: {exc}", file=sys.stderr)
         return EXIT_UPLOAD
+    return 0
+
+
+def command_upload_ota(args: argparse.Namespace) -> int:
+    project_dir, config, status = load_config_for_action(args)
+    if status != 0:
+        return status
+    target = str(config.get("target") or "")
+    native_rp = target in NATIVE_RP_TARGETS
+    esp_idf = config.get("toolchain") == "esp-idf"
+    if not native_rp and not esp_idf:
+        print(
+            "error: upload-ota requires a native RP or ESP-IDF target",
+            file=sys.stderr,
+        )
+        return EXIT_UNSUPPORTED
+    status = upload_built_image(args, project_dir, config, image="ota")
+    if status:
+        return status
     print_memory_map_overview(config, project_dir)
     return 0
 
@@ -4530,13 +4091,11 @@ def command_clear_identity(args: argparse.Namespace) -> int:
     bootsel_volume = configured_bootsel_volume(config)
     bootsel_candidates: list[str] = []
     if bootsel_volume:
-        _, bootsel_candidates = find_single_bootsel_mount(
-            selected_id=bootsel_volume
-        )
+        bootsel_candidates, _ = bootsel_inventory(bootsel_volume)
         if bootsel_candidates:
             port = None
     if not port and not bootsel_candidates:
-        _, bootsel_candidates = find_single_bootsel_mount()
+        bootsel_candidates, _ = bootsel_inventory()
         if not bootsel_candidates and identity_enabled(config):
             port, detect_status = select_verified_identity_port(config)
             if detect_status != 0:
@@ -4561,39 +4120,9 @@ def command_clear_identity(args: argparse.Namespace) -> int:
         port_released = True
 
     try:
-        status, plan = compile_firmware(
-            args, project_dir, config, mode="--neutral-identity",
-            show_memory_overview=False, read_plan=True,
-        )
-        if status != 0:
-            return status
-        output = Path(plan["artifactDir"])
-        uf2 = output / "firmware.uf2"
-        if not uf2.is_file():
-            print(f"error: neutral UF2 artifact not found: {uf2}", file=sys.stderr)
-            return EXIT_BUILD
-
-        neutral_elf = Path(plan["cmakeBuildDir"]) / "firmware.elf"
-        if upload_port:
-            existing_bootsel_ids = bootsel_candidate_ids()
-            touch_status = touch_rp_bootloader_port(upload_port)
-            if touch_status != 0:
-                return touch_status
-            return upload_uf2_artifact(
-                uf2,
-                config,
-                project_dir,
-                bootsel_wait_s=8.0,
-                excluded_bootsel_ids=existing_bootsel_ids,
-                selected_bootsel_id=bootsel_volume,
-                memory_overview_elf=neutral_elf,
-            )
-        return upload_uf2_artifact(
-            uf2,
-            config,
-            project_dir,
-            selected_bootsel_id=bootsel_volume,
-            memory_overview_elf=neutral_elf,
+        return upload_built_image(
+            args, project_dir, config, image="neutral", port=str(port) if port else None,
+            allow_unverified_port=args.allow_unverified_port,
         )
     finally:
         if port_released:
@@ -4657,22 +4186,26 @@ def command_monitor(args: argparse.Namespace, mode: str) -> int:
         cmd.extend(
             [
                 "--identity-json",
-                json.dumps(
-                    expected_serial_identity(config).as_dict(),
-                    ensure_ascii=False,
-                    separators=(",", ":"),
-                ),
+                identity_json(config.get("identity")),
             ]
         )
         for token in identity_tokens:
             cmd.extend(["--identity-token", token])
-    if port:
+    if port and not serial_port_fits_argv(str(port)):
+        # A stale saved value cannot travel in argv. With an identity the
+        # monitor can keep waiting for a verified CDC device.
+        if not follow_identity or SerialIdentityExpectation.from_config(
+            config.get("identity")
+        ) == SerialIdentityExpectation():
+            print("error: configured monitor port cannot be passed to jh", file=sys.stderr)
+            return EXIT_MONITOR
+    elif port:
         cmd.extend(["--port", str(port)])
     if as_bool(config.get("verbose")):
         print("+ " + " ".join(cmd), flush=True)
     try:
         rc, _ = run_cancellable_jh(
-            cmd, environment if environment is not None else os.environ.copy()
+            cmd, environment if environment is not None else os.environ.copy(), clean_monitor_interrupt=True,
         )
     except OSError as exc:
         print(f"error: cannot run {executable}: {exc}", file=sys.stderr)
@@ -4906,6 +4439,9 @@ def main(argv: list[str]) -> int:
 
     try:
         return dispatch(args)
+    except NativeDeviceError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return EXIT_CONFIG
     except PlatformOperationUnsupported as exc:
         print(f"error: {exc}", file=sys.stderr)
         return EXIT_UNSUPPORTED

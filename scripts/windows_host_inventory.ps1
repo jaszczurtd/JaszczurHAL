@@ -183,8 +183,7 @@ if ($gitPath) {
 }
 
 # ── Python interpreters ─────────────────────────────────────────────────────
-# The runtime needs an interpreter that also has pyserial. Presence of an
-# interpreter alone does not satisfy the contract.
+# The VS Code launcher runs project orchestration in Python and device operations in jh.
 $candidates = @(
     [pscustomobject]@{ Label = 'py -3';  Exe = 'py';     Pre = @('-3') },
     [pscustomobject]@{ Label = 'python'; Exe = 'python'; Pre = @() }
@@ -203,11 +202,6 @@ foreach ($c in $candidates) {
         Add-Result "Python ($($c.Label))" 'info' 'warn' 'version unreadable' "$MIN_PYTHON+" $verOut
         continue
     }
-    $serArgs = @($c.Pre) + @('-c', 'import serial;print(serial.__version__)')
-    $serOut  = Invoke-Tool $c.Exe $serArgs
-    $serVer  = $null
-    if ($serOut -notmatch 'ModuleNotFoundError|Traceback') { $serVer = Get-FirstVersion $serOut }
-
     $note = ''
     $outside = $false
     if ($ver -lt $TESTED_PYTHON) {
@@ -218,21 +212,15 @@ foreach ($c in $candidates) {
         $note = "Above the tested range (<= $TESTED_PYTHON_MAX); Linux CI runs 3.12 and the runtime has not been validated here."
         $outside = $true
     }
-    if ($serVer) {
-        $found = "$ver, pyserial $serVer"
-        if ($ver -ge $MIN_PYTHON) { $satisfying += "$($c.Label) ($ver)" }
-        Add-Result "Python ($($c.Label))" 'info' $(if ($outside) { 'warn' } else { 'ok' }) `
-            $found "$MIN_PYTHON+ with pyserial, tested $TESTED_PYTHON-$TESTED_PYTHON_MAX" $note
-    } else {
-        Add-Result "Python ($($c.Label))" 'info' 'warn' "$ver, no pyserial" "$MIN_PYTHON+ with pyserial" `
-            'Interpreter present but unusable for upload/monitor without pyserial.'
-    }
+    if ($ver -ge $MIN_PYTHON) { $satisfying += "$($c.Label) ($ver)" }
+    Add-Result "Python ($($c.Label))" 'info' $(if ($outside) { 'warn' } else { 'ok' }) `
+        "$ver" "$MIN_PYTHON+, tested $TESTED_PYTHON-$TESTED_PYTHON_MAX" $note
 }
 
 Add-Result 'Python satisfying contract' 'required' $(if ($satisfying.Count -gt 0) { 'ok' } else { 'fail' }) `
     $(if ($satisfying.Count -gt 0) { $satisfying -join '; ' } else { 'none' }) `
-    "at least one interpreter >= $MIN_PYTHON with pyserial" `
-    'A managed venv with a pinned pyserial is the intended first choice.'
+    "at least one interpreter >= $MIN_PYTHON" `
+    'The managed venv also supplies pyserial to hardware verification scripts.'
 
 # Microsoft Store alias trap: a 0-byte python3.exe under WindowsApps.
 $stub = Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps\python3.exe'

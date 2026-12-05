@@ -345,7 +345,7 @@ test makes, ignores them and verifies its own tool.
 ### `vscode/entry/jh-vscode` and `jh-vscode.cmd`
 
 The Unix and Windows launchers start one public Python entrypoint and shared
-firmware-project CLI. The Windows launcher validates Python 3 plus pyserial and
+firmware-project CLI. The Windows launcher checks for Python 3 and
 preserves the CLI arguments and exit-code behavior. Firmware configuration uses
 Ninja by default, passes the active Python interpreter, exports compile
 commands, and resolves platform picotool/toolchain paths. Before configuring

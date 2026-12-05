@@ -11,6 +11,7 @@
 #include "jh_usb_identifier.h"
 #include <jb/array.h>
 #include <jb/sha256.h>
+#include <stdlib.h>
 #include <string.h>
 
 #define CACHE_KEYS_FILE ".jh-vscode-cache-keys.json"
@@ -248,8 +249,8 @@ static const char *source_dir(jh_compile_ctx_t *c, jb_json_tree_view_t config) {
 }
 
 /* get_cmake_build_dir, with the variant below a Windows buildRoot. */
-static const char *cmake_build_dir(jh_compile_ctx_t *c,
-                                   jb_json_tree_view_t config, bool debug) {
+static const char *cmake_base_dir(jh_compile_ctx_t *c,
+                                  jb_json_tree_view_t config, bool project) {
   const char *managed = managed_root(c);
   const char *dir = NULL;
   if (managed != NULL) {
@@ -257,19 +258,26 @@ static const char *cmake_build_dir(jh_compile_ctx_t *c,
         c,
         cc_path_join(c, esp_expand_user(&c->e, managed), project_build_key(c)),
         "cmake");
-    if (c->options->neutral_identity)
+    if (!project && c->options->neutral_identity)
       dir = cc_path_join(c, dir, NEUTRAL_IDENTITY);
     const char *variant = config_text(c, config, "variant");
-    if (variant != NULL)
+    if (!project && variant != NULL)
       dir = cc_path_join(c, cc_path_join(c, dir, "variants"), variant);
   } else {
-    const char *configured = config_text(c, config, "cmakeBuildDir");
+    const char *configured = project ? c->project_cmake_dir
+                                     : config_text(c, config, "cmakeBuildDir");
     dir = cc_project_absolute(
-        c, configured != NULL
+        c, configured != NULL && configured[0]
                ? configured
                : cc_path_join(c, cc_path_join(c, c->project_dir, ".build"),
                               "cmake"));
   }
+  return dir;
+}
+
+static const char *cmake_build_dir(jh_compile_ctx_t *c,
+                                   jb_json_tree_view_t config, const char *dir,
+                                   bool debug) {
   const char *target = config_text(c, config, "target");
   const char *assembly_root = config_text(c, config, "_assemblyBuildDir");
   if (target != NULL &&
@@ -784,7 +792,8 @@ static bool cmake_plan(jh_compile_ctx_t *c, jb_json_tree_view_t config,
                               ? cc_pystr(c, cc_get(cmake, "generator"))
                               : "Ninja";
   const char *source = source_dir(c, config);
-  const char *build = cmake_build_dir(c, config, debug);
+  const char *build =
+      cmake_build_dir(c, config, cmake_base_dir(c, config, false), debug);
   const char *artifacts = artifact_dir(c, config);
   /* cmake_build_config: the debug tree builds CMAKE_BUILD_TYPE=Debug. */
   jb_json_tree_t *effective = cc_copy(c, config);
@@ -806,6 +815,26 @@ static bool cmake_plan(jh_compile_ctx_t *c, jb_json_tree_view_t config,
   set_text_member(c, plan, "sourceDir", source);
   set_text_member(c, plan, "cmakeBuildDir", build);
   set_text_member(c, plan, "artifactDir", artifacts);
+  /* A variant or neutral image must also leave the ordinary project's
+   * firmware and its incremental build products untouched. */
+  jb_json_tree_t *project_dirs = cc_object(c);
+  const char *project_cmake = cmake_base_dir(c, config, true);
+  const char *project_artifacts =
+      cc_project_absolute(c, c->project_build_dir && c->project_build_dir[0]
+                                 ? c->project_build_dir
+                                 : cc_path_join(c, c->project_dir, ".build"));
+  if (c->options->neutral_identity || config_text(c, config, "variant")) {
+    cc_set_text(c, project_dirs, "artifacts", project_artifacts);
+    cc_set_text(c, project_dirs, "cmake",
+                cmake_build_dir(c, config, project_cmake, false));
+  }
+  cc_set_text(c, project_dirs, "variants",
+              cc_path_join(c, project_cmake, "variants"));
+  if (managed_root(c))
+    cc_set_text(c, project_dirs, "neutral",
+                cc_path_join(c, project_cmake, NEUTRAL_IDENTITY));
+  cc_set(c, plan, "projectBuildDirs", cc_root(project_dirs));
+  jb_json_tree_destroy(project_dirs);
   const char *lock_dir =
       c->options->neutral_identity ? esp_parent(&c->e, artifacts) : artifacts;
   set_text_member(c, plan, "lockFile",
@@ -1041,7 +1070,7 @@ bool cc_plan(jh_compile_ctx_t *c, jb_json_tree_t *config,
 
 void jh_compile_init(jh_compile_t *compile) {
   if (compile != NULL)
-    *compile = (jh_compile_t){NULL, NULL};
+    *compile = (jh_compile_t){0};
 }
 
 void jh_compile_destroy(jh_compile_t *compile) {
@@ -1049,7 +1078,9 @@ void jh_compile_destroy(jh_compile_t *compile) {
     return;
   jb_json_tree_destroy(compile->plan);
   jb_json_tree_destroy(compile->config);
-  *compile = (jh_compile_t){NULL, NULL};
+  free(compile->uf2);
+  free(compile->ota);
+  *compile = (jh_compile_t){0};
 }
 
 hal_status_t jh_compile_plan(const jh_compile_options_t *options,

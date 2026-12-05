@@ -84,9 +84,12 @@ int jh_cli_compile(jh_cli_t *ctx) {
   const bool compile_db = a->present[opt_compile_db];
   const bool neutral_identity = a->present[opt_neutral_identity];
   const bool debug = a->present[opt_debug];
+  const bool uf2_copy = a->present[opt_uf2_copy];
+  const bool ota_copy = a->present[opt_ota_copy];
   const bool incompatible =
       (compile_db && (configure || debug || neutral_identity)) ||
-      (neutral_identity && debug);
+      (neutral_identity && debug) ||
+      ((uf2_copy || ota_copy) && (dry_run || configure || compile_db));
   if (!jh_cli_value(ctx, opt_root, "compile requires --root") ||
       !jh_cli_value(ctx, opt_project, "compile requires --project") ||
       !jh_cli_require(
@@ -94,6 +97,10 @@ int jh_cli_compile(jh_cli_t *ctx) {
           "compile takes --dry-run or --configure-only, not both") ||
       !jh_cli_require(ctx, incompatible ? HAL_EINVAL : HAL_OK, 2,
                       "incompatible compile options") ||
+      (uf2_copy &&
+       !jh_cli_value(ctx, opt_uf2_copy, "--uf2-copy requires a directory")) ||
+      (ota_copy &&
+       !jh_cli_value(ctx, opt_ota_copy, "--ota-copy requires a directory")) ||
       (!dry_run && !jh_cli_install_cancellation(ctx)))
     return 0;
   const char *root = jh_cli_checkout(ctx);
@@ -115,6 +122,8 @@ int jh_cli_compile(jh_cli_t *ctx) {
   options.debug = debug;
   options.compile_db = compile_db;
   options.neutral_identity = neutral_identity;
+  options.uf2_copy = a->values[opt_uf2_copy];
+  options.ota_copy = a->values[opt_ota_copy];
   /* With --json stdout carries the result, so CMake writes to stderr. */
   options.log = ctx->json ? stderr : stdout;
   options.canceled = dry_run ? NULL : jh_cli_canceled;
@@ -132,14 +141,23 @@ int jh_cli_compile(jh_cli_t *ctx) {
   (void)jb_json_tree_root(compile.config, &config);
   (void)jb_json_tree_root(compile.plan, &plan);
   if (ctx->json) {
+    /* Room for the paths of the copies. */
+    const size_t copy = (compile.uf2 != NULL ? 2 * strlen(compile.uf2) : 0) +
+                        (compile.ota != NULL ? 2 * strlen(compile.ota) : 0);
     jh_result_begin(ctx,
                     jh_cli_tree_bytes(ctx, config) +
-                        jh_cli_tree_bytes(ctx, plan) + 1024,
+                        jh_cli_tree_bytes(ctx, plan) + copy + 1024,
                     32);
     jh_result_text(ctx, "command", "compile");
     jh_result_text(ctx, "status", "HAL_OK");
     jh_result_tree(ctx, "config", config);
     jh_result_tree(ctx, "plan", plan);
+    if (compile.uf2 != NULL)
+      jh_result_text(ctx, "uf2", compile.uf2);
+    if (compile.ota != NULL)
+      jh_result_text(ctx, "ota", compile.ota);
+    if (compile.ota_sha256[0])
+      jh_result_text(ctx, "otaSha256", compile.ota_sha256);
     (void)jh_result_finish(ctx);
   } else if (dry_run) {
     jb_string_t text = {0};

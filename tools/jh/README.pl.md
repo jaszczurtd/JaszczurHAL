@@ -231,6 +231,17 @@ Wynik `--json` zawiera `command: "serial.list"`, `platform` i tablicę
 (`verified`, `mismatch`, `missing-metadata` lub `not-configured`),
 `identityScore`, `identityReason` i `verifiedForProject`.
 
+`jh serial list --identity-json <json> --verified` wybiera pasujące porty
+i sortuje je według malejącej punktacji. Przy remisie decyduje nazwa po
+`casefold()`. Polecenie `jh serial check --port <port> --require-available
+--identity-json <json>` sprawdza zapisany port lub alias. W Linuksie
+`--require-available` przyjmuje urządzenia TTY, końcówki podrzędne
+pseudoterminali i dowiązania do nich. Sama nazwa z listy `aliases` wskazuje
+dowiązanie w `/dev/serial/by-id`, także gdy port otwiera monitor lub BOOTSEL.
+Wynik JSON podaje rozwiązaną nazwę portu, decyzję i rekord USB, jeśli
+sprawdzenie go wymagało.
+Przy odmowie polecenie zwraca kod 1.
+
 `jh monitor` to trwały monitor portu szeregowego uruchamiany przez akcje
 `monitor` skryptu `jh-vscode`. Wypisuje linie wysyłane przez port aż do
 Ctrl+C. Po odłączeniu urządzenia lub wgraniu firmware czeka na urządzenie
@@ -281,6 +292,42 @@ przez inny monitor JaszczurHAL. Nieprawidłowe argumenty dają kod 2,
 a pozostałe błędy niezerowy kod i komunikat na stderr. SIGTERM i SIGHUP
 kończą proces bez usuwania jego znacznika. Następny monitor lub upload usuwa
 znacznik po sprawdzeniu, że proces się zakończył.
+
+## BOOTSEL i UF2
+
+`jh bootsel list --json` wylicza zamontowane i niezamontowane woluminy RP
+w trybie BOOTSEL. Tablica `bootsel` zawiera ścieżki kandydatów. Każdy wpis
+`bootselRecords` podaje dostępne pola urządzenia, punkt montowania, GUID,
+etykietę i system plików. `--bootsel-volume <id>` przyjmuje punkt montowania,
+ścieżkę urządzenia blokowego w Linuksie lub GUID woluminu w Windows.
+
+`jh bootsel validate --file firmware.uf2` sprawdza sygnatury bloków, rozmiary
+danych i kompletność numeracji, także dla scalonych obrazów OTA i bloku
+`absolute-ignore` RP2350. Wymaga też co najmniej jednego bloku dla głównej
+pamięci flash. Bloki z flagą `NOT_MAIN_FLASH` lub `FILE_CONTAINER` nie
+spełniają tego warunku. Domyślny limit wejścia to 128 MiB. Przy walidacji
+i wgrywaniu większych plików można przekazać `--max-bytes`.
+
+`jh bootsel upload --file firmware.uf2` zapisuje sprawdzone bajty na jednym
+woluminie pod nazwą samego pliku i opróżnia bufory pliku przed zgłoszeniem
+sukcesu. Z opcją `--port <port>` zapamiętuje obecne woluminy, żąda BOOTSEL
+przez port przy 1200 bps i czeka do ośmiu sekund na nowy wolumin. Jawny wybór
+`--bootsel-volume` obejmuje także wolumin obecny przed resetem.
+`--timeout-ms` określa czas oczekiwania: z portem musi być dodatni, a bez
+portu domyślne zero oznacza jednorazowe sprawdzenie woluminów.
+
+Opcja `--identity-json` razem z portem włącza weryfikację tożsamości
+urządzenia tuż przed resetem. Nazwę pliku `jh` sprawdza jeszcze przed
+otwarciem portu, więc nazwa, której wolumin FAT nie przyjmie, nie zostawia
+płytki w trybie BOOTSEL. Taka nazwa zawiera znak sterujący lub jeden ze znaków
+`" * / : < > ? \ |`, kończy się spacją lub kropką, nie jest w UTF-8 albo,
+w Windows, jest zarezerwowaną nazwą urządzenia, np. `NUL.uf2`. Odmowa wyboru celu daje kod 4, a błąd transferu lub
+nieprawidłowa nazwa kod 6. W Linuksie, jeśli wolumin można wskazać wyłącznie
+przez katalog automontera, przed zapisem `jh` sprawdza katalog główny FAT
+i plik ROM-u `INFO_UF2.TXT`. Gdy płytka wymaga zamontowania, `jh` wywołuje
+`udisksctl` bez pytania o hasło. Jeśli sesja nie ma uprawnień, zamontuj
+płytkę i ponów wgrywanie. Przy util-linux starszym niż 2.37 `jh` odczytuje
+punkty montowania ze starszej kolumny `MOUNTPOINT` programu `lsblk`.
 
 ## Konfiguracja sprzętu
 
@@ -1138,7 +1185,27 @@ tą samą blokadą. Plan dry-run pokazuje równoważne osobne polecenia.
 
 `--neutral-identity` kompiluje firmware z `vscode/neutral_fw/rp_pico` dla
 wybranej płytki RP. Korzysta z blokady projektu i zapisuje obraz w
-`neutral_identity/` w katalogu artefaktów. `--compile-db` uruchamia
+`neutral_identity/` w katalogu artefaktów. `--uf2-copy <katalog>` kopiuje
+obraz UF2 udanego buildu do istniejącego katalogu, zanim polecenie zwolni
+blokadę: `artifacts.uf2` projektu, a bez niego `firmware.uf2` z katalogu
+artefaktów, pod jego własną nazwą. Wynik JSON podaje kopię w polu `uf2`.
+Dodatkowy obraz w drzewie CMake lub artefaktów musi pochodzić z bieżącej
+kompilacji. Jawna ścieżka poza oboma drzewami może wskazywać gotowy obraz.
+Brak obrazu kończy polecenie kodem 5. Opcji nie
+można łączyć z `--dry-run`, `--configure-only`, `--compile-db` ani z projektem
+ESP-IDF (kod 2). `--ota-copy <katalog>` podaje ścieżkę kopii w polu `ota`.
+Dla RP można wskazać `artifacts.ota` lub zostawić jeden niepodpisany plik
+`.ota` w drzewie artefaktów. Wyszukiwanie pomija katalogi kompilacji innych
+wariantów i neutralnego firmware. Przy kilku plikach pierwszeństwo ma jedyny
+pasujący plik bezpośrednio w katalogu artefaktów. Dla ESP-IDF polecenie przed
+zapisem kopii porównuje rozmiar i SHA-256 pliku `applicationBinary` z wpisem
+obrazu flash w manifeście. Sprawdzoną sumę zwraca w polu `otaSha256`.
+Wybierz katalogi kopii poza drzewami artefaktów i CMake projektu, także przy
+kompilacji neutralnego firmware. Dla obrazów o tej samej nazwie użyj osobnych
+katalogów. Jeśli zapis drugiej kopii się nie powiedzie, `jh` przywraca poprzedni
+plik w miejscu pierwszej kopii lub usuwa nowo utworzoną kopię.
+`--ota-copy` wymaga buildu i wyklucza
+`--dry-run`, `--configure-only` i `--compile-db`. `--compile-db` uruchamia
 target CMake `firmware_compile_db` albo target `compileDb` z manifestu
 i zachowuje opublikowane pliki firmware. Szuka `compile_commands.json`
 najpierw w drzewie CMake, a potem w katalogu artefaktów. Dla ESP-IDF buduje

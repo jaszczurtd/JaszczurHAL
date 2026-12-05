@@ -4,10 +4,8 @@
 /** @file jh_serial.h
  * Serial port records and USB identity matching of the VS Code runtime.
  * Records are the pyserial comports() fields that jb_serial_visit reports,
- * with the rules of vscode/linux/runtime/adapter.py and
- * vscode/windows/runtime/adapter.py on top; identity matching follows
- * vscode/runtime/serial_identity.py. Strings are UTF-8; an empty string
- * stands for Python's "" and None alike, as SerialPortRecord stores them. */
+ * supplemented by host-specific USB metadata. Strings are UTF-8; an empty
+ * field represents a missing or empty descriptor. */
 #include <jb/serial.h>
 #include <jb/string.h>
 #include <jb/vector.h>
@@ -24,7 +22,7 @@ typedef enum {
   JH_SERIAL_WINDOWS
 } jh_serial_platform_t;
 
-/** One port: SerialPortRecord of vscode/runtime/platform_api.py. */
+/** One serial device and the USB descriptors used to identify it. */
 typedef struct {
   jb_string_t device, serial_number, manufacturer, product, interface, location,
       hwid, description, platform_identity;
@@ -80,21 +78,21 @@ hal_status_t jh_serial_fallback_candidates(const jh_serial_source_t *source,
  * below the Linux /dev, or COMn (optionally \\.\COMn) on Windows. */
 bool jh_serial_is_candidate(const jh_serial_source_t *source,
                             const char *device);
-/** resolve_serial_port(): Linux the real path of port when it is a tty
- * directly in /dev, otherwise port unchanged; Windows normalize_com_port(). */
+/** Linux resolves a bare by-id alias or a path to a tty directly in /dev.
+ * Windows normalizes the COM name. */
 hal_status_t jh_serial_resolve(const jh_serial_source_t *source,
                                const char *port, jb_string_t *out);
 /** normalize_com_port(): strip, slashes as backslashes, and COMn for a COM
  * name with or without the \\.\ prefix, in any letter case. */
 hal_status_t jh_serial_normalize_com(const char *port, jb_string_t *out);
 /** The device jb_serial_open takes for the port pyserial opens, replacing
- * out: Windows normalize_com_port(), Linux port itself or, for a relative
- * port, the working directory, "/" and port, which the kernel resolves as it
- * resolves the relative path. Without a working directory, its error. */
+ * out. Windows normalizes COM names. Linux expands a bare by-id alias to
+ * its link under /dev/serial/by-id. Other relative paths use the working
+ * directory and keep the kernel's handling of links and "..". */
 hal_status_t jh_serial_open_name(const jh_serial_source_t *source,
                                  const char *port, jb_string_t *out);
-/** serial_port_exists(): Linux whether the user-expanded path exists, Windows
- * whether records holds the port. */
+/** Linux checks the user-expanded path or by-id alias. Windows checks
+ * whether records contains the port. */
 hal_status_t jh_serial_exists(const jh_serial_source_t *source,
                               const jb_vector_t *records, const char *port,
                               bool *exists);
@@ -130,10 +128,9 @@ void jh_serial_expectation_destroy(jh_serial_expectation_t *expected);
 /** SerialIdentityExpectation.from_config() of json.loads(text):
  * usbManufacturer, usbProduct, usbSerialNumber, usbInterface, usbLocation and
  * byIdHint as str(value).strip(), usbVid and usbPid as an integer, a boolean,
- * or a decimal or hexadecimal string. HAL_ETYPE means the text is not an
- * object; HAL_EINVAL an invalid ID, with the Python message in error. Unlike
- * Python, an ID string with non-ASCII digits is rejected, and so is JSON with
- * an unpaired surrogate escape. */
+ * or a decimal or hexadecimal string with Unicode decimal digits. HAL_ETYPE
+ * means the text is not an object. HAL_EINVAL identifies an invalid ID, with
+ * the Python message in error. The JSON reader rejects unpaired surrogates. */
 hal_status_t jh_serial_expectation_parse(const char *text, size_t length,
                                          jh_serial_expectation_t *expected,
                                          jb_string_t *error);
@@ -164,6 +161,43 @@ hal_status_t jh_identity_normalize(const char *text, size_t length,
 hal_status_t jh_serial_match(const jh_serial_record_t *record,
                              const jh_serial_expectation_t *expected,
                              jh_serial_match_t *match);
+/** One record and its identity match. The name key is populated only when
+ * ordering verified ports. record borrows storage from the original list. */
+typedef struct {
+  const jh_serial_record_t *record;
+  size_t index;
+  jh_serial_match_t match;
+  jb_string_t name_key;
+} jh_serial_choice_t;
+
+/** Initialize choices from records in enumeration order. With verified_only,
+ * keep verified matches in decreasing score and then Unicode casefold name
+ * order. Equal keys retain enumeration order. Destroy choices after use,
+ * including on failure. */
+hal_status_t jh_serial_choices(const jb_vector_t *records,
+                               const jh_serial_expectation_t *expected,
+                               bool verified_only, jb_vector_t *choices);
+void jh_serial_choices_destroy(jb_vector_t *choices);
+
+typedef enum {
+  JH_PORT_ACCEPTED,
+  JH_PORT_UNAVAILABLE,
+  JH_PORT_UNKNOWN,
+  JH_PORT_UNVERIFIED
+} jh_serial_decision_t;
+
+/** Resolve a selected upload port. A non-NULL expectation requires a verified
+ * record, including for an empty expectation. With require_available, also
+ * check the resolved port exists. Linux accepts TTYs and pseudo-terminal
+ * slaves, including links to them. records and resolved must be initialized;
+ * index identifies the matched record in records, or SIZE_MAX. Each call
+ * obtains a fresh snapshot if the requested checks need port records. */
+hal_status_t jh_serial_check(const jh_serial_source_t *source, const char *port,
+                             const jh_serial_expectation_t *expected,
+                             bool require_available, jb_string_t *resolved,
+                             jb_vector_t *records, size_t *index,
+                             jh_serial_match_t *match,
+                             jh_serial_decision_t *decision);
 /** port_matches_identity() of the monitor: a verified match when expected is
  * configured, otherwise whether any nonempty token of tokens (jb_string_t,
  * already passed through jh_identity_normalize, as the monitor does with

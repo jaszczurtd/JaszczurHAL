@@ -7,6 +7,15 @@
 #include <jb/filesystem.h>
 #include <stdlib.h>
 #include <string.h>
+#ifndef _WIN32
+#include <sys/stat.h>
+#ifdef __linux__
+#include <linux/magic.h>
+#include <stdio.h>
+#include <sys/sysmacros.h>
+#include <sys/vfs.h>
+#endif
+#endif
 
 /* Largest sysfs attribute read; the kernel limits them to one page. */
 #define SYSFS_TEXT_MAX (1024u * 1024u)
@@ -166,6 +175,57 @@ static hal_status_t list_names(const char *directory, jb_vector_t *names) {
 static bool exists(const char *path) {
   jb_fs_info_t info = {0};
   return jb_fs_status(path, true, &info) == HAL_OK;
+}
+
+/* list reports bare names for by-id links. Resolve those names in the same
+ * directory when checking or opening a port, independently of the caller's
+ * working directory. Other relative paths keep their usual meaning. */
+static hal_status_t linux_port_path(const jh_serial_source_t *source,
+                                    const char *port, jb_string_t *out) {
+  if (*port && !strchr(port, '/') && strcmp(port, ".") && strcmp(port, "..")) {
+    hal_status_t status =
+        jh_join(out, JH_PARTS(jh_span(dev_root(source)),
+                              jh_span("/serial/by-id/"), jh_span(port)));
+    if (status != HAL_OK)
+      return status;
+    jb_fs_info_t info = {0};
+    if (jb_fs_status(jb_string_data(out), false, &info) == HAL_OK &&
+        info.kind == JB_FS_LINK)
+      return HAL_OK;
+  }
+  return assign(out, port);
+}
+
+/* A device that can be a Linux serial port, also through links: a tty or a
+ * pseudo-terminal, never a regular file or a directory. */
+static bool device_node(const char *path) {
+#ifdef _WIN32
+  jb_fs_info_t info = {0};
+  return jb_fs_status(path, true, &info) == HAL_OK && info.kind == JB_FS_OTHER;
+#else
+  struct stat info;
+  if (stat(path, &info) != 0 || !S_ISCHR(info.st_mode))
+    return false;
+#ifdef __linux__
+  /* Slave PTYs live in devpts and have no individual sysfs entry. Opening a
+   * hardware TTY merely to check it can toggle the device's control lines. */
+  struct statfs fs;
+  if (info.st_rdev == makedev(5, 2)) /* ptmx allocates new PTYs. */
+    return false;
+  if (statfs(path, &fs) == 0 && fs.f_type == DEVPTS_SUPER_MAGIC)
+    return true;
+  char subsystem[80];
+  (void)snprintf(subsystem, sizeof subsystem, "/sys/dev/char/%u:%u/subsystem",
+                 major(info.st_rdev), minor(info.st_rdev));
+  struct stat device_class, tty_class;
+  return stat(subsystem, &device_class) == 0 &&
+         stat("/sys/class/tty", &tty_class) == 0 &&
+         device_class.st_dev == tty_class.st_dev &&
+         device_class.st_ino == tty_class.st_ino;
+#else
+  return true;
+#endif
+#endif
 }
 
 /* serial_candidate_paths(): the existing ttyACM* and ttyUSB* entries of /dev
@@ -615,17 +675,30 @@ hal_status_t jh_serial_open_name(const jh_serial_source_t *source,
     return jh_serial_normalize_com(port, out);
   if (port[0] == '/' || port[0] == '\0')
     return assign(out, port);
+  jb_string_t path = {0};
+  hal_status_t status = jb_string_init(&path, jb_heap_allocator());
+  if (status == HAL_OK)
+    status = linux_port_path(source, port, &path);
+  if (status == HAL_OK && strcmp(jb_string_data(&path), port) != 0) {
+    status = assign(out, jb_string_data(&path));
+    jb_string_destroy(&path);
+    return status;
+  }
   /* Joined without normalization: ".." after a link is the kernel's. */
   jh_failure_t failure;
   jh_failure_init(&failure);
-  hal_status_t status = jh_working_directory(out, &failure);
+  if (status == HAL_OK)
+    status = jh_working_directory(out, &failure);
   jh_failure_destroy(&failure);
   if (status == HAL_OK) {
     const size_t length = jb_string_size(out);
     if (length == 0 || jb_string_data(out)[length - 1] != '/')
       status = jh_append(out, "/");
   }
-  return status == HAL_OK ? jh_append(out, port) : status;
+  if (status == HAL_OK)
+    status = jh_append(out, jb_string_data(&path));
+  jb_string_destroy(&path);
+  return status;
 }
 
 /* int(record.device[3:]) order of normalized COMn names. */
@@ -756,24 +829,31 @@ hal_status_t jh_serial_resolve(const jh_serial_source_t *source,
                                const char *port, jb_string_t *out) {
   if (jh_serial_platform(source) == JH_SERIAL_WINDOWS)
     return jh_serial_normalize_com(port, out);
-  jb_string_t resolved = {0};
+  jb_string_t selected = {0}, resolved = {0};
   bool found = false;
-  hal_status_t status = jb_string_init(&resolved, jb_heap_allocator());
+  hal_status_t status = jb_string_init(&selected, jb_heap_allocator());
+  if (status == HAL_OK)
+    status = linux_port_path(source, port, &selected);
+  if (status == HAL_OK)
+    status = jb_string_init(&resolved, jb_heap_allocator());
+  const char *selected_path = jb_string_data(&selected);
   if (status == HAL_OK && port[0] != '\0')
-    status = resolve_optional(port, &resolved, &found);
+    status = resolve_optional(selected_path, &resolved, &found);
   if (status == HAL_OK && found) {
     const char *path = jb_string_data(&resolved);
     const char *dev = dev_root(source);
-    if (parent_length(path) == strlen(dev) &&
-        strncmp(path, dev, strlen(dev)) == 0 &&
-        strncmp(base_name(path), "tty", 3) == 0) {
-      status = jb_string_assign(out, path, jb_string_size(&resolved));
-      jb_string_destroy(&resolved);
-      return status;
+    if (strcmp(selected_path, port) != 0 ||
+        (parent_length(path) == strlen(dev) &&
+         strncmp(path, dev, strlen(dev)) == 0 &&
+         strncmp(base_name(path), "tty", 3) == 0)) {
+      selected_path = path;
     }
   }
+  if (status == HAL_OK)
+    status = assign(out, selected_path);
+  jb_string_destroy(&selected);
   jb_string_destroy(&resolved);
-  return status == HAL_OK ? assign(out, port) : status;
+  return status;
 }
 
 /* Path(port).expanduser(): a leading ~ or ~user becomes that home. */
@@ -814,9 +894,9 @@ static hal_status_t expand_user(const char *port, jb_string_t *out) {
   return status;
 }
 
-hal_status_t jh_serial_exists(const jh_serial_source_t *source,
-                              const jb_vector_t *records, const char *port,
-                              bool *found) {
+static hal_status_t port_exists(const jh_serial_source_t *source,
+                                const jb_vector_t *records, const char *port,
+                                bool device, bool *found) {
   *found = false;
   if (port[0] == '\0')
     return HAL_OK;
@@ -829,10 +909,18 @@ hal_status_t jh_serial_exists(const jh_serial_source_t *source,
   jb_string_t expanded = {0};
   hal_status_t status = jb_string_init(&expanded, jb_heap_allocator());
   if (status == HAL_OK)
-    status = expand_user(port, &expanded);
-  *found = status == HAL_OK && exists(jb_string_data(&expanded));
+    status = port[0] == '~' ? expand_user(port, &expanded)
+                            : linux_port_path(source, port, &expanded);
+  *found = status == HAL_OK && (device ? device_node(jb_string_data(&expanded))
+                                       : exists(jb_string_data(&expanded)));
   jb_string_destroy(&expanded);
   return status;
+}
+
+hal_status_t jh_serial_exists(const jh_serial_source_t *source,
+                              const jb_vector_t *records, const char *port,
+                              bool *found) {
+  return port_exists(source, records, port, false, found);
 }
 
 hal_status_t jh_serial_find(const jh_serial_source_t *source,
@@ -864,4 +952,96 @@ hal_status_t jh_serial_find(const jh_serial_source_t *source,
   jb_string_destroy(&wanted);
   jb_string_destroy(&other);
   return status;
+}
+
+static int choice_compare(const void *left, const void *right) {
+  const jh_serial_choice_t *a = left, *b = right;
+  if (a->match.score != b->match.score)
+    return a->match.score > b->match.score ? -1 : 1;
+  const int name =
+      strcmp(jb_string_data(&a->name_key), jb_string_data(&b->name_key));
+  if (name != 0)
+    return name;
+  return (a->index > b->index) - (a->index < b->index);
+}
+
+void jh_serial_choices_destroy(jb_vector_t *choices) {
+  for (size_t i = 0; i < jb_vector_size(choices); ++i) {
+    jh_serial_choice_t *choice = jb_vector_at(choices, i);
+    jb_string_destroy(&choice->name_key);
+  }
+  jb_vector_destroy(choices);
+}
+
+hal_status_t jh_serial_choices(const jb_vector_t *records,
+                               const jh_serial_expectation_t *expected,
+                               bool verified_only, jb_vector_t *choices) {
+  hal_status_t status =
+      jb_vector_init(choices, sizeof(jh_serial_choice_t), jb_heap_allocator());
+  for (size_t i = 0; status == HAL_OK && i < jb_vector_size(records); ++i) {
+    const jh_serial_record_t *record = jb_vector_const_at(records, i);
+    jh_serial_choice_t choice = {.record = record, .index = i};
+    status = jh_serial_match(record, expected, &choice.match);
+    if (status != HAL_OK)
+      break;
+    if (verified_only) {
+      if (choice.match.status != JH_IDENTITY_VERIFIED)
+        continue;
+      status = jb_string_init(&choice.name_key, jb_heap_allocator());
+      if (status == HAL_OK)
+        status = jh_python_casefold(jh_string_span(&record->device),
+                                    &choice.name_key);
+    }
+    if (status == HAL_OK)
+      status = jb_vector_append(choices, &choice, 1);
+    if (status != HAL_OK)
+      jb_string_destroy(&choice.name_key);
+  }
+  if (status == HAL_OK && verified_only && jb_vector_size(choices) > 1)
+    qsort(jb_vector_data(choices), jb_vector_size(choices),
+          sizeof(jh_serial_choice_t), choice_compare);
+  return status;
+}
+
+hal_status_t jh_serial_check(const jh_serial_source_t *source, const char *port,
+                             const jh_serial_expectation_t *expected,
+                             bool require_available, jb_string_t *resolved,
+                             jb_vector_t *records, size_t *index,
+                             jh_serial_match_t *match,
+                             jh_serial_decision_t *decision) {
+  *index = SIZE_MAX;
+  *decision = JH_PORT_UNKNOWN;
+  hal_status_t status = jh_serial_resolve(source, port, resolved);
+  if (status != HAL_OK)
+    return status;
+  const char *device = jb_string_data(resolved);
+  if (expected ||
+      (require_available && jh_serial_platform(source) == JH_SERIAL_WINDOWS)) {
+    status = jh_serial_list(source, records);
+    if (status != HAL_OK)
+      return status;
+  }
+  if (expected) {
+    status = jh_serial_find(source, records, device, index);
+    if (status != HAL_OK || *index == SIZE_MAX)
+      return status;
+    status =
+        jh_serial_match(jb_vector_const_at(records, *index), expected, match);
+    if (status != HAL_OK)
+      return status;
+    if (match->status != JH_IDENTITY_VERIFIED) {
+      *decision = JH_PORT_UNVERIFIED;
+      return HAL_OK;
+    }
+  }
+  if (require_available) {
+    bool found = false;
+    status = port_exists(source, records, device, true, &found);
+    if (status != HAL_OK || !found) {
+      *decision = JH_PORT_UNAVAILABLE;
+      return status;
+    }
+  }
+  *decision = JH_PORT_ACCEPTED;
+  return HAL_OK;
 }

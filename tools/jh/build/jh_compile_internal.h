@@ -19,6 +19,9 @@ typedef struct {
   jb_json_tree_t *registry; /* tooling_target_registry, target -> view. */
   jb_json_tree_t *sources;  /* config["_sources"]. */
   jb_json_tree_t *host;     /* host-environment.json ({} off Windows). */
+  /* The configured directories before variant selection. */
+  const char *project_build_dir;
+  const char *project_cmake_dir;
   jh_feature_registry_t features;
   bool features_loaded;
   /* The evaluated project configuration of the build (project_build). */

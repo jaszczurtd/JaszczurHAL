@@ -5,10 +5,26 @@
  * UTF-8 host paths for compiler and device-tool processes. */
 #include "jh_failure.h"
 #include <jb/file.h>
+#include <jb/process.h>
 
 #ifdef __cplusplus
 extern "C" {
 #endif
+#ifdef _WIN32
+/** Convert UTF-8 to a NUL-terminated Win32 path. Free the returned buffer. */
+hal_status_t jh_win_wide_path(const char *path, wchar_t **out);
+/** Copy NUL-terminated Win32 text into an initialized UTF-8 string. */
+hal_status_t jh_win_utf8_text(const wchar_t *wide, jb_string_t *out);
+#endif
+/** Standard output and error of a helper process, both initialized. */
+typedef struct {
+  jb_string_t out, error;
+} jh_process_capture_t;
+/** jb_process_options_t output callback appending each stream to the
+ * jh_process_capture_t at the start of context, at most 16 MiB per stream.
+ * @return HAL_OK, HAL_EOVERFLOW past the limit or a string error. */
+hal_status_t jh_process_capture(void *context, jb_process_stream_t stream,
+                                const unsigned char *data, size_t length);
 /** Copy a process environment value as UTF-8. found distinguishes an unset
  * variable from an empty one. name is an ASCII environment key. */
 hal_status_t jh_process_environment(const char *name, jb_string_t *out,

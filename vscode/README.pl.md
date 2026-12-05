@@ -37,9 +37,7 @@ odzyskiwania, znajduje się w
 
 Oba skrypty uruchamiające wykonują `entry/jh_vscode.py`, który importuje
 wspólny runtime. W systemach Unix działa `python3`. W Windows launcher
-sprawdza interpretery w podanej kolejności. Gdy pierwszy argument to `build`,
-`build-debug` albo `debug`, wystarczy Python 3. Przy innych akcjach interpreter
-musi również móc zaimportować `pyserial`.
+sprawdza interpretery Pythona 3 w podanej kolejności.
 
 1. `JH_VSCODE_PYTHON`, jeśli ustawiono tę zmienną jawnie;
 2. `.build/windows/venv/Scripts/python.exe` w głównym katalogu JaszczurHAL;
@@ -540,11 +538,10 @@ natywnego CDC i mostków USB-UART niezależnie od starszej klasyfikacji portów
 Pico/ESP. `config-dump --json` pokazuje wynikową tożsamość.
 
 Przy wgrywaniu szeregowym w projektach z tożsamością USB akcja `upload`
-sprawdza wybrany port przed jego otwarciem. W Linuksie łączy metadane pyserial z
-aliasami by-id i ustrukturyzowanymi deskryptorami sysfs, także wtedy, gdy
-pyserial nie zwraca pasującego rekordu. W Windows porty COM są wyliczane przez
-pyserial, a do weryfikacji służą VID, PID, numer seryjny, producent, produkt,
-interfejs, lokalizacja i HWID. Każde skonfigurowane stabilne pole musi być
+sprawdza wybrany port przed jego otwarciem przez `jh serial list` i
+`jh serial check`. Linux czyta tożsamość z sysfs i rozwiązuje aliasy by-id.
+Windows wylicza porty COM i w razie potrzeby odczytuje produkt USB
+z nadrzędnego urządzenia PnP. Każde skonfigurowane stabilne pole musi być
 zgodne; niepełne metadane pozostają niezweryfikowane. Pierwsze wgranie na
 czystą płytkę obsługiwaną wyłącznie przez port szeregowy, której tożsamość ma
 pochodzić z istniejącego firmware, wymaga jawnego polecenia z
@@ -610,12 +607,19 @@ z `neutral_fw/rp_pico/` za pomocą Pico SDK dla wybranego natywnego targetu i
 płytki, nie przekazuje zmiennych niestandardowej tożsamości USB do cache, po czym
 wgrywa obraz na zweryfikowane urządzenie dostępne przez port szeregowy albo na
 jednoznacznie wybrane urządzenie BOOTSEL. Build obrazu neutralnego korzysta
-z blokady projektu i zapisuje artefakty w `neutral_identity/`.
+z blokady projektu i zapisuje artefakty w `neutral_identity/`. Po kompilacji
+adapter ponownie sprawdza płytkę, montaż, wariant, ustawienia wgrywania
+i port. Przy rozbieżności kończy akcję kodem 4 przed resetem.
 
-Akcja `upload-uf2` obsługuje wyłącznie rodzinę RP i pliki UF2, a jej ręczny tryb
-BOOTSEL jest celowo prosty: buduje projekt, sprawdza każdy 512-bajtowy blok UF2,
-wymaga dokładnie jednego dozwolonego woluminu BOOTSEL i nie próbuje zgadywać,
-gdy widocznych jest kilka urządzeń. W razie potrzeby Linux montuje przez
+Akcja `upload-uf2` dla rodziny RP buduje projekt i uruchamia
+`jh bootsel upload`. Podobnie jak uniwersalna akcja `upload` dla natywnych
+targetów RP wysyła obraz UF2 z tego właśnie buildu: `artifacts.uf2`, a bez
+niego `firmware.uf2` z katalogu artefaktów. `jh compile` kopiuje go, zanim
+ruszy kolejny build tego katalogu. Przed resetem adapter porównuje ustawienia
+wgrywania i wybrany artefakt z wynikiem kompilacji i bieżącą konfiguracją
+projektu. Przy rozbieżności kończy akcję kodem 4. Przed resetem lub otwarciem celu narzędzie sprawdza każdy
+512-bajtowy blok UF2. Wymaga jednego pasującego woluminu i kopiuje
+te same bajty, które przeszły walidację. W razie potrzeby Linux montuje przez
 `udisksctl` jeden niezamontowany wolumin FAT spełniający kryteria. Windows
 odczytuje etykietę dysku i system plików przez WinAPI, a GUID woluminu pozwala
 rozpoznać go w stanie zapamiętanym przed operacją. Na obu hostach dozwolone są
@@ -632,8 +636,9 @@ sprawdzana jest jego etykieta i system plików FAT.
 Dla natywnych targetów RP uniwersalna akcja `upload` korzysta ze
 skonfigurowanego i zweryfikowanego portu CDC, aby wykonać reset przy 1200 bps,
 a następnie stosuje te same reguły bezpiecznego wyboru pojedynczego dysku UF2.
-Przed sekwencją resetu runtime zapamiętuje GUID-y widocznych woluminów i czeka
-wyłącznie na nowy dozwolony wolumin albo na wolumin wskazany jawnie. Jeżeli
+Przed resetem `jh bootsel upload` zapamiętuje widoczne woluminy, a następnie
+czeka na nowy pasujący wolumin albo na ten wskazany jawnie. W Windows
+rozpoznaje woluminy po identyfikatorach GUID. Jeżeli
 skonfigurowana ścieżka CDC jest nieaktualna, bo wybrana płytka znajduje się już
 w trybie BOOTSEL, `upload` wykorzystuje jedyne widoczne urządzenie BOOTSEL,
 zamiast odrzucać brak tożsamości szeregowej. Jeśli zastępcza płytka ma już
@@ -653,24 +658,18 @@ procesy zajmujące port nigdy nie są kończone. Jeśli system operacyjny nie
 potrafi ustalić procesu zajmującego port - jak w przypadku portów COM w Windows
 - diagnostyka zajętego portu zawiera PID ze zweryfikowanego znacznika.
 
-W Windows dane UF2 są kopiowane jako zwykły strumień. Przed zgłoszeniem sukcesu
-program opróżnia bufor uchwytu docelowego i zamyka ten uchwyt. Nośnik tylko do
+W Windows `jh bootsel upload` zapisuje plik UF2, opróżnia bufor uchwytu
+docelowego i zamyka uchwyt przed zgłoszeniem sukcesu. Nośnik tylko do
 odczytu, zniknięcie dysku, niepełny zapis oraz ucięty lub niespójny artefakt UF2
 kończą się kodem błędu wgrywania 6. Walidator akceptuje zarówno zwykłe
 sekwencje dla jednej rodziny, jak i scalone obrazy OTA, których pojedyncza
-globalna sekwencja bloków
-obejmuje kilka identyfikatorów rodzin. Testy CI obejmują natywne WinAPI, scalone
-obrazy OTA oraz proces kopiowania. Testy typu smoke na rzeczywistych
-urządzeniach w Windows zakończyły się powodzeniem dla RP2040/Pico i
-RP2350/Pico 2, obejmując
-tożsamość woluminu, walidację i kopiowanie UF2, restart oraz zweryfikowane
-ponowne połączenie CDC.
+globalna sekwencja bloków obejmuje kilka identyfikatorów rodzin.
 
 ## Natywne OTA
 
 `upload-ota` służy do aktualizacji sieciowej natywnych buildów dla płytek WiFi
 z targetami `rp2040` i `rp2350-arm` oraz włączonym `HAL_ENABLE_OTA`. Akcja buduje
-projekt, odnajduje jego artefakt `.ota`, podpisuje nagłówek obrazu
+projekt, bierze obraz `.ota` z tego buildu (zob. [przepływ OTA](../doc/pl/OTAWorkflow.md)), podpisuje nagłówek obrazu
 skonfigurowanym hasłem, przesyła obraz do slotu przeznaczonego na nową wersję i
 czeka na potwierdzenie przyjęcia przez urządzenie. Hasło nie jest umieszczane w
 niepodpisanym artefakcie builda. Dla targetu `rp2350-riscv` można zbudować
@@ -679,10 +678,11 @@ transportu CYW43, dlatego nie udostępnia działającej ścieżki wgrywania prze
 sieć.
 
 W projektach ESP-IDF akcja `upload-ota` wykonuje ten sam produkcyjny build i
-wybór urządzenia, po czym sprawdza `jh_esp_idf_artifacts.json`, wymaga
-`HAL_ENABLE_OTA` w zestawie funkcji po rozwiązaniu zależności oraz weryfikuje
-plik BIN aplikacji względem rozmiaru i skrótu SHA-256 z manifestu. Wysyła samą binarną
-zawartość aplikacji - nie tworzy ani nie podpisuje kontenera `.ota` dla RP.
+wybór urządzenia. Pod blokadą buildu `jh compile` sprawdza obecność
+`HAL_ENABLE_OTA` w wynikowym zestawie funkcji oraz porównuje rozmiar
+i SHA-256 pliku BIN aplikacji z wpisem w `jh_esp_idf_artifacts.json`.
+Przed wysyłką narzędzie porównuje sumę prywatnej kopii z sumą zwróconą
+przez build i wysyła bajty aplikacji.
 ESP32-S3 zapisuje obraz na nieaktywną partycję aplikacji `two-ota-large` i
 korzysta z mechanizmu ESP-IDF obejmującego rozruch próbny, zatwierdzenie i
 wycofanie obrazu. Kod tej ścieżki jest gotowy i przechodzi kompilację oraz

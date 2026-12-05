@@ -237,8 +237,7 @@ Typowe problemy i sposoby ich rozwiązania:
 - `jh-vscode.cmd` zgłasza niekompletne środowisko skryptu uruchamiającego.
   Uruchom konfigurację ponownie i sprawdź
   `.build\windows\host-environment.json`. Skrypt uruchamiający wymaga
-  zarządzanego lub jawnie wybranego interpretera Pythona, w którym można
-  zaimportować pyserial.
+  Pythona 3. Porty szeregowe i woluminy BOOTSEL obsługuje natywne `jh`.
 - Wgrywanie przez COM zgłasza odmowę dostępu lub zajęty port. Uruchom
   `Project: List ports` lub `jh-vscode.cmd list-ports --project <path>` i
   sprawdź zgłoszoną tożsamość i PID procesu monitora. Przed wgraniem zamykany
@@ -250,7 +249,8 @@ Typowe problemy i sposoby ich rozwiązania:
   wskaż właściwy zweryfikowany port COM.
 - Widoczne jest więcej niż jedno urządzenie BOOTSEL. Odłącz dodatkową
   płytkę lub przez `--bootsel-volume` wskaż właściwy katalog główny dysku bądź
-  GUID woluminu; narzędzie nadal weryfikuje jego etykietę i system plików FAT.
+  GUID woluminu. Natywne polecenie `jh bootsel upload` sprawdza etykietę
+  woluminu i system plików FAT.
 - Cortex-Debug nie może uruchomić OpenOCD ani GDB. Uruchom
   `debug-tools --json` dla wybranego projektu, potwierdź zgłoszone pliki,
   a następnie sprawdź sondę i urządzenie docelowe w Menedżerze urządzeń. Zmiany

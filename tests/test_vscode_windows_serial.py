@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 from contextlib import redirect_stderr, redirect_stdout
-from dataclasses import replace
 import io
 import json
 import os
@@ -32,68 +31,17 @@ from vscode.runtime.monitor.ownership import (
     unregister_monitor_ownership,
 )
 from vscode.runtime.platform_api import set_platform_adapter
-from vscode.runtime.serial_identity import (
-    IDENTITY_MISMATCH,
-    IDENTITY_MISSING_METADATA,
-    SerialIdentityExpectation,
-    match_serial_identity,
-)
+from vscode.runtime.serial_identity import SerialIdentityExpectation
 from vscode.windows.runtime.adapter import (
     WindowsPlatformAdapter,
     normalize_com_port,
 )
 
 
-def port_info(
-    device: str,
-    *,
-    serial_number: str | None,
-    manufacturer: str | None = "Jaszczur",
-    product: str | None = "Fiesta ECU - JaszczurHAL CDC",
-    interface: str | None = "JaszczurHAL CDC",
-    location: str | None = "1-2.3",
-):
-    return SimpleNamespace(
-        device=device,
-        vid=0x2E8A,
-        pid=0x000A,
-        serial_number=serial_number,
-        manufacturer=manufacturer,
-        product=product,
-        interface=interface,
-        location=location,
-        hwid=(
-            f"USB VID:PID=2E8A:000A SER={serial_number or ''} "
-            f"LOCATION={location or ''}"
-        ),
-        description=product or "USB Serial Device",
-    )
-
-
-infos = [
-    port_info("COM3", serial_number="FIESTA-A"),
-    port_info("com11", serial_number="FIESTA-B"),
-    port_info(
-        r"\\.\COM20",
-        serial_number=None,
-        manufacturer=None,
-        product=None,
-        interface=None,
-        location=None,
-    ),
-]
-adapter = WindowsPlatformAdapter(lambda: infos, lambda: [])
-
+adapter = WindowsPlatformAdapter()
 assert normalize_com_port("com11") == "COM11"
 assert normalize_com_port(r"\\.\COM20") == "COM20"
 assert normalize_com_port("//./COM31") == "COM31"
-assert adapter.is_serial_candidate("COM10")
-assert not adapter.is_serial_candidate("COM0")
-assert [record.device for record in adapter.list_serial_ports()] == [
-    "COM3",
-    "COM11",
-    "COM20",
-]
 
 if sys.platform == "win32":
     assert adapter.process_start_identity(os.getpid()).startswith("windows:")
@@ -111,171 +59,96 @@ if sys.platform == "win32":
         assert monitor_release_action(native_owner) == RELEASE_UPLOAD
         unregister_monitor_ownership(native_owner)
 
-first = adapter.serial_port_record("com3")
-assert first is not None
-assert first.vid == 0x2E8A
-assert first.pid == 0x000A
-assert first.serial_number == "FIESTA-A"
-assert first.manufacturer == "Jaszczur"
-assert first.product.startswith("Fiesta ECU")
-assert first.interface == "JaszczurHAL CDC"
-assert first.location == "1-2.3"
-assert "SER=FIESTA-A" in first.hwid
-
-project_identity = {
-    "usbManufacturer": "Jaszczur",
-    "usbProduct": "Fiesta ECU",
-    "usbVid": "0x2e8a",
-    "usbPid": "000a",
-    "byIdHint": "Jaszczur_Fiesta_ECU",
-}
-expectation = SerialIdentityExpectation.from_config(project_identity)
-assert match_serial_identity(first, expectation).verified
+# The native fixture test (jh_serial) exercises COM discovery, bus-reported
+# product and all identity scores. Check the adapter consumes its results.
 try:
     SerialIdentityExpectation.from_config({"usbVid": "not-a-usb-id"})
 except ValueError as exc:
     assert "usbVid" in str(exc)
 else:
     raise AssertionError("invalid USB identifier was silently ignored")
-second = adapter.serial_port_record("COM11")
-assert second is not None
-assert match_serial_identity(second, expectation).verified
 
-serial_expectation = SerialIdentityExpectation.from_config(
-    {**project_identity, "usbSerialNumber": "FIESTA-A"}
-)
-assert match_serial_identity(first, serial_expectation).verified
-second_match = match_serial_identity(second, serial_expectation)
-assert second_match.status == IDENTITY_MISMATCH
-assert second_match.mismatched_fields == ("serialNumber",)
-
-incomplete = adapter.serial_port_record("COM20")
-assert incomplete is not None
-incomplete_match = match_serial_identity(incomplete, serial_expectation)
-assert incomplete_match.status == IDENTITY_MISSING_METADATA
-assert {"manufacturer", "product", "serialNumber"}.issubset(
-    incomplete_match.missing_fields
-)
-
-pnp_info = port_info(
-    "COM4",
-    serial_number="PICO-USB-SERIAL",
-    manufacturer="Microsoft",
-    product=None,
-    interface=None,
-)
-pnp_adapter = WindowsPlatformAdapter(
-    lambda: [pnp_info],
-    lambda: [],
-    lambda _port_info: "Fiesta Adjustometer",
-)
-pnp_record = pnp_adapter.serial_port_record("COM4")
-assert pnp_record is not None
-assert pnp_record.manufacturer == ""
-assert pnp_record.product == "Fiesta Adjustometer"
-assert pnp_record.platform_identity == "Fiesta Adjustometer"
-pnp_expectation = SerialIdentityExpectation.from_config(
-    {
-        "usbManufacturer": "Jaszczur",
-        "usbProduct": "Fiesta Adjustometer",
-        "usbVid": "0x2e8a",
-        "usbPid": "0x000a",
-    }
-)
-pnp_match = match_serial_identity(pnp_record, pnp_expectation)
-assert pnp_match.verified
-assert pnp_match.missing_fields == ("manufacturer",)
-assert not match_serial_identity(
-    replace(pnp_record, product="Fiesta Adjustometer Clone"),
-    pnp_expectation,
-).verified
-weak_pnp_match = match_serial_identity(
-    pnp_record,
-    SerialIdentityExpectation.from_config(
-        {
-            "usbManufacturer": "Jaszczur",
-            "usbProduct": "Fiesta Adjustometer",
-        }
-    ),
-)
-assert weak_pnp_match.status == IDENTITY_MISSING_METADATA
-
-config = {
-    "identity": {
-        "enabled": True,
-        **project_identity,
-        "usbSerialNumber": "FIESTA-A",
-    }
+config = {"identity": {"enabled": True, "usbSerialNumber": "FIESTA-A"}}
+record = {
+    "port": "COM3",
+    "platform": "windows",
+    "aliases": [],
+    "identityStatus": "verified",
+    "verifiedForProject": True,
+    "serialNumber": "FIESTA-A",
 }
-ambiguous_config = {"identity": {"enabled": True, **project_identity}}
+project_config = runtime.hal_script("project_config")
 set_platform_adapter(adapter)
 try:
-    assert runtime.verify_upload_port(config, "com3") == 0
-    with redirect_stderr(io.StringIO()):
-        assert runtime.verify_upload_port(config, "COM11") == runtime.EXIT_UNSAFE_DEVICE
-        assert runtime.verify_upload_port(config, "COM99") == runtime.EXIT_UNSAFE_DEVICE
-    assert runtime.verify_upload_port(
-        config,
-        "COM11",
-        allow_unverified=True,
-    ) == 0
+    with patch.object(project_config, "run_jh", side_effect=AssertionError("stale port reached jh")) as native:
+        for stale in ("COM3\0tail", "COM3\udcff"):
+            assert not runtime.upload_port_path_exists(stale)
+            assert runtime.serial_port_check(stale, config["identity"])["decision"] == "unknown"
+        native.assert_not_called()
 
-    selected, status = runtime.select_verified_identity_port(config)
-    assert (selected, status) == ("COM3", 0)
-    with redirect_stderr(io.StringIO()):
-        selected, status = runtime.select_verified_identity_port(ambiguous_config)
-    assert selected is None
-    assert status == runtime.EXIT_UNSAFE_DEVICE
-    missing_config = {
-        "identity": {
-            "enabled": True,
-            **project_identity,
-            "usbSerialNumber": "NOT-CONNECTED",
-        }
-    }
-    assert runtime.select_verified_identity_port(missing_config) == (None, 0)
+    accepted = {"status": "HAL_OK", "decision": "accepted", "port": "COM3", "record": record}
+    with patch.object(project_config, "run_jh", return_value=(0, accepted)) as native:
+        assert runtime.verify_upload_port(config, "com3") == 0
+        args, = native.call_args.args
+        assert args[:3] == ["serial", "check", "--port=com3"]
+        assert json.loads(args[args.index("--identity-json") + 1]) == (
+            SerialIdentityExpectation.from_config(config["identity"]).as_dict()
+        )
+        assert runtime.verify_upload_port(config, "COM11", allow_unverified=True) == 0
+        assert "--identity-json" not in native.call_args.args[0]
 
-    records = runtime.serial_port_records(config)
-    assert records[0]["serialNumber"] == "FIESTA-A"
-    assert records[0]["verifiedForProject"]
-    assert records[1]["identityStatus"] == IDENTITY_MISMATCH
+    for decision, status in (
+        ("unknown", None),
+        ("unverified", "missing-metadata"),
+        ("unverified", "mismatch"),
+    ):
+        denied_record = {**record, "identityStatus": status,
+                         "identityReason": "fixture", "aliases": ["foreign"]}
+        response = {"status": "HAL_OK", "port": "COM11", "decision": decision,
+                    "record": denied_record if status else None}
+        error = io.StringIO()
+        with patch.object(project_config, "run_jh", return_value=(1, response)), redirect_stderr(error):
+            assert runtime.verify_upload_port(config, "COM11") == runtime.EXIT_UNSAFE_DEVICE
+        assert "COM11" in error.getvalue()
+        if status:
+            assert "foreign" in error.getvalue() and "fixture" in error.getvalue()
+
+    selection_cases = (
+        ([], (None, 0)),
+        ([record], ("COM3", 0)),
+        ([record, {**record, "port": "COM11"}], (None, runtime.EXIT_UNSAFE_DEVICE)),
+    )
+    for ports, expected in selection_cases:
+        with patch.object(
+            project_config, "run_jh", return_value=(0, {"status": "HAL_OK", "ports": ports})
+        ) as native, redirect_stderr(io.StringIO()):
+            assert runtime.select_verified_identity_port(config) == expected
+            assert "--verified" in native.call_args.args[0]
 
     requirements = io.StringIO()
     with redirect_stderr(requirements):
         runtime.print_identity_upload_requirements(config)
-    assert "COM metadata" in requirements.getvalue()
-    assert "/dev/serial" not in requirements.getvalue()
+    assert "COM metadata" in requirements.getvalue() and "/dev/serial" not in requirements.getvalue()
 
     list_output = io.StringIO()
-    with redirect_stdout(list_output):
-        assert (
-            runtime.command_list_ports(
-                SimpleNamespace(
-                    project=None,
-                    target=None,
-                    board=None,
-                    port=None,
-                    json=True,
-                )
-            )
-            == 0
-        )
+    with patch.object(
+        project_config, "run_jh", return_value=(0, {"status": "HAL_OK", "ports": [record]})
+    ) as native, patch.object(
+        runtime, "bootsel_inventory", return_value=([], [])
+    ), redirect_stdout(list_output):
+        args = SimpleNamespace(project=None, target=None, board=None, port=None, json=True)
+        assert runtime.command_list_ports(args) == 0
+    assert native.call_args.args[0] == ["serial", "list"]
     listed = json.loads(list_output.getvalue())
-    assert listed["bootselSupported"] is True
-    assert listed["bootsel"] == []
-    assert listed["bootselRecords"] == []
-    assert [record["port"] for record in listed["serial"]] == [
-        "COM3",
-        "COM11",
-        "COM20",
-    ]
+    assert listed["bootselSupported"] and listed["bootsel"] == listed["bootselRecords"] == []
+    assert listed["serial"] == [record]
 finally:
     set_platform_adapter(None)
 
 
 class OwnershipAdapter(WindowsPlatformAdapter):
     def __init__(self, temporary_root: Path):
-        super().__init__(lambda: [])
+        super().__init__()
         self.temporary_root = temporary_root
         self.processes: dict[int, str] = {}
         self.owners: list[int] = []

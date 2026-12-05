@@ -1953,6 +1953,8 @@ bool cc_model(jh_compile_ctx_t *c, jb_json_tree_t **out) {
   c->sources = cc_object(c);
   if (!cc_ok(c) || !load_project_config(c, &config))
     return false;
+  c->project_build_dir = cc_str(c, cc_get(cc_root(config), "buildDir"));
+  c->project_cmake_dir = cc_str(c, cc_get(cc_root(config), "cmakeBuildDir"));
   if (apply_variant(c, config)) {
     apply_cli_overrides(c, config);
     cc_set(c, config, "_sources", cc_root(c->sources));

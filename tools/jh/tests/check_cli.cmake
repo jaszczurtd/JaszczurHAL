@@ -40,6 +40,42 @@ foreach(ota_command "ota;discover" "${ota_upload}")
     message(FATAL_ERROR "jh ${ota_command} hid the --port diagnostic: ${stdout}")
   endif()
 endforeach()
+# Listing accepts an omitted selector on a host with any number of drives.
+invoke(0 bootsel list --json)
+status(HAL_OK)
+foreach(field bootsel bootselRecords)
+  string(JSON kind TYPE "${stdout}" ${field})
+  if(NOT kind STREQUAL "ARRAY")
+    message(FATAL_ERROR "bootsel list: expected array ${field}: ${stdout}")
+  endif()
+endforeach()
+invoke(0 bootsel list --bootsel-volume=JH_NO_SUCH_GUID --json)
+status(HAL_OK)
+string(JSON candidates LENGTH "${stdout}" bootsel)
+if(NOT candidates EQUAL 0)
+  message(FATAL_ERROR "bootsel list accepted an unknown volume ID: ${stdout}")
+endif()
+# The invalid artifact must fail before discovery, mounting or a serial touch.
+foreach(action validate upload)
+  invoke(6 bootsel ${action} --file "${input}" --json)
+  status(HAL_EPROTO)
+  contains("${stdout}" "not a multiple of 512" "bootsel ${action}")
+  invoke(6 bootsel ${action} --file "${input}" --max-bytes=2 --json)
+  status(HAL_EPROTO)
+  contains("${stdout}" "2-byte snapshot limit" "bootsel ${action} --max-bytes")
+endforeach()
+invoke(6 bootsel upload --file "${input}" --port=JH_NO_SUCH_PORT
+  --bootsel-volume=JH_NO_SUCH_GUID --identity-json "{}" --timeout-ms=1 --json)
+status(HAL_EPROTO)
+contains("${stdout}" "not a multiple of 512" "bootsel upload with a port")
+# A touch needs a deadline to see the drive it creates: refused before reading.
+invoke(2 bootsel upload --file "${input}" --port=JH_NO_SUCH_PORT
+  --timeout-ms=0 --json)
+status(HAL_EINVAL)
+contains("${stdout}" "requires a positive timeout" "bootsel upload --timeout-ms=0")
+invoke(2 bootsel upload --file "${input}" --identity-json "{}" --json)
+status(HAL_EINVAL)
+contains("${stdout}" "--identity-json requires --port" "bootsel upload without a port")
 # The project identity is checked before any port is listed.
 invoke(2 serial list --identity-json "[]" --json)
 status(HAL_ETYPE)
@@ -821,7 +857,10 @@ file(COPY "${JH_PCRE2}/" DESTINATION "${checkout}/third_party/pcre2")
 find_program(git NAMES git REQUIRED)
 set(dependency "${checkout}/third_party/pcre2")
 function(check_pcre2 expected_error)
-  execute_process(COMMAND "${CMAKE_COMMAND}" "-DJH_VERIFY_JHBASE_DIR=${JH_JHBASE}"
+  # The verifier must read the mutated copy, also when the environment names
+  # another dependency checkout.
+  execute_process(COMMAND "${CMAKE_COMMAND}" -E env "JH_DEPENDENCY_ROOT=${checkout}"
+      "${CMAKE_COMMAND}" "-DJH_VERIFY_JHBASE_DIR=${JH_JHBASE}"
       -P "${checkout}/cmake/jh_verify_pcre2.cmake"
     RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE output)
   if(expected_error STREQUAL "")

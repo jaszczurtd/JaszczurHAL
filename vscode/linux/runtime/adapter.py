@@ -2,18 +2,11 @@
 
 from __future__ import annotations
 
-from dataclasses import replace
-import json
 import os
 from pathlib import Path
-import shutil
 import signal
 import subprocess
-import sys
 import tempfile
-from typing import Any, Callable
-
-from vscode.runtime.platform_api import SerialPortRecord
 
 
 def _read_optional_text(path: Path) -> str:
@@ -23,150 +16,12 @@ def _read_optional_text(path: Path) -> str:
         return ""
 
 
-def _iter_lsblk_devices(devices: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    flat: list[dict[str, Any]] = []
-    for device in devices:
-        flat.append(device)
-        children = device.get("children")
-        if isinstance(children, list):
-            flat.extend(_iter_lsblk_devices(children))
-    return flat
-
-
-def _serial_identity_metadata(port: Path) -> dict[str, str]:
-    try:
-        resolved = port.resolve(strict=True)
-    except OSError:
-        resolved = port
-    sys_tty = Path("/sys/class/tty") / resolved.name / "device"
-    try:
-        device = sys_tty.resolve(strict=True)
-    except OSError:
-        return {}
-
-    metadata: dict[str, str] = {}
-    current = device
-    sys_root = Path("/sys")
-    for _ in range(8):
-        for name in (
-            "manufacturer",
-            "product",
-            "interface",
-            "serial",
-            "idVendor",
-            "idProduct",
-        ):
-            value = _read_optional_text(current / name)
-            if value and name not in metadata:
-                metadata[name] = value
-                if name == "idVendor" and "location" not in metadata:
-                    metadata["location"] = current.name
-        if current == sys_root or current.parent == current:
-            break
-        current = current.parent
-    return metadata
-
-
-def _usb_id(metadata: dict[str, str], key: str) -> int | None:
-    try:
-        return int(metadata.get(key, ""), 16)
-    except ValueError:
-        return None
-
-
 class LinuxPlatformAdapter:
-    """Linux implementations of serial, process, volume, and lock operations."""
+    """Linux implementations of process and port ownership operations."""
 
     @property
     def platform_name(self) -> str:
         return "linux"
-
-    def list_serial_ports(self) -> list[SerialPortRecord]:
-        port_info_by_device: dict[str, Any] = {}
-        try:
-            from serial.tools import list_ports
-
-            for port_info in list_ports.comports():
-                port_info_by_device[str(port_info.device)] = port_info
-        except ImportError:
-            pass
-
-        records: list[SerialPortRecord] = []
-        for path in self.serial_candidate_paths():
-            device = str(path)
-            aliases = tuple(link.name for link in self._serial_by_id_links(device))
-            metadata = _serial_identity_metadata(path)
-            platform_identity = " ".join(metadata.values())
-            port_info = port_info_by_device.get(device)
-            if port_info is None:
-                records.append(
-                    SerialPortRecord(
-                        device=device,
-                        vid=_usb_id(metadata, "idVendor"),
-                        pid=_usb_id(metadata, "idProduct"),
-                        serial_number=metadata.get("serial", ""),
-                        manufacturer=metadata.get("manufacturer", ""),
-                        product=metadata.get("product", ""),
-                        interface=metadata.get("interface", ""),
-                        location=metadata.get("location", ""),
-                        aliases=aliases,
-                        platform_identity=platform_identity,
-                        platform="linux",
-                    )
-                )
-            else:
-                record = SerialPortRecord.from_port_info(
-                    port_info,
-                    device=device,
-                    aliases=aliases,
-                    platform_identity=platform_identity,
-                    platform="linux",
-                )
-                records.append(
-                    replace(
-                        record,
-                        manufacturer=record.manufacturer
-                        or metadata.get("manufacturer", ""),
-                        product=record.product or metadata.get("product", ""),
-                        interface=record.interface or metadata.get("interface", ""),
-                        serial_number=record.serial_number
-                        or metadata.get("serial", ""),
-                        location=record.location or metadata.get("location", ""),
-                        vid=record.vid if record.vid is not None else _usb_id(metadata, "idVendor"),
-                        pid=record.pid if record.pid is not None else _usb_id(metadata, "idProduct"),
-                    )
-                )
-        return records
-
-    def serial_port_record(self, port: str) -> SerialPortRecord | None:
-        resolved = self.resolve_serial_port(port)
-        for record in self.list_serial_ports():
-            if self.resolve_serial_port(record.device) == resolved:
-                return record
-            if port in record.aliases:
-                return record
-        return None
-
-    def serial_candidate_paths(self) -> list[Path]:
-        candidates: set[Path] = set()
-        for pattern in ("ttyACM*", "ttyUSB*"):
-            for path in sorted(Path("/dev").glob(pattern)):
-                if path.exists():
-                    candidates.add(path)
-
-        by_id_dir = Path("/dev/serial/by-id")
-        if by_id_dir.is_dir():
-            for link in by_id_dir.iterdir():
-                try:
-                    resolved = link.resolve(strict=True)
-                except OSError:
-                    continue
-                if resolved.name.startswith(("ttyACM", "ttyUSB")):
-                    candidates.add(resolved)
-        return sorted(candidates, key=lambda path: path.name)
-
-    def serial_port_exists(self, port: str) -> bool:
-        return bool(port) and Path(port).expanduser().exists()
 
     def resolve_serial_port(self, port: str) -> str:
         if not port:
@@ -178,28 +33,6 @@ class LinuxPlatformAdapter:
         if resolved.parent == Path("/dev") and resolved.name.startswith("tty"):
             return str(resolved)
         return port
-
-    def _serial_by_id_links(self, port: str) -> list[Path]:
-        try:
-            resolved_port = Path(port).resolve()
-        except OSError:
-            return []
-
-        by_id_dir = Path("/dev/serial/by-id")
-        if not by_id_dir.is_dir():
-            return []
-
-        matches = []
-        for link in sorted(by_id_dir.iterdir()):
-            try:
-                if link.resolve() == resolved_port:
-                    matches.append(link)
-            except OSError:
-                continue
-        return matches
-
-    def is_serial_candidate(self, port: str) -> bool:
-        return port.startswith("/dev/ttyACM") or port.startswith("/dev/ttyUSB")
 
     def process_cmdline(self, pid: int) -> str:
         try:
@@ -249,78 +82,6 @@ class LinuxPlatformAdapter:
 
     def terminate_process(self, pid: int) -> None:
         os.kill(pid, signal.SIGTERM)
-
-    def find_bootsel_mounts(self, labels: set[str]) -> list[Path]:
-        user = os.environ.get("USER", "")
-        roots = []
-        if user:
-            roots.extend([Path("/media") / user, Path("/run/media") / user])
-        mounts: list[Path] = []
-        for root in roots:
-            if not root.is_dir():
-                continue
-            for child in root.iterdir():
-                if child.is_dir() and child.name in labels:
-                    mounts.append(child)
-        return sorted(mounts)
-
-    def find_bootsel_blocks(self, labels: set[str]) -> list[dict[str, Any]]:
-        command = ["lsblk", "--json", "-o", "PATH,LABEL,FSTYPE,MOUNTPOINTS"]
-        try:
-            result = subprocess.run(command, check=False, capture_output=True, text=True)
-        except OSError:
-            return []
-        if result.returncode != 0:
-            return []
-        try:
-            payload = json.loads(result.stdout)
-        except json.JSONDecodeError:
-            return []
-
-        matches: list[dict[str, Any]] = []
-        for device in _iter_lsblk_devices(payload.get("blockdevices") or []):
-            if device.get("label") not in labels:
-                continue
-            if device.get("fstype") not in {None, "vfat", "fat", "msdos"}:
-                continue
-            if device.get("path"):
-                matches.append(device)
-        return matches
-
-    def mount_bootsel_block(
-        self,
-        block: dict[str, Any],
-        labels: set[str],
-        mountpoint: Callable[[dict[str, Any]], Path | None],
-    ) -> Path | None:
-        existing = mountpoint(block)
-        if existing:
-            return existing
-
-        device = str(block.get("path") or "")
-        if not device or shutil.which("udisksctl") is None:
-            return None
-        result = subprocess.run(
-            ["udisksctl", "mount", "-b", device],
-            check=False,
-            capture_output=True,
-            text=True,
-        )
-        if result.returncode != 0:
-            message = (result.stderr or result.stdout).strip()
-            if message:
-                print(f"warning: could not mount {device}: {message}", file=sys.stderr)
-            return None
-
-        for candidate in self.find_bootsel_blocks(labels):
-            if candidate.get("path") == device:
-                return mountpoint(candidate)
-        mounts = self.find_bootsel_mounts(labels)
-        return mounts[0] if len(mounts) == 1 else None
-
-    def durable_copy(self, source: Path, destination: Path) -> None:
-        shutil.copy2(source, destination)
-        os.sync()
 
     def temporary_directory(self) -> Path:
         return Path(tempfile.gettempdir())

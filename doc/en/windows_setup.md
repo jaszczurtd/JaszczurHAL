@@ -222,8 +222,8 @@ Common problems and remedies:
   Keep `ToolsRoot` and `BuildRoot` short, then verify both Windows and Git
   long-path settings as described above.
 - `jh-vscode.cmd` reports an incomplete launcher environment. Re-run setup and
-  inspect `.build\windows\host-environment.json`; the launcher requires the
-  managed or explicitly selected Python interpreter to import pyserial.
+  inspect `.build\windows\host-environment.json`; the launcher needs Python 3.
+  The native `jh` executable handles serial and BOOTSEL operations.
 - A COM upload reports access denied or a busy port. Run `Project: List ports`
   or `jh-vscode.cmd list-ports --project <path>` and inspect the reported
   identity and monitor-owner PID. The upload handoff closes only a verified
@@ -233,8 +233,8 @@ Common problems and remedies:
   disconnect duplicate matching boards or pass the intended verified COM port
   explicitly.
 - More than one BOOTSEL device is visible. Disconnect the extra board or pass
-  the intended drive root/volume GUID with `--bootsel-volume`; the runtime
-  still verifies its label and FAT filesystem.
+  the intended drive root or volume GUID with `--bootsel-volume`. The native
+  `jh bootsel upload` command checks the volume label and FAT filesystem.
 - Cortex-Debug cannot start OpenOCD or GDB. Run `debug-tools --json` for the
   selected project, confirm the reported files, then check the probe and target
   in Device Manager. Driver changes remain a separate administrator action.

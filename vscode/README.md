@@ -31,9 +31,7 @@ native RP and ESP32-S3 OTA requirements, including firewall and recovery, see
 
 Both host launchers execute `entry/jh_vscode.py`, which imports the shared
 runtime. The Unix launcher uses `python3`. The Windows launcher checks the
-following interpreters in order. When the first argument is `build`,
-`build-debug` or `debug`, Python 3 is sufficient. Other actions require an
-interpreter that can also import `pyserial`.
+following Python 3 interpreters in order.
 
 1. `JH_VSCODE_PYTHON`, when explicitly configured;
 2. `.build/windows/venv/Scripts/python.exe` under the JaszczurHAL root;
@@ -492,11 +490,10 @@ waits when zero or multiple devices match. An explicit `--port` remains pinned
 to the requested path.
 
 For identity-enabled serial uploads, `upload` verifies the selected serial port
-before opening it. Linux combines pyserial metadata with by-id aliases and
-structured sysfs descriptors, including when pyserial has no matching record.
-Windows enumerates COM ports through pyserial and uses VID, PID, serial number,
-manufacturer, product, interface, location, and HWID.
-Every configured stable field must match; incomplete metadata remains
+before opening it. The adapter uses `jh serial list` and `jh serial check`.
+Linux reads USB metadata from sysfs and resolves by-id aliases. Windows
+enumerates COM ports and reads the USB product from the parent PnP device
+when needed. Every configured stable field must match; incomplete metadata remains
 unverified. First flashing a clean serial-only board whose identity is supplied
 by its existing firmware must be an explicit operation with
 `--allow-unverified-port --port <port>`. Default VS Code tasks must not pass
@@ -558,11 +555,20 @@ identity uses HAL's default descriptors.
 neutral firmware from `neutral_fw/rp_pico/` through the selected native Pico
 SDK target and board, omits custom USB identity cache entries, and flashes a
 verified serial target or one unambiguous BOOTSEL device. The neutral build
-shares the project's build lock and publishes into `neutral_identity/`.
+shares the project's build lock and publishes into `neutral_identity/`. When
+the build finishes, the adapter rechecks the board, assembly, variant, upload
+settings and port. A mismatch stops the action with exit code 4 before reset.
 
 `upload-uf2` is RP-family/UF2-only and intentionally keeps manual BOOTSEL simple:
-it builds the project, validates every 512-byte UF2 block, requires exactly one
-allowed BOOTSEL volume, and refuses to guess when multiple devices are visible.
+it builds the project and calls `jh bootsel upload`. Like native RP `upload`, it
+sends the UF2 image of that build, `artifacts.uf2` or else `firmware.uf2` of the
+artifact directory. `jh compile` copies it before another build of the
+directory can start. Before reset the adapter compares the upload settings
+and selected artifact with the build result and the current project settings.
+A mismatch stops the action with exit code 4. The tool
+validates every 512-byte block before resetting the device or opening the
+destination. It requires a single matching volume and copies the same bytes it
+validated.
 Linux mounts a single unmounted FAT candidate through `udisksctl` when needed.
 Windows reads drive label and filesystem through WinAPI and uses the volume GUID
 as the snapshot identity. Both hosts accept only `RPI-RP2`, `RP2350`, or
@@ -576,8 +582,9 @@ and FAT filesystem before using the selection.
 
 For native RP targets, target-neutral `upload` uses the configured/verified CDC
 port for the 1200-bps reset and then follows the same single-drive UF2 safety
-rules. The runtime snapshots volume GUIDs before the touch and waits only for a
-new allowed volume or an explicitly selected volume. When the configured CDC
+rules. Before resetting the device, `jh bootsel upload` records the visible
+volumes. It then waits for a new matching volume or the explicitly selected
+one. On Windows it identifies volumes by GUID. When the configured CDC
 path is stale because the selected board is already in BOOTSEL, `upload` falls
 back to the single visible BOOTSEL device
 instead of rejecting the missing serial identity. When a replacement board is
@@ -596,30 +603,28 @@ ownership marker. Stale markers, PID reuse, and foreign port owners are never
 terminated. Busy-port diagnostics include the validated marker PID when an OS
 owner lookup is unavailable, as it is for COM ports on Windows.
 
-Windows copies UF2 data as a plain stream, flushes the destination handle, and
+On Windows, `jh bootsel upload` writes the UF2, flushes the destination handle and
 closes it before reporting success. Read-only media, a disappearing drive,
 short writes, and truncated or inconsistent UF2 artifacts fail with upload exit
 code 6. The validator accepts both ordinary per-family sequences and merged OTA
-images whose single global block sequence spans multiple family IDs. Native
-WinAPI, merged-OTA, and copy-path automation is covered in CI. Real-device
-Windows smoke passed on both RP2040/Pico and RP2350/Pico 2, including volume
-identity, UF2 validation and copy, reboot, and verified CDC reconnection.
+images whose single global block sequence spans multiple family IDs.
 
 ## Native OTA
 
 `upload-ota` is the network update path for native `rp2040` and `rp2350-arm`
-WiFi board builds with `HAL_ENABLE_OTA`. It builds the project, locates its
-`.ota` artifact, signs the image header with the configured password, transfers
+WiFi board builds with `HAL_ENABLE_OTA`. It builds the project, takes the
+`.ota` image of that build (see [OTA workflow](../doc/en/OTAWorkflow.md)), signs the image header with the configured password, transfers
 it into the device's staging slot and waits for device acceptance. The password
 is not embedded in the unsigned build artifact. The `rp2350-riscv` target can
 build the OTA container and boot applier, but the current RISC-V board profile
 has no CYW43 transport, so it has no operational network upload path.
 
 For ESP-IDF projects, `upload-ota` performs the same production build and
-device-selection flow, then validates `jh_esp_idf_artifacts.json`, requires
-`HAL_ENABLE_OTA` in the resolved feature set, and verifies the application BIN
-against its manifest size and SHA-256. It uploads those raw application bytes;
-it does not create or sign an RP `.ota` container. The ESP32-S3 device stages
+device selection. While holding the build lock, `jh compile` requires
+`HAL_ENABLE_OTA` in the resolved feature set and verifies the application BIN
+against its size and SHA-256 in `jh_esp_idf_artifacts.json`. The uploader
+checks the private copy against that digest and sends the raw application.
+The ESP32-S3 device stages
 the image in its inactive `two-ota-large` app partition and uses ESP-IDF
 trial/confirm/rollback state. This path is implementation- and compile/link-
 complete but still requires hardware, interruption, rollback, and negative-

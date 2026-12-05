@@ -10,7 +10,6 @@ import os
 from pathlib import Path
 import sys
 import tempfile
-from types import SimpleNamespace
 from unittest import mock
 
 
@@ -21,7 +20,6 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from vscode.runtime import jh_vscode as runtime
-from vscode.runtime.platform_api import SerialPortRecord
 
 sys.path.insert(0, str(ROOT / "scripts"))
 from board_registry import tooling_target_registry
@@ -251,57 +249,6 @@ with tempfile.TemporaryDirectory(prefix="jh Linux debug tools ") as temporary_te
             "an incomplete RP2350 OpenOCD installation was accepted",
         )
 
-def write_esp_idf_artifacts(build_dir: Path) -> None:
-    files = {
-        "bootloader/bootloader.bin": b"bootloader",
-        "partition_table/partition-table.bin": b"partitions",
-        "application.bin": b"application",
-        "application.elf": b"elf",
-        "application.map": b"map",
-        "sdkconfig": b"config",
-    }
-    for relative, content in files.items():
-        path = build_dir / relative
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(content)
-    (build_dir / "compile_commands.json").write_text(
-        json.dumps(
-            [
-                {
-                    "directory": str(build_dir),
-                    "file": "app.cpp",
-                    "command": "xtensa-esp32s3-elf-g++ -c app.cpp",
-                }
-            ]
-        ),
-        encoding="utf-8",
-    )
-    manifest = {
-        "schemaVersion": 1,
-        "target": "esp32s3",
-        "board": "waveshare-esp32-s3-zero",
-        "integration": {"component": "jaszczurhal"},
-        "flashImages": [
-            {"offset": "0x0", "path": "bootloader/bootloader.bin"},
-            {
-                "offset": "0x8000",
-                "path": "partition_table/partition-table.bin",
-            },
-            {"offset": "0x10000", "path": "application.bin"},
-        ],
-        "artifacts": {
-            "applicationBinary": "application.bin",
-            "applicationElf": "application.elf",
-            "applicationMap": "application.map",
-            "compileCommands": "compile_commands.json",
-            "sdkconfig": "sdkconfig",
-        },
-    }
-    (build_dir / "jh_esp_idf_artifacts.json").write_text(
-        json.dumps(manifest, indent=2) + "\n", encoding="utf-8"
-    )
-
-
 with tempfile.TemporaryDirectory(prefix="jh ESP-IDF VS Code ") as temporary_text:
     temporary = Path(temporary_text)
     alias_root = temporary / "path alias"
@@ -338,49 +285,48 @@ with tempfile.TemporaryDirectory(prefix="jh ESP-IDF VS Code ") as temporary_text
         "featureResolution": {"resolvedFeatures": []},
     }
 
-    def serial_adapter(records: list[SerialPortRecord]):
-        def record_for(port: str):
-            normalized_port = str(port)
-            return next(
-                (
-                    record
-                    for record in records
-                    if normalized_port == record.device
-                    or normalized_port in record.aliases
-                    or normalized_port
-                    in {
-                        str(Path("/dev/serial/by-id") / alias)
-                        for alias in record.aliases
-                        if not Path(alias).is_absolute()
-                    }
-                ),
-                None,
-            )
+    # jh serial list/check return fresh records. Mutating this fixture between
+    # build, release and flash models USB re-enumeration at each boundary.
+    def serial_device(device, *, verified=True, aliases=()):
+        return {
+            "port": device, "aliases": list(aliases), "platform": "linux",
+            "identityStatus": "verified" if verified else "mismatch",
+            "identityReason": "matched vid, pid" if verified else "mismatched vid, pid",
+            "verifiedForProject": verified,
+        }
 
-        return SimpleNamespace(
-            platform_name="linux",
-            list_serial_ports=lambda: list(records),
-            resolve_serial_port=lambda port: (
-                record_for(port).device if record_for(port) else port
-            ),
-            serial_port_exists=lambda port: record_for(port) is not None,
-            serial_port_record=record_for,
-        )
+    def serial_adapter(records):
+        def device_json(command, **_kwargs):
+            if "--identity-json" in command:
+                identity = json.loads(command[command.index("--identity-json") + 1])
+                require(identity["usbVid"] == 0x303A and identity["usbPid"] == 0x1001,
+                        "native serial check lost expected VID/PID")
+            if command[:2] == ["serial", "list"]:
+                require("--verified" in command and "--identity-json" in command,
+                        "automatic ESP selection omitted native verification")
+                return {"ports": [r for r in records if r["verifiedForProject"]]}
+            require(command[:2] == ["serial", "check"], "unexpected native device operation")
+            port, = [arg.removeprefix("--port=") for arg in command if arg.startswith("--port=")]
+            record = next((r for r in records if port == r["port"] or
+                           any(port == str(Path("/dev/serial/by-id") / alias)
+                               for alias in r["aliases"])), None)
+            if "--identity-json" in command and not record:
+                decision = "unknown"
+            elif "--identity-json" in command and not record["verifiedForProject"]:
+                decision = "unverified"
+            elif "--require-available" in command and not record:
+                decision = "unavailable"
+            else:
+                decision = "accepted"
+            return {"port": record["port"] if record else port, "decision": decision, "record": record}
+        return device_json
 
-    matching_record = SerialPortRecord(
-        device="/dev/ttyACM7",
-        vid=0x303A,
-        pid=0x1001,
-        manufacturer="Espressif",
-        product="USB JTAG/serial debug unit",
-        platform="linux",
-    )
+    matching_record = serial_device("/dev/ttyACM7")
     matching_adapter = serial_adapter([matching_record])
     def compile_esp(args, directory, config, **options):
         require(directory == project and config == esp_config, "ESP build lost its selection")
         require(args.project == str(project), "ESP build did not forward --project")
         require(options["show_memory_overview"], "ESP build disabled its normal overview")
-        write_esp_idf_artifacts(build_dir)
         return 0, {}
 
     build_args = runtime.build_parser().parse_args(
@@ -391,41 +337,6 @@ with tempfile.TemporaryDirectory(prefix="jh ESP-IDF VS Code ") as temporary_text
     ), mock.patch.object(runtime, "compile_firmware", side_effect=compile_esp) as compile:
         require(runtime.command_build(build_args) == 0, "ESP-IDF build failed")
     require(compile.call_count == 1, "ESP build bypassed jh compile")
-
-    manifest, artifacts, flash_images = (
-        runtime.validate_esp_idf_artifact_manifest(esp_config, project)
-    )
-    expected_flash_images = [
-        (build_dir / "bootloader/bootloader.bin").resolve(),
-        (build_dir / "partition_table/partition-table.bin").resolve(),
-        (build_dir / "application.bin").resolve(),
-    ]
-    require(
-        manifest["target"] == "esp32s3"
-        and artifacts["applicationElf"]
-        == (build_dir / "application.elf").resolve()
-        and flash_images == expected_flash_images,
-        "jh-vscode collapsed or misresolved the ESP-IDF multi-image manifest",
-    )
-
-    escaped = json.loads(
-        (build_dir / "jh_esp_idf_artifacts.json").read_text(encoding="utf-8")
-    )
-    escaped["flashImages"][0]["path"] = "../outside.bin"
-    (temporary / "outside.bin").write_bytes(b"outside")
-    (build_dir / "jh_esp_idf_artifacts.json").write_text(
-        json.dumps(escaped), encoding="utf-8"
-    )
-    try:
-        runtime.validate_esp_idf_artifact_manifest(esp_config, project)
-    except ValueError as error:
-        require(
-            "escapes the build directory" in str(error),
-            "ESP-IDF escaped-artifact diagnostic changed",
-        )
-    else:
-        raise AssertionError("ESP-IDF artifact manifest accepted an escaped path")
-    write_esp_idf_artifacts(build_dir)
 
     managed_root = temporary / "windows-build-root"
     managed_output = managed_root / "esp"
@@ -444,7 +355,7 @@ with tempfile.TemporaryDirectory(prefix="jh ESP-IDF VS Code ") as temporary_text
         "load_config_for_action",
         return_value=(project, esp_upload_config, 0),
     ), mock.patch.object(
-        runtime, "get_platform_adapter", return_value=matching_adapter
+        runtime, "native_device_json", side_effect=matching_adapter
     ), mock.patch.object(
         runtime, "load_windows_host_environment",
         return_value={"buildRoot": str(managed_root), "tools": {"cmake": "cmake"}},
@@ -496,13 +407,7 @@ with tempfile.TemporaryDirectory(prefix="jh ESP-IDF VS Code ") as temporary_text
 
     stable_alias = "usb-Espressif_USB_JTAG_serial_debug_unit-fixture-if00"
     moving_records = [
-        SerialPortRecord(
-            device="/dev/ttyACM7",
-            vid=0x303A,
-            pid=0x1001,
-            aliases=(stable_alias,),
-            platform="linux",
-        )
+        serial_device("/dev/ttyACM7", aliases=(stable_alias,))
     ]
     moving_adapter = serial_adapter(moving_records)
     auto_config = dict(esp_config)
@@ -513,13 +418,7 @@ with tempfile.TemporaryDirectory(prefix="jh ESP-IDF VS Code ") as temporary_text
 
     def move_verified_device_during_build(*_args, **_kwargs):
         moving_records[:] = [
-            SerialPortRecord(
-                device="/dev/ttyACM8",
-                vid=0x303A,
-                pid=0x1001,
-                aliases=(stable_alias,),
-                platform="linux",
-            )
+            serial_device("/dev/ttyACM8", aliases=(stable_alias,))
         ]
         return 0
 
@@ -530,7 +429,7 @@ with tempfile.TemporaryDirectory(prefix="jh ESP-IDF VS Code ") as temporary_text
     ), mock.patch.object(
         runtime, "build_preflight_diagnostics", return_value=[]
     ), mock.patch.object(
-        runtime, "get_platform_adapter", return_value=moving_adapter
+        runtime, "native_device_json", side_effect=moving_adapter
     ), mock.patch.object(
         runtime, "command_build", side_effect=move_verified_device_during_build
     ), mock.patch.object(
@@ -550,13 +449,7 @@ with tempfile.TemporaryDirectory(prefix="jh ESP-IDF VS Code ") as temporary_text
     )
 
     release_moving_records = [
-        SerialPortRecord(
-            device="/dev/ttyACM7",
-            vid=0x303A,
-            pid=0x1001,
-            aliases=(stable_alias,),
-            platform="linux",
-        )
+        serial_device("/dev/ttyACM7", aliases=(stable_alias,))
     ]
     release_moving_adapter = serial_adapter(release_moving_records)
 
@@ -566,13 +459,7 @@ with tempfile.TemporaryDirectory(prefix="jh ESP-IDF VS Code ") as temporary_text
             "ESP-IDF upload released an unexpected pre-handoff port",
         )
         release_moving_records[:] = [
-            SerialPortRecord(
-                device="/dev/ttyACM8",
-                vid=0x303A,
-                pid=0x1001,
-                aliases=(stable_alias,),
-                platform="linux",
-            )
+            serial_device("/dev/ttyACM8", aliases=(stable_alias,))
         ]
         return 0
 
@@ -583,7 +470,7 @@ with tempfile.TemporaryDirectory(prefix="jh ESP-IDF VS Code ") as temporary_text
     ), mock.patch.object(
         runtime, "build_preflight_diagnostics", return_value=[]
     ), mock.patch.object(
-        runtime, "get_platform_adapter", return_value=release_moving_adapter
+        runtime, "native_device_json", side_effect=release_moving_adapter
     ), mock.patch.object(
         runtime, "command_build", return_value=0
     ), mock.patch.object(
@@ -605,7 +492,7 @@ with tempfile.TemporaryDirectory(prefix="jh ESP-IDF VS Code ") as temporary_text
     release_moving_end.assert_called_once_with(project)
 
     def post_build_identity_change(
-        replacement_records: list[SerialPortRecord],
+        replacement_records: list[dict],
     ) -> tuple[int, mock.Mock, mock.Mock]:
         current_records = [matching_record]
         adapter = serial_adapter(current_records)
@@ -621,7 +508,7 @@ with tempfile.TemporaryDirectory(prefix="jh ESP-IDF VS Code ") as temporary_text
         ), mock.patch.object(
             runtime, "build_preflight_diagnostics", return_value=[]
         ), mock.patch.object(
-            runtime, "get_platform_adapter", return_value=adapter
+            runtime, "native_device_json", side_effect=adapter
         ), mock.patch.object(
             runtime, "command_build", side_effect=mutate_identity
         ), mock.patch.object(
@@ -636,12 +523,7 @@ with tempfile.TemporaryDirectory(prefix="jh ESP-IDF VS Code ") as temporary_text
     changed_identity_status, changed_identity_release, changed_identity_flash = (
         post_build_identity_change(
             [
-                SerialPortRecord(
-                    device="/dev/ttyACM7",
-                    vid=0xFFFF,
-                    pid=0xFFFF,
-                    platform="linux",
-                )
+                serial_device("/dev/ttyACM7", verified=False)
             ]
         )
     )
@@ -667,12 +549,7 @@ with tempfile.TemporaryDirectory(prefix="jh ESP-IDF VS Code ") as temporary_text
 
     def swap_identity_during_release(*_args, **_kwargs):
         release_swap_records[:] = [
-            SerialPortRecord(
-                device="/dev/ttyACM7",
-                vid=0xFFFF,
-                pid=0xFFFF,
-                platform="linux",
-            )
+            serial_device("/dev/ttyACM7", verified=False)
         ]
         return 0
 
@@ -683,7 +560,7 @@ with tempfile.TemporaryDirectory(prefix="jh ESP-IDF VS Code ") as temporary_text
     ), mock.patch.object(
         runtime, "build_preflight_diagnostics", return_value=[]
     ), mock.patch.object(
-        runtime, "get_platform_adapter", return_value=release_swap_adapter
+        runtime, "native_device_json", side_effect=release_swap_adapter
     ), mock.patch.object(
         runtime, "command_build", return_value=0
     ), mock.patch.object(
@@ -724,7 +601,7 @@ with tempfile.TemporaryDirectory(prefix="jh ESP-IDF VS Code ") as temporary_text
         ), mock.patch.object(
             runtime, "build_preflight_diagnostics", return_value=[]
         ), mock.patch.object(
-            runtime, "get_platform_adapter", return_value=adapter
+            runtime, "native_device_json", side_effect=adapter
         ), mock.patch.object(
             runtime, "command_build", return_value=0
         ) as build, mock.patch.object(
@@ -738,12 +615,7 @@ with tempfile.TemporaryDirectory(prefix="jh ESP-IDF VS Code ") as temporary_text
 
     wrong_identity_adapter = serial_adapter(
         [
-            SerialPortRecord(
-                device="/dev/ttyACM8",
-                vid=0xFFFF,
-                pid=0xFFFF,
-                platform="linux",
-            )
+            serial_device("/dev/ttyACM8", verified=False)
         ]
     )
     status, rejected_build, rejected_flash = rejected_esp_upload(
@@ -771,12 +643,7 @@ with tempfile.TemporaryDirectory(prefix="jh ESP-IDF VS Code ") as temporary_text
     multiple_adapter = serial_adapter(
         [
             matching_record,
-            SerialPortRecord(
-                device="/dev/ttyACM8",
-                vid=0x303A,
-                pid=0x1001,
-                platform="linux",
-            ),
+            serial_device("/dev/ttyACM8"),
         ]
     )
     status, multiple_build, multiple_flash = rejected_esp_upload(
@@ -813,7 +680,7 @@ with tempfile.TemporaryDirectory(prefix="jh ESP-IDF VS Code ") as temporary_text
         "load_config_for_action",
         return_value=(project, esp_config, 0),
     ), mock.patch.object(
-        runtime, "get_platform_adapter", return_value=monitor_adapter
+        runtime, "native_device_json", side_effect=monitor_adapter
     ), mock.patch.object(
         runtime.hal_script("project_config"),
         "jh_executable",
@@ -821,7 +688,7 @@ with tempfile.TemporaryDirectory(prefix="jh ESP-IDF VS Code ") as temporary_text
     ), mock.patch.object(
         runtime,
         "run_cancellable_jh",
-        side_effect=lambda command, environment: monitor_commands.append(
+        side_effect=lambda command, environment, **options: monitor_commands.append(
             list(command)
         )
         or (0, None),
@@ -852,7 +719,11 @@ with tempfile.TemporaryDirectory(prefix="jh ESP-IDF VS Code ") as temporary_text
     )
     patched_path = build_dir / "compile_commands_patched.json"
     # jh publishes the database. The adapter consumes the path in its plan.
-    original_database = (build_dir / "compile_commands.json").read_bytes()
+    build_dir.mkdir(parents=True, exist_ok=True)
+    original_database = json.dumps([{
+        "directory": str(build_dir), "file": "app.cpp",
+        "command": "xtensa-esp32s3-elf-g++ -c app.cpp",
+    }]).encode("utf-8")
     patched_path.write_bytes(original_database)
     with mock.patch.object(
         runtime,
