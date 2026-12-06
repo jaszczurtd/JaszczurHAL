@@ -34,6 +34,25 @@ bool jh_esp32_ledc_write(jh_esp32_ledc_channel_t *channel,
 bool jh_esp32_ledc_write_from_isr(jh_esp32_ledc_channel_t *channel,
                                   uint32_t logical_value);
 void jh_esp32_ledc_stop(jh_esp32_ledc_channel_t *channel);
+/**
+ * @brief Invert or restore the GPIO output of a channel.
+ * @param channel Channel from jh_esp32_ledc_acquire().
+ * @param inverted True for an output that is low for the duty and high for
+ *        the rest of the period, including the idle levels of stop and full
+ *        scale.
+ * @return HAL_OK, HAL_EINVAL for an invalid channel, HAL_ENOMEM without a
+ *         mutex. A channel that was not written yet takes the polarity with
+ *         its first configuration; a configured one changes at once.
+ */
+hal_status_t jh_esp32_ledc_set_inverted(jh_esp32_ledc_channel_t *channel,
+                                        bool inverted);
+/**
+ * @brief Read the output polarity of a channel.
+ * @return HAL_OK, HAL_EINVAL for an invalid channel or a NULL @p inverted,
+ *         HAL_ENOMEM without a mutex.
+ */
+hal_status_t jh_esp32_ledc_get_inverted(jh_esp32_ledc_channel_t *channel,
+                                        bool *inverted);
 bool jh_esp32_ledc_release(jh_esp32_ledc_channel_t *channel);
 /**
  * @brief Retune the LEDC timer of a channel.

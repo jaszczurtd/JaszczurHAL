@@ -909,13 +909,12 @@ static bool fill_round_rect_unlocked(int x, int y, int w, int h, int r,
 #if defined(HAL_DISPLAY_ILI9341)
 static hal_status_t tft_init_ili9341(const jh_ili9341_config_t *config) {
   DisplayLock guard;
+  clear_active_display();
   s_backend = DISPLAY_BACKEND_TFT;
   s_tft_ready = jh_ili9341_init(&s_tft, config);
   if (!s_tft_ready) {
     hal_derr("hal_display_init: ILI9341 init failed");
   }
-  s_width = 0;
-  s_height = 0;
   return s_tft_ready ? HAL_OK : HAL_EIO;
 }
 #endif
@@ -948,6 +947,7 @@ hal_status_t hal_display_init(uint8_t cs, uint8_t dc, uint8_t rst) {
   return tft_init_ili9341(&config);
 #else
   DisplayLock guard;
+  clear_active_display();
   s_backend = DISPLAY_BACKEND_TFT;
   memset(&s_tft, 0, sizeof(s_tft));
   memset(&s_tft_config, 0, sizeof(s_tft_config));
@@ -960,8 +960,6 @@ hal_status_t hal_display_init(uint8_t cs, uint8_t dc, uint8_t rst) {
   s_tft_config.st7735_tab = JH_ST7735_TAB_BLACKTAB;
   s_tft_pins_configured = true;
   s_tft_ready = false;
-  s_width = 0;
-  s_height = 0;
   return HAL_OK;
 #endif
 }

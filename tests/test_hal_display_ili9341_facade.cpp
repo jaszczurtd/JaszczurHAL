@@ -56,8 +56,22 @@ void test_custom_mono_text_uses_rgb_output_and_reports_bus_errors(void) {
                                                                HAL_COLOR_BLUE));
 }
 
+void test_reinit_forgets_the_configured_size(void) {
+  const hal_display_ili9341_config_t config = {0u, 5, 6, -1, 8000000u};
+  TEST_ASSERT_EQUAL_INT(HAL_OK, hal_display_init_ili9341_ex(&config));
+  TEST_ASSERT_EQUAL_INT(HAL_OK,
+                        hal_display_configure_ex(240, 320, 0, false, false));
+  TEST_ASSERT_EQUAL_INT(240, hal_display_get_width());
+  TEST_ASSERT_EQUAL_INT(320, hal_display_get_height());
+
+  TEST_ASSERT_EQUAL_INT(HAL_OK, hal_display_init_ili9341_ex(&config));
+  TEST_ASSERT_EQUAL_INT(0, hal_display_get_width());
+  TEST_ASSERT_EQUAL_INT(0, hal_display_get_height());
+}
+
 int main(void) {
   UNITY_BEGIN();
+  RUN_TEST(test_reinit_forgets_the_configured_size);
   RUN_TEST(test_custom_mono_text_uses_rgb_output_and_reports_bus_errors);
   RUN_TEST(test_ex_takes_bus_and_clock_from_its_config);
   RUN_TEST(test_zero_clock_and_legacy_init_keep_the_default);

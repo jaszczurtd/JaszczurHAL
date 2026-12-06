@@ -343,7 +343,8 @@ static void linux_concurrent_mount(const char *directory) {
       dup2(original, STDERR_FILENO);
       char message[256] = {0}, expected[256];
       rewind(warning);
-      fread(message, 1, sizeof message - 1, warning);
+      size_t length = fread(message, 1, sizeof message - 1, warning);
+      message[length] = '\0';
       snprintf(expected, sizeof expected,
                "warning: could not mount %s: "
                "GDBus.Error:org.freedesktop.UDisks2.Error."

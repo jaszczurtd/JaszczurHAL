@@ -95,8 +95,28 @@ uint32_t jh_stm32_pwm_period_ns(const jh_stm32_pwm_channel_desc *ch);
 void jh_stm32_pwm_forget_channel(jh_stm32_pwm_channel_desc *ch);
 void jh_stm32_pwm_write_compare(const jh_stm32_pwm_channel_desc *ch,
                                 uint32_t compare);
+/**
+ * @brief Write a compare value that applies at once.
+ *
+ * jh_stm32_pwm_write_compare() goes through the compare preload and applies
+ * at the next timer update. This call bypasses the preload for one write, so
+ * an output started right after it begins with this value. The other
+ * channels of the timer and its counter stay as they are.
+ */
+void jh_stm32_pwm_load_compare(const jh_stm32_pwm_channel_desc *ch,
+                               uint32_t compare);
 
 void jh_stm32_pwm_start_output(const jh_stm32_pwm_channel_desc *ch);
+
+/**
+ * @brief Set the output polarity of a prepared channel.
+ *
+ * Inverted makes the output active low. The bit applies at once, also to a
+ * running output, and jh_stm32_pwm_start_output() keeps it. Preparing a pin
+ * gives its channel a plain output again.
+ */
+void jh_stm32_pwm_set_inverted(const jh_stm32_pwm_channel_desc *ch,
+                               bool inverted);
 
 void jh_stm32_pwm_release_output(const jh_stm32_pwm_channel_desc *ch);
 

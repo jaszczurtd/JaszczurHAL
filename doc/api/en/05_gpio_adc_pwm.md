@@ -206,7 +206,7 @@ to the STM32 timer x2 clock rule.
 
 **impl/esp32:** ESP-IDF LEDC output at 1 kHz. The backend allocates a logical
 LEDC channel lazily per output-capable pin, maps the selected 1..16-bit range to
-the hardware duty range, and releases all active simple-PWM channels when the
+the hardware duty range (at most 13 bits on ESP32-S3), and releases all active simple-PWM channels when the
 global resolution changes. The logical maximum uses LEDC's idle-high stop state
 for exact 100% output; a later lower write uses the duty-update path, which
 re-enables the waveform after that stop state. A failed channel stop/deconfigure
@@ -324,6 +324,10 @@ hal_status_t hal_pwm_freq_set_frequency(hal_pwm_freq_channel_t ch,
 // Period the timer is actually programmed for, in nanoseconds (0 for an invalid handle)
 uint32_t hal_pwm_freq_get_period_ns(hal_pwm_freq_channel_t ch);
 
+// Invert the output: low for the duty part of each period, high for the rest
+hal_status_t hal_pwm_freq_set_inverted(hal_pwm_freq_channel_t ch, bool inverted);
+hal_status_t hal_pwm_freq_get_inverted(hal_pwm_freq_channel_t ch, bool *inverted);
+
 // Stop output without releasing the channel; the next write starts it again
 void hal_pwm_freq_stop(hal_pwm_freq_channel_t ch);
 
@@ -342,7 +346,7 @@ frequency.
 
 | Target | What shares a timer |
 | --- | --- |
-| RP2040/RP2350 | The two outputs of one PWM slice, for example GPIO 8 and GPIO 9. The second channel takes the period of the slice as it is and scales its own resolution onto it; the counter and the first output are not touched. `hal_pwm_freq_stop()` on one output takes it to zero duty and leaves the other running. |
+| RP2040/RP2350 | The two outputs of one PWM slice, for example GPIO 8 and GPIO 9. The second channel takes the period of the slice as it is and scales its own resolution onto it; the counter and the first output are not touched. Its first write stops the counter for a few cycles so that the write applies at once; a duty the first output wrote in the period in progress still waits for the next wrap. One output can reach more than one pin, for example GPIO 9 and GPIO 25, and a channel on one of them takes the output for all of them. `hal_pwm_freq_stop()` on one output takes it to zero duty and leaves the other running. |
 | STM32G474 | All channels of one TIM. A second channel needs the same frequency and a resolution that gives the same counter period. While a `hal_pwm_freq` channel uses a timer, `hal_pwm_write()` and PWM audio cannot switch that timer to another frequency or resolution either. |
 | ESP32 | The backend picks a LEDC timer for each frequency and resolution. Channels at different frequencies get different timers, until no LEDC timer is left. |
 
@@ -388,6 +392,64 @@ After a divider change on RP the duty is scaled by a ratio instead of a bit
 shift whenever the counter period is not a power-of-two multiple of the
 resolution. Full scale still means a constant active output.
 
+### Start and release
+
+The pin stays off the timer until the first `hal_pwm_freq_write()`. That
+write connects it and starts the output, and so does the first write after
+`hal_pwm_freq_stop()`. On RP and STM32G474 the duty of that write applies at
+once, also on a timer that already runs for another channel; every later
+write takes effect at the start of the next period. When no other output of
+a STM32G474 timer is on, the first write also loads the prescaler and period
+of an earlier `hal_pwm_freq_set_frequency()`, so the first period already
+has the new length. ESP32 applies every new
+duty at the next period: after the first write the pin holds the zero-duty
+level until then, and only full duty holds its own level from the start.
+
+`hal_pwm_freq_destroy()` takes the pin off the timer. RP hands it back to the
+GPIO functions with the direction and level they set before and only then
+clears the inversion, so an inverted pin does not flash high on the way out.
+The slice counter keeps running, because the other output may still serve a
+channel or `hal_pwm_write()`. STM32G474 disables the timer output and ESP32
+disables the GPIO output. A channel created on the pin later stays off until
+its own first write.
+
+Full duty holds the pin at a constant level at every resolution. For a
+resolution of 65536, RP and the STM32G474 timers other than TIM2 use a
+shorter counter period, because their 16-bit compare register has no value
+above 65535.
+
+### Output polarity
+
+A plain output is high for the duty part of each period and low for the rest.
+`hal_pwm_freq_set_inverted()` swaps the two levels of one channel: the pin is
+low for the duty part and high for the rest. The duty keeps its place in the
+period, so the compare timing stays the same. Zero duty holds an inverted pin
+high and full duty holds it low.
+
+```c
+hal_pwm_freq_channel_t pwm = hal_pwm_freq_create(9, 200, 2047);
+if (pwm != NULL && hal_pwm_freq_set_inverted(pwm, true) == HAL_OK) {
+  hal_pwm_freq_write(pwm, 300); // low for 300/2047 of each period
+}
+```
+
+Set the polarity before the first `hal_pwm_freq_write()`, while the pin is
+still off the timer. A change on a running
+channel applies at once, so the period in progress can mix both polarities.
+Every new channel starts with a plain output, also on an output that an
+inverted channel used before, and the other channel of a shared timer keeps
+its own polarity. `hal_pwm_freq_get_inverted()` reads the current setting.
+Both calls return `HAL_EINVAL` for a `NULL` or released handle, and the
+getter also for a `NULL` result pointer.
+
+| Target | Inversion | `hal_pwm_freq_stop()` on an inverted channel |
+| --- | --- | --- |
+| RP2040/RP2350 | `A_INV`/`B_INV` bit of the PWM slice | Zero duty, so the pin goes high. |
+| STM32G474 | `CCxP` bit of the timer channel | The timer output is disabled; the pin level depends only on its GPIO configuration, for either polarity. |
+| ESP32 | Inversion in the GPIO matrix route of the LEDC channel, which also covers the idle levels of stop and full scale | LEDC idles low, so the pin goes high. |
+
+To hold an inverted pin low, write full duty instead of stopping the channel.
+
 **impl/rp2040:** pico SDK `hardware/pwm.h` + `hardware/clocks.h` - computes clkdiv and wrap
 to achieve the exact requested frequency, with pseudo/slow-scale correction for edge cases.
 
@@ -404,7 +466,11 @@ prevents a glitch on pins with inverted logic (0 % duty = actuator ON) at power-
 
 **impl/esp32:** ESP-IDF LEDC through the same target-local allocator used by
 simple PWM. Creation reserves one bounded logical handle and a compatible LEDC
-timer/channel for the requested pin, frequency, and logical maximum. Writes
+timer/channel for the requested pin, frequency, and logical maximum. The
+LEDC timer gets as many duty bits as the logical maximum needs, limited by
+the frequency and kept one bit below the widest timer of the chip (13 bits on
+ESP32-S3): at full width LEDC cannot hold the constant level of full scale.
+A larger logical maximum is scaled onto that range. Writes
 clamp to that maximum; stop keeps the handle and destroy releases both logical
 and LEDC resources. The shared allocator gives the logical maximum an exact
 idle-high 100% state and restarts LEDC on the next partial-duty write. If
@@ -414,7 +480,8 @@ retry; checked builds report the failed `hal_pwm_freq_destroy()` with
 takes no lock and never reconfigures the channel, which the sample-paced audio
 backend uses.
 
-**impl/.mock:** stores last written value; injectable via mock helpers.
+**impl/.mock:** stores last written value and the polarity; injectable via
+mock helpers.
 
 **Mock helpers:**
 ```c
@@ -429,6 +496,7 @@ void     hal_mock_pwm_freq_fail_next_set_frequency(hal_status_t status);
 **Thread safety:** RP2040, STM32G474, and ESP32-S3 backends protect
 `hal_pwm_freq_create()`, `hal_pwm_freq_write()`,
 `hal_pwm_freq_set_frequency()`, `hal_pwm_freq_get_period_ns()`,
+`hal_pwm_freq_set_inverted()`, `hal_pwm_freq_get_inverted()`,
 `hal_pwm_freq_stop()` and
 `hal_pwm_freq_destroy()` with an internal mutex. Callers still own channel
 handle lifetime and must not use a handle after `hal_pwm_freq_destroy()`. Mock

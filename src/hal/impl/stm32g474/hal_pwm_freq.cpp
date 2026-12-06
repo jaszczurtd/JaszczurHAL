@@ -29,6 +29,7 @@ struct hal_pwm_freq_channel_impl_s {
   uint8_t right_shift;
   int in_use;
   int started;
+  int inverted; // 1: the timer output is active low
 };
 
 static hal_pwm_freq_channel_impl_t s_pool[HAL_PWM_FREQ_MAX_CHANNELS];
@@ -107,8 +108,12 @@ void hal_pwm_freq_write(hal_pwm_freq_channel_t ch, int value) {
   }
 
   cfg->last_value = (uint32_t)value;
-  jh_stm32_pwm_write_compare(&cfg->pwm, (uint32_t)compare);
-  if (!cfg->started) {
+  if (cfg->started) {
+    jh_stm32_pwm_write_compare(&cfg->pwm, (uint32_t)compare);
+  } else {
+    // The output starts with this duty, not with the compare value that the
+    // preload would keep until the next timer update.
+    jh_stm32_pwm_load_compare(&cfg->pwm, (uint32_t)compare);
     jh_stm32_pwm_start_output(&cfg->pwm);
     cfg->started = 1;
   }
@@ -139,6 +144,21 @@ hal_status_t hal_pwm_freq_set_frequency(hal_pwm_freq_channel_t ch,
   }
   hal_mutex_unlock(mutex);
   return status;
+}
+
+hal_status_t hal_pwm_freq_set_inverted(hal_pwm_freq_channel_t ch,
+                                       bool inverted) {
+  return jh_hal_pwm_freq_set_inverted_locked(
+      ch, inverted, &pwm_mutex,
+      [](hal_pwm_freq_channel_impl_t *cfg, bool value) {
+        jh_stm32_pwm_set_inverted(&cfg->pwm, value);
+        return HAL_OK;
+      });
+}
+
+hal_status_t hal_pwm_freq_get_inverted(hal_pwm_freq_channel_t ch,
+                                       bool *inverted) {
+  return jh_hal_pwm_freq_get_inverted_locked(ch, inverted, &pwm_mutex);
 }
 
 uint32_t hal_pwm_freq_get_period_ns(hal_pwm_freq_channel_t ch) {

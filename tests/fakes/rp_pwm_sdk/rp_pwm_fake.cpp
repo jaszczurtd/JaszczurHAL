@@ -4,6 +4,7 @@
 #include "hardware/gpio.h"
 #include "hardware/pwm.h"
 #include "hardware/sync.h"
+#include "hardware/timer.h"
 
 namespace rp_pwm_fake {
 namespace {
@@ -14,16 +15,53 @@ bool g_top_awaits_cc[8] = {};
 bool g_pin_pwm[32] = {};
 uint32_t g_clock_hz = 0u;
 bool g_masked = false;
+bool g_latch_on_disable = false;
+uint64_t g_now_ps = 0u;
 
-void wrap(unsigned index) {
-  Slice &s = g_slices[index];
+void latch(Slice &s) {
   s.top = s.pending_top;
   s.cc[0] = s.pending_cc[0];
   s.cc[1] = s.pending_cc[1];
+}
+
+void wrap(unsigned index) {
+  Slice &s = g_slices[index];
+  latch(s);
   ++s.wraps;
   if (g_top_awaits_cc[index]) {
     ++s.wraps_between_top_and_cc;
   }
+}
+
+/* Counter and time move together: one count lasts div16 / 16 clock cycles. */
+void count(unsigned index, uint32_t counts) {
+  Slice &s = g_slices[index];
+  if (g_clock_hz != 0u) {
+    g_now_ps += (uint64_t)counts * s.div16 * UINT64_C(1000000000000) /
+                ((uint64_t)g_clock_hz * 16u);
+  }
+  uint32_t left = counts;
+  while (left > 0u) {
+    const uint32_t to_wrap = (uint32_t)s.top - s.counter + 1u;
+    if (left < to_wrap) {
+      s.counter = (uint16_t)(s.counter + left);
+      return;
+    }
+    left -= to_wrap;
+    wrap(index);
+    s.counter = 0u;
+  }
+}
+
+/* A pin carries an output of a slice when it has the PWM function. */
+bool output_connected(unsigned index, unsigned channel) {
+  for (unsigned pin = 0u; pin < 32u; ++pin) {
+    if (g_pin_pwm[pin] && pwm_gpio_to_slice_num(pin) == index &&
+        pwm_gpio_to_channel(pin) == channel) {
+      return true;
+    }
+  }
+  return false;
 }
 
 } // namespace
@@ -39,6 +77,8 @@ void reset(uint32_t clock_hz) {
   }
   g_clock_hz = clock_hz;
   g_masked = false;
+  g_latch_on_disable = false;
+  g_now_ps = 0u;
 }
 
 Slice &slice(unsigned index) { return g_slices[index & 7u]; }
@@ -46,6 +86,14 @@ Slice &slice(unsigned index) { return g_slices[index & 7u]; }
 void set_counter_step(unsigned index, uint16_t step) {
   g_step[index & 7u] = step;
 }
+
+void advance_counts(unsigned index, uint32_t counts) {
+  if (g_slices[index & 7u].enabled) {
+    count(index & 7u, counts);
+  }
+}
+
+void set_latch_on_disable(bool latch) { g_latch_on_disable = latch; }
 
 bool pin_is_pwm(unsigned pin) { return pin < 32u && g_pin_pwm[pin]; }
 
@@ -57,6 +105,8 @@ using namespace rp_pwm_fake;
 
 uint32_t clock_get_hz(enum clock_index) { return g_clock_hz; }
 
+uint64_t time_us_64(void) { return g_now_ps / UINT64_C(1000000); }
+
 uint32_t save_and_disable_interrupts(void) {
   const uint32_t previous = g_masked ? 1u : 0u;
   g_masked = true;
@@ -65,9 +115,9 @@ uint32_t save_and_disable_interrupts(void) {
 
 void restore_interrupts(uint32_t status) { g_masked = status != 0u; }
 
-void gpio_set_function(uint gpio, enum gpio_function) {
+void gpio_set_function(uint gpio, enum gpio_function function) {
   if (gpio < 32u) {
-    g_pin_pwm[gpio] = true;
+    g_pin_pwm[gpio] = function == GPIO_FUNC_PWM;
   }
 }
 
@@ -93,10 +143,17 @@ void pwm_init(uint slice_num, pwm_config *c, bool start) {
   s.pending_cc[0] = s.pending_cc[1] = 0u;
   s.counter = 0u;
   s.enabled = start;
+  /* CSR bits 2 and 3 invert outputs A and B. */
+  s.inverted[0] = (c->csr & 0x4u) != 0u;
+  s.inverted[1] = (c->csr & 0x8u) != 0u;
 }
 
 void pwm_set_enabled(uint slice_num, bool enabled) {
-  slice(slice_num).enabled = enabled;
+  Slice &s = slice(slice_num);
+  if (!enabled && s.enabled && g_latch_on_disable) {
+    latch(s);
+  }
+  s.enabled = enabled;
 }
 
 void pwm_set_wrap(uint slice_num, uint16_t wrap_value) {
@@ -116,7 +173,9 @@ void pwm_set_gpio_level(uint gpio, uint16_t level) {
   const uint channel = pwm_gpio_to_channel(gpio);
   s.pending_cc[channel] = level;
   if (!s.enabled) {
-    s.cc[channel] = level;
+    /* One register holds both outputs: the whole of it becomes active. */
+    s.cc[0] = s.pending_cc[0];
+    s.cc[1] = s.pending_cc[1];
   }
   s.irq_masked_at_cc_write = g_masked;
   g_top_awaits_cc[pwm_gpio_to_slice_num(gpio)] = false;
@@ -128,10 +187,10 @@ uint16_t pwm_get_counter(uint slice_num) {
   if (s.enabled) {
     const uint32_t next = (uint32_t)s.counter + g_step[slice_num & 7u];
     if (next > s.top) {
-      wrap(slice_num & 7u);
-      s.counter = 0u;
+      /* A step past TOP ends at zero, whatever is left of it. */
+      count(slice_num & 7u, (uint32_t)s.top - s.counter + 1u);
     } else {
-      s.counter = (uint16_t)next;
+      count(slice_num & 7u, g_step[slice_num & 7u]);
     }
   }
   return value;
@@ -143,4 +202,17 @@ void pwm_set_clkdiv_int_frac4(uint slice_num, uint8_t div_int,
   s.div16 = ((uint32_t)div_int << 4) | (div_frac4 & 0xFu);
   s.irq_masked_at_div_write = g_masked;
   ++s.div_writes;
+}
+
+void pwm_set_output_polarity(uint slice_num, bool a, bool b) {
+  Slice &s = slice(slice_num);
+  const bool next[2] = {a, b};
+  for (unsigned channel = 0u; channel < 2u; ++channel) {
+    if (s.inverted[channel] != next[channel] &&
+        output_connected(slice_num & 7u, channel)) {
+      ++s.polarity_changes_on_connected_pin[channel];
+    }
+    s.inverted[channel] = next[channel];
+  }
+  ++s.polarity_writes;
 }

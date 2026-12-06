@@ -69,10 +69,22 @@ struct LedcChannel {
   uint32_t idle_level;
   uint32_t duty;
   int gpio;
+  /* Idle level when ledc_channel_config() routed the pin: the pin shows it
+   * until the configured duty applies at the next timer overflow. */
+  uint32_t idle_level_at_config;
 };
 LedcChannel ledc_channel(int channel);
+/* Output signal a GPIO takes from the GPIO matrix, and its inversion. */
+struct GpioRoute {
+  bool routed;
+  uint32_t signal;
+  bool inverted;
+};
+GpioRoute gpio_route(int gpio);
 /* Frequency a LEDC timer was last configured or retuned to, 0 if never. */
 uint32_t ledc_timer_frequency(int timer);
+/* Duty resolution in bits a LEDC timer was configured with, 0 if never. */
+uint32_t ledc_timer_resolution(int timer);
 
 /* RMT objects that were created and not yet deleted. */
 size_t rmt_live_channels();

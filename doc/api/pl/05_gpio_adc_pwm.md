@@ -235,7 +235,8 @@ timera STM32 przez 2.
 
 **impl/esp32:** wyjście ESP-IDF LEDC o częstotliwości 1 kHz. Backend przy
 pierwszym użyciu przydziela logiczny kanał LEDC każdemu pinowi wyjściowemu i
-przelicza wybrany zakres 1..16 bitów na sprzętowy zakres wypełnienia. Zmiana
+przelicza wybrany zakres 1..16 bitów na sprzętowy zakres wypełnienia (na
+ESP32-S3 najwyżej 13 bitów). Zmiana
 globalnej rozdzielczości zwalnia wszystkie aktywne kanały prostego PWM.
 Maksymalna wartość logiczna korzysta ze stanu zatrzymania LEDC z wyjściem
 wysokim, co daje dokładne wypełnienie 100%. Kolejny zapis niższej wartości
@@ -361,6 +362,10 @@ hal_status_t hal_pwm_freq_set_frequency(hal_pwm_freq_channel_t ch,
 // Okres, na który timer jest rzeczywiście ustawiony, w nanosekundach (0 dla błędnego uchwytu)
 uint32_t hal_pwm_freq_get_period_ns(hal_pwm_freq_channel_t ch);
 
+// Odwrócenie wyjścia: stan niski przez część okresu z wypełnieniem, wysoki przez resztę
+hal_status_t hal_pwm_freq_set_inverted(hal_pwm_freq_channel_t ch, bool inverted);
+hal_status_t hal_pwm_freq_get_inverted(hal_pwm_freq_channel_t ch, bool *inverted);
+
 // Stop output without releasing the channel; the next write starts it again
 void hal_pwm_freq_stop(hal_pwm_freq_channel_t ch);
 
@@ -378,7 +383,7 @@ częstotliwość zwalnia `hal_pwm_freq_destroy()` wywołane na pierwszym kanale.
 
 | Platforma | Co współdzieli timer |
 | --- | --- |
-| RP2040/RP2350 | Dwa wyjścia jednego slice'u PWM, na przykład GPIO 8 i GPIO 9. Drugi kanał przejmuje okres slice'u taki, jaki jest, i skaluje na niego własną rozdzielczość; licznik i pierwsze wyjście pozostają nietknięte. `hal_pwm_freq_stop()` na jednym wyjściu sprowadza je do zerowego wypełnienia i zostawia drugie w pracy. |
+| RP2040/RP2350 | Dwa wyjścia jednego slice'u PWM, na przykład GPIO 8 i GPIO 9. Drugi kanał przejmuje okres slice'u taki, jaki jest, i skaluje na niego własną rozdzielczość; licznik i pierwsze wyjście pozostają nietknięte. Jego pierwszy zapis zatrzymuje licznik na kilka taktów, żeby ten zapis zadziałał od razu; wypełnienie zapisane przez pierwsze wyjście w bieżącym okresie nadal czeka na następne przepełnienie licznika. Jedno wyjście może trafiać na kilka pinów, na przykład GPIO 9 i GPIO 25, a kanał na jednym z nich zajmuje to wyjście dla wszystkich. `hal_pwm_freq_stop()` na jednym wyjściu sprowadza je do zerowego wypełnienia i zostawia drugie w pracy. |
 | STM32G474 | Wszystkie kanały jednego TIM. Drugi kanał wymaga tej samej częstotliwości i rozdzielczości, która daje ten sam okres licznika. Dopóki kanał `hal_pwm_freq` korzysta z timera, `hal_pwm_write()` i PWM audio też nie przełączą tego timera na inną częstotliwość ani rozdzielczość. |
 | ESP32 | Backend dobiera timer LEDC do każdej częstotliwości i rozdzielczości. Kanały o różnych częstotliwościach dostają różne timery, dopóki są wolne timery LEDC. |
 
@@ -426,6 +431,67 @@ przesunięcia bitowego, gdy okres licznika nie jest wielokrotnością
 rozdzielczości przez potęgę dwójki. Pełna skala nadal oznacza wyjście stale
 aktywne.
 
+### Start i zwolnienie kanału
+
+Pin pozostaje odłączony od timera aż do pierwszego `hal_pwm_freq_write()`.
+Ten zapis go podłącza i uruchamia wyjście; tak samo działa pierwszy zapis po
+`hal_pwm_freq_stop()`. Na RP i STM32G474 wypełnienie z tego zapisu obowiązuje
+od razu, także na timerze, który już pracuje dla innego kanału; każdy
+kolejny zapis działa od początku następnego okresu. Gdy żadne inne wyjście
+timera STM32G474 nie jest włączone, pierwszy zapis ładuje też preskaler i
+okres z wcześniejszego `hal_pwm_freq_set_frequency()`, więc już pierwszy
+okres ma nową długość. ESP32 stosuje każde nowe
+wypełnienie od następnego okresu: po pierwszym zapisie pin do tego czasu
+trzyma stan zerowego wypełnienia, a tylko pełne wypełnienie ma swój stan od
+początku.
+
+`hal_pwm_freq_destroy()` odłącza pin od timera. RP oddaje go funkcjom GPIO
+z kierunkiem i stanem, które ustawiły wcześniej, i dopiero potem kasuje
+odwrócenie, więc odwrócony pin nie mignie stanem wysokim. Licznik slice'u
+pracuje dalej, bo drugie wyjście może nadal obsługiwać kanał albo
+`hal_pwm_write()`. STM32G474 wyłącza wyjście timera, a ESP32 wyłącza wyjście
+GPIO. Kanał utworzony później na tym pinie pozostaje odłączony do własnego
+pierwszego zapisu.
+
+Pełne wypełnienie trzyma pin w stałym stanie przy każdej rozdzielczości.
+Dla rozdzielczości 65536 RP i timery STM32G474 poza TIM2 używają krótszego
+okresu licznika, bo ich 16-bitowy rejestr porównania nie ma wartości powyżej
+65535.
+
+### Polaryzacja wyjścia
+
+Zwykłe wyjście ma stan wysoki przez część okresu z wypełnieniem i niski przez
+resztę. `hal_pwm_freq_set_inverted()` zamienia te stany dla jednego kanału:
+pin jest niski przez część z wypełnieniem i wysoki przez resztę okresu.
+Wypełnienie zostaje w tym samym miejscu okresu, więc moment porównania się
+nie przesuwa. Przy zerowym wypełnieniu odwrócony pin pozostaje w stanie
+wysokim, a przy pełnym w niskim.
+
+```c
+hal_pwm_freq_channel_t pwm = hal_pwm_freq_create(9, 200, 2047);
+if (pwm != NULL && hal_pwm_freq_set_inverted(pwm, true) == HAL_OK) {
+  hal_pwm_freq_write(pwm, 300); // stan niski przez 300/2047 każdego okresu
+}
+```
+
+Ustaw polaryzację przed pierwszym `hal_pwm_freq_write()`, dopóki pin jest
+jeszcze odłączony od timera. Zmiana na działającym kanale
+obowiązuje natychmiast, więc trwający okres może mieć obie polaryzacje.
+Każdy nowy kanał zaczyna ze zwykłym wyjściem, także na wyjściu, którego
+wcześniej używał kanał odwrócony. Drugi kanał wspólnego timera zachowuje
+własną polaryzację. `hal_pwm_freq_get_inverted()` odczytuje bieżące
+ustawienie. Obie funkcje zwracają `HAL_EINVAL` dla uchwytu `NULL` albo
+zwolnionego, a funkcja odczytu także dla wskaźnika wyniku `NULL`.
+
+| Platforma | Odwrócenie | `hal_pwm_freq_stop()` na kanale odwróconym |
+| --- | --- | --- |
+| RP2040/RP2350 | Bit `A_INV`/`B_INV` slice'u PWM | Zerowe wypełnienie, więc pin przechodzi w stan wysoki. |
+| STM32G474 | Bit `CCxP` kanału timera | Wyjście timera jest wyłączone; stan pinu zależy wtedy tylko od konfiguracji GPIO, niezależnie od polaryzacji. |
+| ESP32 | Odwrócenie w trasie GPIO matrix kanału LEDC, obejmujące także stany spoczynkowe po zatrzymaniu i przy pełnej skali | LEDC spoczywa w stanie niskim, więc pin przechodzi w stan wysoki. |
+
+Aby utrzymać odwrócony pin w stanie niskim, zapisz pełne wypełnienie zamiast
+zatrzymywać kanał.
+
 **impl/rp2040:** Pico SDK `hardware/pwm.h` + `hardware/clocks.h` - oblicza
 `clkdiv` i `wrap`, aby dokładnie uzyskać żądaną częstotliwość. Dla przypadków
 brzegowych stosuje korekcję pseudo/slow-scale.
@@ -447,7 +513,11 @@ włączony).
 **impl/esp32:** ESP-IDF LEDC korzysta z tego samego alokatora targetu co
 prosty PWM. Utworzenie kanału rezerwuje jeden uchwyt z puli o stałym rozmiarze
 logicznych oraz zgodny timer i kanał LEDC dla wybranego pinu, częstotliwości i
-maksimum logicznego. Zapisy są ograniczane do tego maksimum. Operacja `stop`
+maksimum logicznego. Timer LEDC dostaje tyle bitów wypełnienia, ile wymaga
+maksimum logiczne, w granicy wyznaczonej przez częstotliwość i o jeden bit
+poniżej najszerszego timera układu (13 bitów na ESP32-S3): przy pełnej
+szerokości LEDC nie utrzyma stałego stanu pełnej skali. Większe maksimum
+logiczne jest skalowane na ten zakres. Zapisy są ograniczane do tego maksimum. Operacja `stop`
 zachowuje uchwyt, a `destroy` zwalnia zasoby logiczne i LEDC. Wspólny alokator
 zapewnia dokładne 100% wypełnienia przez stan `idle-high` i ponownie uruchamia
 LEDC po zapisie wartości częściowej. Jeśli ESP-IDF odrzuci usunięcie kanału,
@@ -458,7 +528,7 @@ nie bierze blokady i nie rekonfiguruje kanału; korzysta z niej backend audio
 odmierzający próbki.
 
 **impl/.mock:** przechowuje ostatnio zapisaną wartość, którą można odczytać
-funkcjami pomocniczymi mock.
+funkcjami pomocniczymi mock, oraz polaryzację.
 
 **Funkcje pomocnicze mock:**
 ```c
@@ -473,6 +543,7 @@ void     hal_mock_pwm_freq_fail_next_set_frequency(hal_status_t status);
 **Wielowątkowość:** Backendy RP2040, STM32G474 i ESP32-S3 chronią
 `hal_pwm_freq_create()`, `hal_pwm_freq_write()`,
 `hal_pwm_freq_set_frequency()`, `hal_pwm_freq_get_period_ns()`,
+`hal_pwm_freq_set_inverted()`, `hal_pwm_freq_get_inverted()`,
 `hal_pwm_freq_stop()` i
 `hal_pwm_freq_destroy()` wewnętrznym muteksem. Kod wywołujący nadal odpowiada
 za cykl życia uchwytu kanału i nie może używać go po

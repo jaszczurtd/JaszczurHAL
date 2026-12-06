@@ -16,6 +16,7 @@ extern "C" {
  *
  * Thread safety: hal_pwm_freq_create(), hal_pwm_freq_write(),
  * hal_pwm_freq_set_frequency(), hal_pwm_freq_get_period_ns(),
+ * hal_pwm_freq_set_inverted(), hal_pwm_freq_get_inverted(),
  * hal_pwm_freq_stop() and hal_pwm_freq_destroy() are protected by an internal
  * mutex. Callers still own channel handle lifetime and must not use a handle
  * after hal_pwm_freq_destroy().
@@ -23,6 +24,7 @@ extern "C" {
 
 #include "hal/core/hal_status.h"
 
+#include <stdbool.h>
 #include <stdint.h>
 
 /**
@@ -41,7 +43,8 @@ typedef hal_pwm_freq_channel_impl_t *hal_pwm_freq_channel_t;
  * RP PWM slice, the channels of an STM32 timer. Creation fails when the output
  * already has a channel, and when its timer runs another channel at a
  * different frequency. A refused request leaves the running channel as it
- * was.
+ * was. One RP output can reach more than one pin, for example GPIO 9 and
+ * GPIO 25; a channel on one of them takes the output for all of them.
  *
  * @param pin          GPIO pin to output PWM on.
  * @param frequency_hz Desired PWM frequency in Hz.
@@ -62,6 +65,20 @@ uint32_t hal_pwm_freq_source_clock_hz(uint8_t pin);
 
 /**
  * @brief Write a duty-cycle value to the channel.
+ *
+ * The pin stays off the timer until the first write after
+ * hal_pwm_freq_create() or hal_pwm_freq_stop(); that write connects it and
+ * starts the output. On RP and STM32G474 its duty applies at once, also on a
+ * timer that runs for another channel. On RP a duty that the other output of
+ * the slice wrote in the period in progress still waits for the next wrap.
+ * On a STM32G474 timer with no other output on, the write also loads the
+ * prescaler and period of an earlier hal_pwm_freq_set_frequency(). Every
+ * later write takes effect at the start of the next period. ESP32 applies
+ * each new duty at the next period;
+ * after the first write the pin holds the zero-duty level until then, except
+ * for full duty, which holds its level from the start. Full duty is a
+ * constant level at every resolution.
+ *
  * @param ch    Handle from hal_pwm_freq_create().
  * @param value Value in [0, resolution].
  */
@@ -106,6 +123,45 @@ hal_status_t hal_pwm_freq_set_frequency(hal_pwm_freq_channel_t ch,
 uint32_t hal_pwm_freq_get_period_ns(hal_pwm_freq_channel_t ch);
 
 /**
+ * @brief Invert or restore the output of a channel.
+ *
+ * A plain output is high for the duty part of each period and low for the
+ * rest. An inverted output is low for the duty part and high for the rest,
+ * so zero duty holds the pin high and full duty holds it low. The duty keeps
+ * its place in the period. A new channel starts with a plain output.
+ *
+ * Set the polarity before the first hal_pwm_freq_write(), while the pin is
+ * still off the timer. On a running channel the change applies at once, so
+ * the period in progress can mix both polarities.
+ * Another channel on the same timer keeps its own polarity.
+ *
+ * hal_pwm_freq_stop() leaves the zero-duty level on RP and ESP32 targets,
+ * which is high on an inverted pin. On STM32G474 it disconnects the timer
+ * from the pin for either polarity. To hold an inverted pin low, write full
+ * duty instead of stopping the channel.
+ *
+ * @param ch       Handle from hal_pwm_freq_create().
+ * @param inverted True for the inverted output, false for the plain one.
+ * @return HAL_OK on success (also when the polarity is unchanged),
+ *         HAL_EINVAL for a NULL or released handle, HAL_ENOMEM when
+ *         synchronization is unavailable, HAL_EIO when the target driver
+ *         rejects the change. A failed call leaves the polarity unchanged.
+ */
+hal_status_t hal_pwm_freq_set_inverted(hal_pwm_freq_channel_t ch,
+                                       bool inverted);
+
+/**
+ * @brief Read the output polarity of a channel.
+ * @param ch       Handle from hal_pwm_freq_create().
+ * @param inverted Receives true for an inverted output, false for a plain
+ *                 one; left unchanged on failure.
+ * @return HAL_OK on success, HAL_EINVAL for a NULL or released handle or a
+ *         NULL @p inverted, HAL_ENOMEM when synchronization is unavailable.
+ */
+hal_status_t hal_pwm_freq_get_inverted(hal_pwm_freq_channel_t ch,
+                                       bool *inverted);
+
+/**
  * @brief Stop PWM output for a channel without releasing its configuration.
  *
  * A later hal_pwm_freq_write() restarts output with the supplied duty value.
@@ -117,6 +173,15 @@ void hal_pwm_freq_stop(hal_pwm_freq_channel_t ch);
 
 /**
  * @brief Release the PWM channel resources.
+ *
+ * The pin leaves the timer: RP hands it back to the GPIO functions with the
+ * direction and level they set before and only then clears the inversion,
+ * STM32G474 disables the timer output and ESP32 disables the GPIO output. A
+ * channel created on the pin later stays off it until its own first
+ * hal_pwm_freq_write(). Another channel on the same timer keeps running; on
+ * RP the slice counter keeps running too, for the other output and for
+ * hal_pwm_write().
+ *
  * @param ch Handle to release. Must not be used after this call.
  */
 void hal_pwm_freq_destroy(hal_pwm_freq_channel_t ch);

@@ -1,7 +1,8 @@
 /* The STM32G474 frequency PWM backend on a register table: a frequency
  * change loads prescaler, period and compare together and never forces a
- * timer update, a timer that runs a frequency channel keeps its timing, and
- * PWM audio blocks a change of its timer only while it exists. */
+ * timer update, a timer that runs a frequency channel keeps its timing, PWM
+ * audio blocks a change of its timer only while it exists, and each channel
+ * keeps its own output polarity. */
 #include "hal/analog/hal_adc.h"
 #include "hal/audio/hal_dma_pwm_audio.h"
 #include "hal/gpio/hal_pwm_freq.h"
@@ -18,6 +19,7 @@
 #include <stdlib.h>
 
 extern "C" void hal_derr_limited(const char *, const char *, ...) {}
+extern "C" void DMA1_Channel1_IRQHandler(void);
 
 extern "C" void hal_assert_fail(const char *msg) {
   fprintf(stderr, "unexpected HAL assertion: %s\n", msg);
@@ -367,6 +369,266 @@ static void test_invalid_requests_leave_the_timer_alone(void) {
   TEST_ASSERT_EQUAL_UINT32(0xA5A5u, TIM_PSC(TIM4_BASE));
 }
 
+static bool ccer_has(uint32_t bits) {
+  return (TIM_CCER_REG(TIM4_BASE) & bits) == bits;
+}
+
+constexpr uint32_t kCc1p = 1u << 1;
+constexpr uint32_t kCc2p = 1u << 5;
+
+/* The polarity set before the first write is in place when the output is
+ * enabled, survives a stop and a restart, and changes a running output at
+ * once. The other channel of the timer keeps its own. */
+static void test_inverted_output_keeps_its_polarity_through_restarts(void) {
+  TEST_ASSERT_EQUAL(HAL_OK, hal_pwm_freq_set_inverted(s_channel, true));
+  TEST_ASSERT_TRUE(ccer_has(kCc1p));
+  TEST_ASSERT_FALSE(ccer_has(TIM_CCER_CC1E));
+
+  hal_pwm_freq_write(s_channel, 1000);
+  TEST_ASSERT_TRUE(ccer_has(TIM_CCER_CC1E | kCc1p));
+  hal_pwm_freq_channel_t sibling =
+      hal_pwm_freq_create(kSibling, 200u, kResolution);
+  TEST_ASSERT_NOT_NULL(sibling);
+  hal_pwm_freq_write(sibling, 500);
+  TEST_ASSERT_TRUE(ccer_has(TIM_CCER_CC2E));
+  TEST_ASSERT_FALSE(ccer_has(kCc2p));
+  TEST_ASSERT_TRUE(ccer_has(TIM_CCER_CC1E | kCc1p));
+
+  hal_pwm_freq_stop(s_channel);
+  TEST_ASSERT_FALSE(ccer_has(TIM_CCER_CC1E));
+  hal_pwm_freq_write(s_channel, 1000);
+  TEST_ASSERT_TRUE(ccer_has(TIM_CCER_CC1E | kCc1p));
+
+  TEST_ASSERT_EQUAL(HAL_OK, hal_pwm_freq_set_inverted(s_channel, false));
+  TEST_ASSERT_FALSE(ccer_has(kCc1p));
+  TEST_ASSERT_TRUE(ccer_has(TIM_CCER_CC1E | TIM_CCER_CC2E));
+  bool inverted = true;
+  TEST_ASSERT_EQUAL(HAL_OK, hal_pwm_freq_get_inverted(s_channel, &inverted));
+  TEST_ASSERT_FALSE(inverted);
+  hal_pwm_freq_destroy(sibling);
+}
+
+/* The next user of a timer channel does not inherit an inverted output. */
+static void test_new_channel_starts_with_a_plain_output(void) {
+  TEST_ASSERT_EQUAL(HAL_OK, hal_pwm_freq_set_inverted(s_channel, true));
+  hal_pwm_freq_write(s_channel, 1000);
+  hal_pwm_freq_channel_t released = s_channel;
+  hal_pwm_freq_destroy(s_channel);
+  TEST_ASSERT_EQUAL(HAL_EINVAL, hal_pwm_freq_set_inverted(released, false));
+  bool inverted = false;
+  TEST_ASSERT_EQUAL(HAL_EINVAL, hal_pwm_freq_get_inverted(released, &inverted));
+
+  s_channel = hal_pwm_freq_create(kPin, 200u, kResolution);
+  TEST_ASSERT_NOT_NULL(s_channel);
+  TEST_ASSERT_FALSE(ccer_has(kCc1p));
+  TEST_ASSERT_EQUAL(HAL_OK, hal_pwm_freq_get_inverted(s_channel, &inverted));
+  TEST_ASSERT_FALSE(inverted);
+  TEST_ASSERT_EQUAL(HAL_EINVAL, hal_pwm_freq_set_inverted(nullptr, true));
+  TEST_ASSERT_EQUAL(HAL_EINVAL, hal_pwm_freq_get_inverted(s_channel, nullptr));
+}
+
+/* PWM audio on PA11 shares TIM4 channel 1 with the frequency channel on PB6.
+ * Preparing it leaves the polarity of that channel alone. */
+static void test_other_pin_of_the_channel_keeps_its_polarity(void) {
+  TEST_ASSERT_EQUAL(HAL_OK, hal_pwm_freq_set_inverted(s_channel, true));
+  hal_pwm_freq_write(s_channel, 1000);
+  const hal_dma_pwm_audio_config_t cfg = audio_config(kAlias);
+  hal_dma_pwm_audio_t audio = nullptr;
+  TEST_ASSERT_EQUAL(HAL_OK, hal_dma_pwm_audio_create_ex(&cfg, &audio));
+  TEST_ASSERT_TRUE(ccer_has(kCc1p));
+  bool inverted = false;
+  TEST_ASSERT_EQUAL(HAL_OK, hal_pwm_freq_get_inverted(s_channel, &inverted));
+  TEST_ASSERT_TRUE(inverted);
+  TEST_ASSERT_EQUAL(HAL_OK, hal_dma_pwm_audio_destroy_ex(audio));
+  TEST_ASSERT_TRUE(ccer_has(kCc1p));
+}
+
+static uint32_t s_ccr1_writes;
+static bool s_preload_at_ccr1_write;
+
+/* Function writes to TIM4 CCR1: the compare value bypassing the preload. */
+static void record_ccr1_write(uintptr_t address, uint32_t value,
+                              uint32_t *cell) {
+  *cell = value;
+  if (address == TIM4_BASE + 0x34u) {
+    ++s_ccr1_writes;
+    s_preload_at_ccr1_write =
+        (TIM_CCMR1_REG(TIM4_BASE) & TIM_CCMR1_OC1PE) != 0u;
+  }
+}
+
+/* The compare preload holds a write until the next timer update. The first
+ * write after create or stop bypasses it, so the output starts with the
+ * written duty, not with the old compare value; later writes keep the
+ * preload and switch at the update. */
+static void test_first_write_applies_without_the_compare_preload(void) {
+  s_ccr1_writes = 0u;
+  s_preload_at_ccr1_write = true;
+  jh_stm32g474_host_regs_set_hooks(nullptr, record_ccr1_write);
+  TEST_ASSERT_TRUE((TIM_CCMR1_REG(TIM4_BASE) & TIM_CCMR1_OC1PE) != 0u);
+
+  hal_pwm_freq_write(s_channel, (int)kResolution);
+  TEST_ASSERT_EQUAL_UINT32(1u, s_ccr1_writes);
+  TEST_ASSERT_FALSE(s_preload_at_ccr1_write);
+  TEST_ASSERT_EQUAL_UINT32(2047u, TIM_CCR1(TIM4_BASE));
+  TEST_ASSERT_TRUE((TIM_CCMR1_REG(TIM4_BASE) & TIM_CCMR1_OC1PE) != 0u);
+  TEST_ASSERT_TRUE(ccer_has(TIM_CCER_CC1E));
+
+  hal_pwm_freq_write(s_channel, 500);
+  TEST_ASSERT_EQUAL_UINT32(1u, s_ccr1_writes);
+  TEST_ASSERT_EQUAL_UINT32(500u, TIM_CCR1(TIM4_BASE));
+
+  hal_pwm_freq_stop(s_channel);
+  s_preload_at_ccr1_write = true;
+  hal_pwm_freq_write(s_channel, 700);
+  TEST_ASSERT_EQUAL_UINT32(2u, s_ccr1_writes);
+  TEST_ASSERT_FALSE(s_preload_at_ccr1_write);
+  TEST_ASSERT_EQUAL_UINT32(700u, TIM_CCR1(TIM4_BASE));
+  jh_stm32g474_host_regs_set_hooks(nullptr, nullptr);
+}
+
+/* Full duty needs a compare value equal to the period. TIM4 has 16-bit
+ * registers, so a resolution of 65536 gets a shorter period, also after a
+ * frequency change. */
+static void test_full_duty_fits_a_16_bit_compare_register(void) {
+  hal_pwm_freq_destroy(s_channel);
+  s_channel = hal_pwm_freq_create(kPin, 200u, 65536u);
+  TEST_ASSERT_NOT_NULL(s_channel);
+  TEST_ASSERT_TRUE(TIM_ARR(TIM4_BASE) < 0xFFFFu);
+  hal_pwm_freq_write(s_channel, 65536);
+  TEST_ASSERT_EQUAL_UINT32(TIM_ARR(TIM4_BASE) + 1u, TIM_CCR1(TIM4_BASE));
+  hal_pwm_freq_write(s_channel, 32768);
+  TEST_ASSERT_EQUAL_UINT32((TIM_ARR(TIM4_BASE) + 1u) / 2u, TIM_CCR1(TIM4_BASE));
+
+  TEST_ASSERT_EQUAL(HAL_OK, hal_pwm_freq_set_frequency(s_channel, 400u));
+  TEST_ASSERT_TRUE(TIM_ARR(TIM4_BASE) < 0xFFFFu);
+  hal_pwm_freq_write(s_channel, 65536);
+  TEST_ASSERT_EQUAL_UINT32(TIM_ARR(TIM4_BASE) + 1u, TIM_CCR1(TIM4_BASE));
+}
+
+/* Registers at the update event the start of an idle timer generates. */
+struct UpdateEvent {
+  uint32_t count;
+  uint32_t psc;
+  uint32_t arr;
+  uint32_t ccr1;
+  uint32_t ccer;
+  uint32_t cr1;
+};
+static UpdateEvent s_update;
+
+static void record_update_event(uintptr_t address, uint32_t value,
+                                uint32_t *cell) {
+  *cell = value;
+  if (address == TIM4_BASE + 0x14u && (value & TIM_EGR_UG) != 0u) {
+    s_update = {s_update.count + 1u,     TIM_PSC(TIM4_BASE),
+                TIM_ARR(TIM4_BASE),      TIM_CCR1(TIM4_BASE),
+                TIM_CCER_REG(TIM4_BASE), TIM_CR1(TIM4_BASE)};
+  }
+}
+
+/* A frequency change before the first write leaves the new prescaler and
+ * period in the preload of a timer that does not count yet. The first write
+ * loads them with an update event before the output goes on, so an inverted
+ * full scale is low from the first period instead of running the old
+ * period with the new compare value. */
+static void test_first_write_after_a_frequency_change_has_the_new_period(void) {
+  hal_pwm_freq_destroy(s_channel);
+  s_channel = hal_pwm_freq_create(kPin, 1u, kResolution);
+  TEST_ASSERT_NOT_NULL(s_channel);
+  TEST_ASSERT_EQUAL(HAL_OK, hal_pwm_freq_set_inverted(s_channel, true));
+  TEST_ASSERT_EQUAL(HAL_OK, hal_pwm_freq_set_frequency(s_channel, 200u));
+  s_update = {};
+  jh_stm32g474_host_regs_set_hooks(nullptr, record_update_event);
+
+  hal_pwm_freq_write(s_channel, (int)kResolution);
+  jh_stm32g474_host_regs_set_hooks(nullptr, nullptr);
+  TEST_ASSERT_EQUAL_UINT32(1u, s_update.count);
+  TEST_ASSERT_EQUAL_UINT32(psc_for(200u, 2047u), s_update.psc);
+  TEST_ASSERT_EQUAL_UINT32(2046u, s_update.arr);
+  TEST_ASSERT_EQUAL_UINT32(2047u, s_update.ccr1);
+  TEST_ASSERT_EQUAL_UINT32(0u, s_update.ccer & TIM_CCER_CC1E);
+  TEST_ASSERT_EQUAL_UINT32(0u, s_update.cr1 & TIM_CR1_CEN);
+  TEST_ASSERT_TRUE(ccer_has(TIM_CCER_CC1E | kCc1p));
+}
+
+/* With the other channel running, an update event would restart its
+ * period: the first write leaves the counter alone. */
+static void test_first_write_next_to_a_running_channel_forces_no_update(void) {
+  hal_pwm_freq_channel_t sibling =
+      hal_pwm_freq_create(kSibling, 200u, kResolution);
+  TEST_ASSERT_NOT_NULL(sibling);
+  hal_pwm_freq_write(sibling, 500);
+  s_update = {};
+  jh_stm32g474_host_regs_set_hooks(nullptr, record_update_event);
+
+  hal_pwm_freq_write(s_channel, 1000);
+  jh_stm32g474_host_regs_set_hooks(nullptr, nullptr);
+  TEST_ASSERT_EQUAL_UINT32(0u, s_update.count);
+  TEST_ASSERT_TRUE(ccer_has(TIM_CCER_CC1E | TIM_CCER_CC2E));
+  hal_pwm_freq_destroy(sibling);
+}
+
+/* PWM audio enables its update DMA request before its output goes on. An
+ * update event at that point would hand the DMA a sample early, so the
+ * start of the audio forces none. */
+static void test_audio_start_forces_no_update(void) {
+  const hal_dma_pwm_audio_config_t cfg = audio_config(kSibling);
+  hal_dma_pwm_audio_t audio = nullptr;
+  TEST_ASSERT_EQUAL(HAL_OK, hal_dma_pwm_audio_create_ex(&cfg, &audio));
+  s_update = {};
+  jh_stm32g474_host_regs_set_hooks(nullptr, record_update_event);
+
+  const hal_status_t started = hal_dma_pwm_audio_start_ex(audio);
+  jh_stm32g474_host_regs_set_hooks(nullptr, nullptr);
+  TEST_ASSERT_EQUAL(HAL_OK, started);
+  TEST_ASSERT_EQUAL_UINT32(0u, s_update.count);
+  TEST_ASSERT_TRUE(ccer_has(TIM_CCER_CC2E));
+  TEST_ASSERT_EQUAL(HAL_OK, hal_dma_pwm_audio_destroy_ex(audio));
+}
+
+/* The PWM audio DMA error interrupt arrives while a polarity change has read
+ * CCER and not yet written it back. */
+static bool s_interrupt_armed;
+
+static void audio_dma_error_interrupt(void) {
+  DMA_ISR(DMA1_BASE) = DMA_FLAG_TEIF(0u);
+  DMA1_Channel1_IRQHandler();
+}
+
+static uint32_t interrupt_at_ccer_read(uintptr_t address, uint32_t cell) {
+  if (address == TIM4_BASE + 0x20u && s_interrupt_armed) {
+    s_interrupt_armed = false;
+    if (hal_sync_host_critical_depth() == 0) {
+      audio_dma_error_interrupt();
+    } else {
+      hal_sync_host_after_critical(audio_dma_error_interrupt);
+    }
+  }
+  return cell;
+}
+
+/* The interrupt disables the audio output. The polarity change of the
+ * frequency channel must not write the old enable bit back. */
+static void test_polarity_change_keeps_an_output_the_interrupt_disabled(void) {
+  hal_pwm_freq_write(s_channel, 1000);
+  const hal_dma_pwm_audio_config_t cfg = audio_config(kSibling);
+  hal_dma_pwm_audio_t audio = nullptr;
+  TEST_ASSERT_EQUAL(HAL_OK, hal_dma_pwm_audio_create_ex(&cfg, &audio));
+  TEST_ASSERT_EQUAL(HAL_OK, hal_dma_pwm_audio_start_ex(audio));
+  TEST_ASSERT_TRUE(ccer_has(TIM_CCER_CC2E));
+
+  s_interrupt_armed = true;
+  jh_stm32g474_host_regs_set_hooks(interrupt_at_ccer_read, nullptr);
+  TEST_ASSERT_EQUAL(HAL_OK, hal_pwm_freq_set_inverted(s_channel, true));
+  jh_stm32g474_host_regs_set_hooks(nullptr, nullptr);
+  TEST_ASSERT_FALSE(s_interrupt_armed);
+  TEST_ASSERT_FALSE(ccer_has(TIM_CCER_CC2E));
+  TEST_ASSERT_FALSE(hal_dma_pwm_audio_is_running(audio));
+  TEST_ASSERT_TRUE(ccer_has(TIM_CCER_CC1E | kCc1p));
+  TEST_ASSERT_EQUAL(HAL_OK, hal_dma_pwm_audio_destroy_ex(audio));
+}
+
 int main(void) {
   UNITY_BEGIN();
   RUN_TEST(test_change_loads_prescaler_and_compare_without_forced_update);
@@ -380,5 +642,14 @@ int main(void) {
   RUN_TEST(test_failed_audio_create_does_not_block_the_change);
   RUN_TEST(test_audio_release_keeps_the_hold_of_a_frequency_channel);
   RUN_TEST(test_invalid_requests_leave_the_timer_alone);
+  RUN_TEST(test_inverted_output_keeps_its_polarity_through_restarts);
+  RUN_TEST(test_new_channel_starts_with_a_plain_output);
+  RUN_TEST(test_other_pin_of_the_channel_keeps_its_polarity);
+  RUN_TEST(test_first_write_applies_without_the_compare_preload);
+  RUN_TEST(test_full_duty_fits_a_16_bit_compare_register);
+  RUN_TEST(test_first_write_after_a_frequency_change_has_the_new_period);
+  RUN_TEST(test_first_write_next_to_a_running_channel_forces_no_update);
+  RUN_TEST(test_audio_start_forces_no_update);
+  RUN_TEST(test_polarity_change_keeps_an_output_the_interrupt_disabled);
   return UNITY_END();
 }

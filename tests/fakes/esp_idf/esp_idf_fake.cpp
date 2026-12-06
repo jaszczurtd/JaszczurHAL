@@ -7,11 +7,13 @@
 #include "driver/rmt_tx.h"
 #include "esp_clk_tree.h"
 #include "esp_ipc.h"
+#include "esp_rom_gpio.h"
 #include "esp_rom_sys.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "hal/core/hal_assert.h"
+#include "soc/gpio_sig_map.h"
 #include "soc/soc_caps.h"
 #include "xtensa_api.h"
 
@@ -78,7 +80,9 @@ struct I2cDevice {
 std::function<void()> g_i2c_during_write;
 
 LedcChannel g_ledc[SOC_LEDC_CHANNEL_NUM] = {};
+std::map<int, GpioRoute> g_gpio_routes;
 uint32_t g_ledc_timer_hz[SOC_LEDC_TIMER_NUM] = {};
+uint32_t g_ledc_timer_bits[SOC_LEDC_TIMER_NUM] = {};
 std::vector<std::unique_ptr<fake_rmt_channel>> g_rmt_channels;
 std::vector<std::unique_ptr<fake_rmt_encoder>> g_rmt_encoders;
 
@@ -174,9 +178,13 @@ void reset() {
   for (uint32_t &frequency : g_ledc_timer_hz) {
     frequency = 0u;
   }
+  for (uint32_t &bits : g_ledc_timer_bits) {
+    bits = 0u;
+  }
   for (LedcChannel &channel : g_ledc) {
     channel = {};
   }
+  g_gpio_routes.clear();
   g_rmt_channels.clear();
   g_rmt_encoders.clear();
   g_core = 0;
@@ -277,8 +285,18 @@ LedcChannel ledc_channel(int channel) {
                                                         : LedcChannel{};
 }
 
+GpioRoute gpio_route(int gpio) {
+  const auto found = g_gpio_routes.find(gpio);
+  return found != g_gpio_routes.end() ? found->second : GpioRoute{};
+}
+
 uint32_t ledc_timer_frequency(int timer) {
   return timer >= 0 && timer < SOC_LEDC_TIMER_NUM ? g_ledc_timer_hz[timer] : 0u;
+}
+
+uint32_t ledc_timer_resolution(int timer) {
+  return timer >= 0 && timer < SOC_LEDC_TIMER_NUM ? g_ledc_timer_bits[timer]
+                                                  : 0u;
 }
 
 size_t rmt_live_channels() { return g_rmt_channels.size(); }
@@ -552,6 +570,7 @@ esp_err_t ledc_timer_config(const ledc_timer_config_t *config) {
   if (result == ESP_OK && config->timer_num >= 0 &&
       config->timer_num < SOC_LEDC_TIMER_NUM) {
     g_ledc_timer_hz[config->timer_num] = config->freq_hz;
+    g_ledc_timer_bits[config->timer_num] = (uint32_t)config->duty_resolution;
   }
   return result;
 }
@@ -579,11 +598,22 @@ esp_err_t ledc_channel_config(const ledc_channel_config_t *config) {
     channel = {};
     return ESP_OK;
   }
+  channel.idle_level_at_config = channel.idle_level;
   channel.configured = true;
   channel.running = true;
   channel.duty = config->duty;
   channel.gpio = config->gpio_num;
+  /* The driver routes the channel signal with the requested inversion. */
+  g_gpio_routes[config->gpio_num] = {
+      true, (uint32_t)(LEDC_LS_SIG_OUT0_IDX + config->channel),
+      config->flags.output_invert != 0u};
   return ESP_OK;
+}
+
+void esp_rom_gpio_connect_out_signal(uint32_t gpio_num, uint32_t signal_idx,
+                                     bool out_inv, bool) {
+  log_call("esp_rom_gpio_connect_out_signal");
+  g_gpio_routes[(int)gpio_num] = {true, signal_idx, out_inv};
 }
 
 esp_err_t ledc_stop(ledc_mode_t, ledc_channel_t channel, uint32_t idle_level) {

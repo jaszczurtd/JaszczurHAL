@@ -485,7 +485,8 @@ jh_enable_host_warnings(test_rp_flash_dma_guard ERRORS)
 add_test(NAME test_rp_flash_dma_guard COMMAND test_rp_flash_dma_guard)
 
 # The RP frequency PWM backend on simulated slices with buffered period and
-# compare registers: unchanged creation, frequency changes and their pairing.
+# compare registers: unchanged creation, frequency changes and their pairing,
+# and the output inversion bits of each channel.
 add_executable(test_rp_pwm_freq_backend
     test_rp_pwm_freq_backend.cpp
     fakes/host_sync/hal_sync_host.cpp
@@ -505,8 +506,8 @@ target_link_libraries(test_rp_pwm_freq_backend PRIVATE Threads::Threads)
 add_test(NAME test_rp_pwm_freq_backend COMMAND test_rp_pwm_freq_backend)
 
 # The STM32G474 frequency PWM backend on a register table: a frequency change
-# through preloaded prescaler, period and compare registers, and PWM audio as
-# the other user of a timer.
+# through preloaded prescaler, period and compare registers, PWM audio as the
+# other user of a timer, and the output polarity bit of each channel.
 add_executable(test_stm32_pwm_freq_backend
     test_stm32_pwm_freq_backend.cpp
     fakes/host_sync/hal_sync_host.cpp

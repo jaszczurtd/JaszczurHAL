@@ -9,6 +9,8 @@
 #include <driver/ledc.h>
 #include <esp_attr.h>
 #include <esp_clk_tree.h>
+#include <esp_rom_gpio.h>
+#include <soc/gpio_sig_map.h>
 #include <soc/soc.h>
 #include <soc/soc_caps.h>
 
@@ -24,6 +26,7 @@ struct jh_esp32_ledc_channel_s {
   bool in_use;
   bool configured;
   bool full_on;
+  bool inverted;
   uint8_t pin;
   uint8_t timer;
   uint8_t channel;
@@ -130,8 +133,11 @@ jh_esp32_ledc_channel_t *jh_esp32_ledc_acquire(uint8_t pin,
   const uint32_t clock_hz = source_clock_hz();
   uint32_t maximum_bits =
       ledc_find_suitable_duty_resolution(clock_hz, frequency_hz);
-  if (maximum_bits > SOC_LEDC_TIMER_BIT_WIDTH) {
-    maximum_bits = SOC_LEDC_TIMER_BIT_WIDTH;
+  /* A timer at the widest resolution of the chip cannot run a duty of
+   * 2^bits, the constant level of full scale (ESP-IDF notes this hardware
+   * limit); the first write of full scale needs it. */
+  if (maximum_bits > SOC_LEDC_TIMER_BIT_WIDTH - 1u) {
+    maximum_bits = SOC_LEDC_TIMER_BIT_WIDTH - 1u;
   }
   if (maximum_bits == 0u) {
     return nullptr;
@@ -175,6 +181,7 @@ jh_esp32_ledc_channel_t *jh_esp32_ledc_acquire(uint8_t pin,
   channel.in_use = true;
   channel.configured = false;
   channel.full_on = false;
+  channel.inverted = false;
   channel.pin = pin;
   channel.timer = (uint8_t)timer_index;
   channel.channel = (uint8_t)channel_index;
@@ -202,23 +209,33 @@ bool jh_esp32_ledc_write(jh_esp32_ledc_channel_t *channel,
   esp_err_t result = ESP_OK;
   bool newly_configured = false;
   if (!channel->configured) {
+    /* ledc_channel_config() routes the pin at once, while the duty it sets
+     * waits for the next timer overflow. Until then the channel shows its
+     * idle level, which applies at once: full scale starts at its own level
+     * and any other duty at the zero-duty level. Full scale configures a
+     * duty of 2^bits, a waveform at that level throughout, so the pin keeps
+     * it whether the stop below takes effect at this overflow or a later
+     * one. */
+    result = ledc_stop(LEDC_LOW_SPEED_MODE, (ledc_channel_t)channel->channel,
+                       full_on ? 1u : 0u);
+  }
+  if (result == ESP_OK && !channel->configured) {
     ledc_channel_config_t config = {};
     config.gpio_num = channel->pin;
     config.speed_mode = LEDC_LOW_SPEED_MODE;
     config.channel = (ledc_channel_t)channel->channel;
     config.timer_sel = (ledc_timer_t)channel->timer;
-    config.duty = duty;
+    config.duty = full_on ? UINT32_C(1) << channel->duty_bits : duty;
     config.hpoint = 0;
     config.sleep_mode = LEDC_SLEEP_MODE_NO_ALIVE_NO_PD;
+    config.flags.output_invert = channel->inverted ? 1u : 0u;
     result = ledc_channel_config(&config);
     channel->configured = result == ESP_OK;
     newly_configured = result == ESP_OK;
   }
   if (result == ESP_OK && full_on && !channel->full_on) {
-    /* ESP32-S3 cannot reliably express 100% duty through LEDC when the timer
-     * uses its maximum resolution. The driver's idle-high stop is the exact,
-     * hardware-supported full-on state and a later duty update re-enables the
-     * waveform output. */
+    /* Full scale is the idle-high stop; a later duty update enables the
+     * waveform again. */
     result =
         ledc_stop(LEDC_LOW_SPEED_MODE, (ledc_channel_t)channel->channel, 1u);
   } else if (result == ESP_OK && !full_on && !newly_configured) {
@@ -255,6 +272,49 @@ void jh_esp32_ledc_stop(jh_esp32_ledc_channel_t *channel) {
     }
   }
   hal_mutex_unlock(mutex);
+}
+
+hal_status_t jh_esp32_ledc_set_inverted(jh_esp32_ledc_channel_t *channel,
+                                        bool inverted) {
+  hal_mutex_t mutex = jh_hal_mutex_try_create_once(&s_mutex);
+  if (mutex == nullptr) {
+    return HAL_ENOMEM;
+  }
+  hal_mutex_lock(mutex);
+  if (!valid_channel_locked(channel)) {
+    hal_mutex_unlock(mutex);
+    return HAL_EINVAL;
+  }
+  if (channel->configured && channel->inverted != inverted) {
+    /* The inversion sits in the GPIO matrix route of the channel, which
+     * ledc_channel_config() set up. Routing the same signal again changes
+     * only the inversion; it also covers the idle level of a stopped or
+     * full-scale channel. */
+    esp_rom_gpio_connect_out_signal(
+        channel->pin, LEDC_LS_SIG_OUT0_IDX + channel->channel, inverted, false);
+  }
+  channel->inverted = inverted;
+  hal_mutex_unlock(mutex);
+  return HAL_OK;
+}
+
+hal_status_t jh_esp32_ledc_get_inverted(jh_esp32_ledc_channel_t *channel,
+                                        bool *inverted) {
+  if (inverted == nullptr) {
+    return HAL_EINVAL;
+  }
+  hal_mutex_t mutex = jh_hal_mutex_try_create_once(&s_mutex);
+  if (mutex == nullptr) {
+    return HAL_ENOMEM;
+  }
+  hal_mutex_lock(mutex);
+  const hal_status_t status =
+      valid_channel_locked(channel) ? HAL_OK : HAL_EINVAL;
+  if (status == HAL_OK) {
+    *inverted = channel->inverted;
+  }
+  hal_mutex_unlock(mutex);
+  return status;
 }
 
 bool jh_esp32_ledc_release(jh_esp32_ledc_channel_t *channel) {

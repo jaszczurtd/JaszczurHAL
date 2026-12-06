@@ -41,7 +41,7 @@ Use the public JaszczurHAL API in application code and reusable drivers to prese
 | GPIO | Read and write digital pins, configure pull modes, and handle interrupts. Multicore RP and ESP32-S3 support explicit IRQ core ownership and diagnostics. | [hal_gpio.h](../../src/hal/gpio/hal_gpio.h) |
 | ADC | Read analog inputs through a common API that serializes access. ESP32-S3 oneshot ADC channels are selected from generated board pin masks. | [hal_adc.h](../../src/hal/analog/hal_adc.h) |
 | DAC | Control hardware analog output on STM32G474 or test its behavior with the host mock, with additional diagnostics. Platforms without DAC hardware return `HAL_EUNSUPPORTED`. | [hal_dac.h](../../src/hal/analog/hal_dac.h) |
-| PWM | Generate PWM output and control its frequency through dedicated helper functions. | [hal_pwm.h](../../src/hal/gpio/hal_pwm.h), [hal_pwm_freq.h](../../src/hal/gpio/hal_pwm_freq.h) |
+| PWM | Generate PWM output and control its frequency and output polarity through dedicated helper functions. | [hal_pwm.h](../../src/hal/gpio/hal_pwm.h), [hal_pwm_freq.h](../../src/hal/gpio/hal_pwm_freq.h) |
 | Pulse counting | Count edges or pulses for signal measurements and simple counters. | [hal_pcnt.h](../../src/hal/analog/hal_pcnt.h) |
 | Hardware period capture | Hardware timestamps and 32-period frequency windows on RP, STM32G474, ESP32-S3, and mock. | [API](../api/en/24_pulse_capture.md) |
 | Timers and system time | Basic and extended timers, idle handling, delays, a watchdog, and a unique device ID. Crash diagnostics use the fault handlers provided for each platform. | [hal_timer.h](../../src/hal/timers/hal_timer.h), [hal_system.h](../../src/hal/system/hal_system.h) |

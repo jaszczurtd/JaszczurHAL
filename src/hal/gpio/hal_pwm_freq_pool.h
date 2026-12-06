@@ -51,6 +51,53 @@ jh_hal_pwm_freq_prepare_create(uint32_t frequency_hz, uint32_t resolution,
   return HAL_OK;
 }
 
+/* hal_pwm_freq_set_inverted() for a channel that keeps its polarity in an
+ * int `inverted` field: validates the handle under the module mutex and calls
+ * apply(channel, inverted) to program the target only for a real change. */
+template <typename Channel, typename Apply>
+hal_status_t
+jh_hal_pwm_freq_set_inverted_locked(Channel *channel, bool inverted,
+                                    hal_mutex_t *mutex_storage, Apply apply) {
+  if (channel == nullptr) {
+    return HAL_EINVAL;
+  }
+  hal_mutex_t mutex = jh_hal_mutex_try_create_once(mutex_storage);
+  if (mutex == nullptr) {
+    return HAL_ENOMEM;
+  }
+  hal_mutex_lock(mutex);
+  hal_status_t status = channel->in_use != 0 ? HAL_OK : HAL_EINVAL;
+  if (status == HAL_OK && (channel->inverted != 0) != inverted) {
+    status = apply(channel, inverted);
+    if (status == HAL_OK) {
+      channel->inverted = inverted ? 1 : 0;
+    }
+  }
+  hal_mutex_unlock(mutex);
+  return status;
+}
+
+/* hal_pwm_freq_get_inverted() for the same channel layout. */
+template <typename Channel>
+hal_status_t jh_hal_pwm_freq_get_inverted_locked(const Channel *channel,
+                                                 bool *inverted,
+                                                 hal_mutex_t *mutex_storage) {
+  if (channel == nullptr || inverted == nullptr) {
+    return HAL_EINVAL;
+  }
+  hal_mutex_t mutex = jh_hal_mutex_try_create_once(mutex_storage);
+  if (mutex == nullptr) {
+    return HAL_ENOMEM;
+  }
+  hal_mutex_lock(mutex);
+  const hal_status_t status = channel->in_use != 0 ? HAL_OK : HAL_EINVAL;
+  if (status == HAL_OK) {
+    *inverted = channel->inverted != 0;
+  }
+  hal_mutex_unlock(mutex);
+  return status;
+}
+
 static inline hal_pwm_freq_channel_t
 jh_hal_pwm_freq_create_compat(uint8_t pin, uint32_t frequency_hz,
                               uint32_t resolution) {

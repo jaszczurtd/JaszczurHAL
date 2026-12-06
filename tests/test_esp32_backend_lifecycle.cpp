@@ -1,5 +1,6 @@
 // Runs the ESP32 I2C target, LEDC, RMT and fault backends against a fake
-// ESP-IDF that records driver calls and schedules FreeRTOS tasks on demand.
+// ESP-IDF that records driver calls, GPIO matrix routes and schedules
+// FreeRTOS tasks on demand.
 
 #include "esp_idf_fake.h"
 
@@ -9,6 +10,8 @@
 #include "hal/i2c/hal_i2c_slave.h"
 #include "hal/impl/esp32/jh_esp32_fault.h"
 #include "hal/impl/esp32/jh_esp32_ledc.h"
+#include "soc/gpio_sig_map.h"
+#include "soc/soc_caps.h"
 #include "utils/unity.h"
 
 #include <functional>
@@ -232,11 +235,13 @@ static void test_ledc_full_scale_holds_the_output_high(void) {
   TEST_ASSERT_EQUAL_UINT32(
       0u, (uint32_t)fake_idf::count_calls("ledc_set_duty_and_update"));
 
+  const size_t stops = fake_idf::count_calls("ledc_stop");
   TEST_ASSERT_TRUE(jh_esp32_ledc_write(channel, 255u));
   TEST_ASSERT_FALSE(fake_idf::ledc_channel(index).running);
   TEST_ASSERT_EQUAL_UINT32(1u, fake_idf::ledc_channel(index).idle_level);
   TEST_ASSERT_TRUE(jh_esp32_ledc_write(channel, 255u));
-  TEST_ASSERT_EQUAL_UINT32(1u, (uint32_t)fake_idf::count_calls("ledc_stop"));
+  TEST_ASSERT_EQUAL_UINT32(
+      1u, (uint32_t)(fake_idf::count_calls("ledc_stop") - stops));
 
   TEST_ASSERT_TRUE(jh_esp32_ledc_write(channel, 64u));
   TEST_ASSERT_TRUE(fake_idf::ledc_channel(index).running);
@@ -331,6 +336,118 @@ static void test_pwm_freq_set_frequency_retunes_only_an_unshared_timer(void) {
   TEST_ASSERT_EQUAL(HAL_EINVAL, hal_pwm_freq_set_frequency(channel, 1000u));
   TEST_ASSERT_EQUAL_UINT32(0u, hal_pwm_freq_get_period_ns(channel));
   fake_idf::clear_calls();
+}
+
+/* The inversion lives in the GPIO matrix route of the LEDC channel: it is
+ * part of the first configuration and a later change routes the same signal
+ * again. A new channel on the pin starts plain. */
+static void test_pwm_freq_inversion_follows_the_channel_route(void) {
+  hal_pwm_freq_channel_t channel = hal_pwm_freq_create(kPwmPin, 1000u, 100u);
+  TEST_ASSERT_NOT_NULL(channel);
+  bool inverted = false;
+  TEST_ASSERT_EQUAL(HAL_OK, hal_pwm_freq_set_inverted(channel, true));
+  TEST_ASSERT_FALSE(fake_idf::gpio_route(kPwmPin).routed);
+  TEST_ASSERT_EQUAL(HAL_OK, hal_pwm_freq_get_inverted(channel, &inverted));
+  TEST_ASSERT_TRUE(inverted);
+
+  hal_pwm_freq_write(channel, 50);
+  const int index = ledc_channel_index();
+  TEST_ASSERT_TRUE(index >= 0);
+  const fake_idf::GpioRoute route = fake_idf::gpio_route(kPwmPin);
+  TEST_ASSERT_TRUE(route.inverted);
+  TEST_ASSERT_EQUAL_UINT32((uint32_t)(LEDC_LS_SIG_OUT0_IDX + index),
+                           route.signal);
+
+  TEST_ASSERT_EQUAL(HAL_OK, hal_pwm_freq_set_inverted(channel, false));
+  TEST_ASSERT_FALSE(fake_idf::gpio_route(kPwmPin).inverted);
+  TEST_ASSERT_EQUAL_UINT32(route.signal, fake_idf::gpio_route(kPwmPin).signal);
+  TEST_ASSERT_EQUAL(HAL_OK, hal_pwm_freq_set_inverted(channel, false));
+  TEST_ASSERT_EQUAL_UINT32(
+      1u, (uint32_t)fake_idf::count_calls("esp_rom_gpio_connect_out_signal"));
+  TEST_ASSERT_TRUE(fake_idf::ledc_channel(index).running);
+
+  TEST_ASSERT_EQUAL(HAL_OK, hal_pwm_freq_set_inverted(channel, true));
+  hal_pwm_freq_destroy(channel);
+  TEST_ASSERT_EQUAL(HAL_EINVAL, hal_pwm_freq_set_inverted(channel, false));
+  TEST_ASSERT_EQUAL(HAL_EINVAL, hal_pwm_freq_get_inverted(channel, &inverted));
+  TEST_ASSERT_EQUAL(HAL_EINVAL, hal_pwm_freq_set_inverted(nullptr, true));
+
+  channel = hal_pwm_freq_create(kPwmPin, 1000u, 100u);
+  TEST_ASSERT_NOT_NULL(channel);
+  TEST_ASSERT_EQUAL(HAL_EINVAL, hal_pwm_freq_get_inverted(channel, nullptr));
+  TEST_ASSERT_EQUAL(HAL_OK, hal_pwm_freq_get_inverted(channel, &inverted));
+  TEST_ASSERT_FALSE(inverted);
+  hal_pwm_freq_write(channel, 50);
+  TEST_ASSERT_FALSE(fake_idf::gpio_route(kPwmPin).inverted);
+  hal_pwm_freq_destroy(channel);
+}
+
+/* ledc_channel_config() routes the pin before the first duty applies, and
+ * until then the pin shows the idle level of the channel. Full scale starts
+ * at its own level and is configured near full rather than at zero duty;
+ * any other first duty starts at the zero-duty level. */
+static void test_pwm_freq_first_write_starts_at_the_right_idle_level(void) {
+  hal_pwm_freq_channel_t channel = hal_pwm_freq_create(kPwmPin, 1000u, 100u);
+  TEST_ASSERT_NOT_NULL(channel);
+  TEST_ASSERT_EQUAL(HAL_OK, hal_pwm_freq_set_inverted(channel, true));
+  hal_pwm_freq_write(channel, 100);
+  int index = ledc_channel_index();
+  TEST_ASSERT_TRUE(index >= 0);
+  fake_idf::LedcChannel ledc = fake_idf::ledc_channel(index);
+  TEST_ASSERT_EQUAL_UINT32(1u, ledc.idle_level_at_config);
+  TEST_ASSERT_TRUE(ledc.duty > 0u);
+  TEST_ASSERT_EQUAL_UINT32(1u, ledc.idle_level);
+  TEST_ASSERT_FALSE(ledc.running);
+  TEST_ASSERT_TRUE(fake_idf::gpio_route(kPwmPin).inverted);
+  hal_pwm_freq_destroy(channel);
+
+  channel = hal_pwm_freq_create(kPwmPin, 1000u, 100u);
+  TEST_ASSERT_NOT_NULL(channel);
+  TEST_ASSERT_EQUAL(HAL_OK, hal_pwm_freq_set_inverted(channel, true));
+  hal_pwm_freq_write(channel, 50);
+  index = ledc_channel_index();
+  TEST_ASSERT_TRUE(index >= 0);
+  ledc = fake_idf::ledc_channel(index);
+  TEST_ASSERT_EQUAL_UINT32(0u, ledc.idle_level_at_config);
+  TEST_ASSERT_TRUE(ledc.running);
+  hal_pwm_freq_destroy(channel);
+}
+
+/* 100 kHz with a resolution of 1: the timer has 1 bit, and the configured
+ * duty of full scale is 2, the whole period. The waveform ledc_channel_config()
+ * enables before the stop is at the full-scale level throughout, so an
+ * inverted output never shows its other level. */
+static void
+test_pwm_freq_first_full_scale_configures_a_constant_waveform(void) {
+  hal_pwm_freq_channel_t channel = hal_pwm_freq_create(kPwmPin, 100000u, 1u);
+  TEST_ASSERT_NOT_NULL(channel);
+  TEST_ASSERT_EQUAL(HAL_OK, hal_pwm_freq_set_inverted(channel, true));
+  hal_pwm_freq_write(channel, 1);
+  const int index = ledc_channel_index();
+  TEST_ASSERT_TRUE(index >= 0);
+  const fake_idf::LedcChannel ledc = fake_idf::ledc_channel(index);
+  TEST_ASSERT_EQUAL_UINT32(1u, ledc.idle_level_at_config);
+  TEST_ASSERT_EQUAL_UINT32(2u, ledc.duty);
+  TEST_ASSERT_EQUAL_UINT32(1u, ledc.idle_level);
+  TEST_ASSERT_FALSE(ledc.running);
+  TEST_ASSERT_TRUE(fake_idf::gpio_route(kPwmPin).inverted);
+  hal_pwm_freq_destroy(channel);
+}
+
+/* A timer at the widest resolution of the chip has no duty for a constant
+ * full scale, so a channel stays one bit below it. */
+static void test_ledc_resolution_stays_below_the_widest_timer(void) {
+  jh_esp32_ledc_channel_t *channel =
+      jh_esp32_ledc_acquire(kPwmPin, 1000u, 65535u);
+  TEST_ASSERT_NOT_NULL(channel);
+  TEST_ASSERT_TRUE(jh_esp32_ledc_write(channel, 65535u));
+  const int index = ledc_channel_index();
+  TEST_ASSERT_TRUE(index >= 0);
+  const uint32_t bits = fake_idf::ledc_timer_resolution(0);
+  TEST_ASSERT_EQUAL_UINT32(SOC_LEDC_TIMER_BIT_WIDTH - 1u, bits);
+  TEST_ASSERT_EQUAL_UINT32(UINT32_C(1) << bits,
+                           fake_idf::ledc_channel(index).duty);
+  TEST_ASSERT_TRUE(jh_esp32_ledc_release(channel));
 }
 
 static void test_pwm_freq_failed_destroy_keeps_the_channel(void) {
@@ -428,6 +545,10 @@ int main(void) {
   RUN_GUARDED(test_ledc_failed_release_keeps_the_channel_owned);
   RUN_GUARDED(test_pwm_resolution_change_waits_for_a_clean_release);
   RUN_GUARDED(test_pwm_freq_set_frequency_retunes_only_an_unshared_timer);
+  RUN_GUARDED(test_pwm_freq_inversion_follows_the_channel_route);
+  RUN_GUARDED(test_pwm_freq_first_write_starts_at_the_right_idle_level);
+  RUN_GUARDED(test_pwm_freq_first_full_scale_configures_a_constant_waveform);
+  RUN_GUARDED(test_ledc_resolution_stays_below_the_widest_timer);
   RUN_GUARDED(test_pwm_freq_failed_destroy_keeps_the_channel);
   RUN_GUARDED(test_rmt_failed_channel_delete_keeps_the_handle_for_retry);
   RUN_GUARDED(test_rmt_failed_encoder_delete_keeps_the_encoder_for_retry);

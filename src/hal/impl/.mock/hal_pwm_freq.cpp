@@ -15,6 +15,7 @@ struct hal_pwm_freq_channel_impl_s {
   int last_value;
   int in_use;
   int running;
+  int inverted;
 };
 
 static hal_pwm_freq_channel_impl_t s_pool[HAL_PWM_FREQ_MAX_CHANNELS];
@@ -87,6 +88,24 @@ uint32_t hal_pwm_freq_get_period_ns(hal_pwm_freq_channel_t ch) {
   }
   return (uint32_t)((UINT64_C(1000000000) + ch->frequency_hz / 2u) /
                     ch->frequency_hz);
+}
+
+hal_status_t hal_pwm_freq_set_inverted(hal_pwm_freq_channel_t ch,
+                                       bool inverted) {
+  if (!ch || ch->in_use == 0) {
+    return HAL_EINVAL;
+  }
+  ch->inverted = inverted ? 1 : 0;
+  return HAL_OK;
+}
+
+hal_status_t hal_pwm_freq_get_inverted(hal_pwm_freq_channel_t ch,
+                                       bool *inverted) {
+  if (!ch || ch->in_use == 0 || !inverted) {
+    return HAL_EINVAL;
+  }
+  *inverted = ch->inverted != 0;
+  return HAL_OK;
 }
 
 void hal_pwm_freq_stop(hal_pwm_freq_channel_t ch) {

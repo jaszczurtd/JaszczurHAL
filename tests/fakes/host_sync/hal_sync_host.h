@@ -12,6 +12,13 @@ extern "C" {
  * and its lock. The hook may lock the same mutex. */
 void hal_sync_host_before_next_lock(void (*hook)(void));
 
+/* hal_critical_section_enter() calls not yet left. */
+int hal_sync_host_critical_depth(void);
+
+/* Runs hook once when the outermost critical section ends, as an interrupt
+ * that arrived inside it would run. */
+void hal_sync_host_after_critical(void (*hook)(void));
+
 #ifdef __cplusplus
 }
 #endif

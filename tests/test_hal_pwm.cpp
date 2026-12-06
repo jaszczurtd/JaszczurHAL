@@ -91,6 +91,42 @@ void test_pwm_freq_mock_failure_is_reported_once_and_changes_nothing(void) {
   hal_pwm_freq_destroy(ch);
 }
 
+/* Each channel keeps its own polarity; a new channel starts plain, also in a
+ * pool slot that an inverted channel used before. */
+void test_pwm_freq_inversion_is_per_channel_and_starts_plain(void) {
+  hal_pwm_freq_channel_t a = hal_pwm_freq_create(9u, 200u, 2047u);
+  hal_pwm_freq_channel_t b = hal_pwm_freq_create(10u, 200u, 2047u);
+  TEST_ASSERT_NOT_NULL(a);
+  TEST_ASSERT_NOT_NULL(b);
+  bool inverted = true;
+  TEST_ASSERT_EQUAL(HAL_OK, hal_pwm_freq_get_inverted(a, &inverted));
+  TEST_ASSERT_FALSE(inverted);
+
+  TEST_ASSERT_EQUAL(HAL_OK, hal_pwm_freq_set_inverted(a, true));
+  TEST_ASSERT_EQUAL(HAL_OK, hal_pwm_freq_get_inverted(a, &inverted));
+  TEST_ASSERT_TRUE(inverted);
+  TEST_ASSERT_EQUAL(HAL_OK, hal_pwm_freq_get_inverted(b, &inverted));
+  TEST_ASSERT_FALSE(inverted);
+  TEST_ASSERT_EQUAL(HAL_OK, hal_pwm_freq_set_inverted(a, false));
+  TEST_ASSERT_EQUAL(HAL_OK, hal_pwm_freq_get_inverted(a, &inverted));
+  TEST_ASSERT_FALSE(inverted);
+
+  TEST_ASSERT_EQUAL(HAL_OK, hal_pwm_freq_set_inverted(a, true));
+  hal_pwm_freq_destroy(a);
+  TEST_ASSERT_EQUAL(HAL_EINVAL, hal_pwm_freq_set_inverted(a, false));
+  TEST_ASSERT_EQUAL(HAL_EINVAL, hal_pwm_freq_get_inverted(a, &inverted));
+  a = hal_pwm_freq_create(9u, 200u, 2047u);
+  TEST_ASSERT_NOT_NULL(a);
+  TEST_ASSERT_EQUAL(HAL_OK, hal_pwm_freq_get_inverted(a, &inverted));
+  TEST_ASSERT_FALSE(inverted);
+
+  TEST_ASSERT_EQUAL(HAL_EINVAL, hal_pwm_freq_set_inverted(NULL, true));
+  TEST_ASSERT_EQUAL(HAL_EINVAL, hal_pwm_freq_get_inverted(NULL, &inverted));
+  TEST_ASSERT_EQUAL(HAL_EINVAL, hal_pwm_freq_get_inverted(a, NULL));
+  hal_pwm_freq_destroy(a);
+  hal_pwm_freq_destroy(b);
+}
+
 int main(void) {
   UNITY_BEGIN();
   RUN_TEST(test_default_resolution);
@@ -104,5 +140,6 @@ int main(void) {
   RUN_TEST(test_pwm_freq_set_frequency_keeps_the_channel_and_its_duty);
   RUN_TEST(test_pwm_freq_set_frequency_rejects_invalid_requests);
   RUN_TEST(test_pwm_freq_mock_failure_is_reported_once_and_changes_nothing);
+  RUN_TEST(test_pwm_freq_inversion_is_per_channel_and_starts_plain);
   return UNITY_END();
 }

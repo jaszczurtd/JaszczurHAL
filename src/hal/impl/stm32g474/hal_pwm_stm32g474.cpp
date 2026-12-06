@@ -2,6 +2,7 @@
 #if HAL_TARGET_IS_STM32G474
 
 #include "hal/core/hal_array.h"
+#include "hal/system/hal_sync.h"
 #include "hal_pwm_stm32g474.h"
 #include "port/stm32g474_gpio_af.h"
 #include "port/stm32g474_regs.h"
@@ -166,25 +167,76 @@ static uint32_t ccer_shift(uint8_t channel) {
   return (uint32_t)(channel - 1u) * 4u;
 }
 
+/* CCxP of the channel field: 1 makes the output active low. */
+static uint32_t ccer_polarity_bit(uint8_t channel) {
+  return 2u << ccer_shift(channel);
+}
+
+static uint32_t ccer_address(uint32_t base) { return base + 0x20u; }
+
+/* CCER holds all channels of the timer, and the PWM audio DMA error
+ * interrupt disables its output there. Interrupts stay off from the read to
+ * the write, so a change the interrupt makes is not written back. */
+static void update_ccer(uint32_t base, uint32_t clear, uint32_t set) {
+  hal_critical_section_enter();
+  JH_REG32_WR(ccer_address(base),
+              (JH_REG32_RD(ccer_address(base)) & ~clear) | set);
+  hal_critical_section_exit();
+}
+
+/* Enables the output with its polarity bit as it is; the complementary
+ * output stays off. */
 static void enable_channel(uint32_t base, uint8_t channel) {
   const uint32_t shift = ccer_shift(channel);
-  TIM_CCER_REG(base) = (TIM_CCER_REG(base) & ~(0xFu << shift)) | (1u << shift);
+  update_ccer(base, (0xFu << shift) & ~ccer_polarity_bit(channel), 1u << shift);
+}
+
+/* CCER is not preloaded, so an enabled output follows at once. */
+static void set_channel_polarity(uint32_t base, uint8_t channel,
+                                 bool inverted) {
+  const uint32_t bit = ccer_polarity_bit(channel);
+  update_ccer(base, inverted ? 0u : bit, inverted ? bit : 0u);
 }
 
 static void disable_channel(uint32_t base, uint8_t channel) {
-  TIM_CCER_REG(base) &= ~(1u << ccer_shift(channel));
+  update_ccer(base, 1u << ccer_shift(channel), 0u);
+}
+
+/* No output of the timer enabled (CCxE, CCxNE) and no update DMA: an update
+ * event disturbs no other user. */
+static bool timer_is_idle(uint32_t base) {
+  return (JH_REG32_RD(ccer_address(base)) & 0x5555u) == 0u &&
+         (TIM_DIER(base) & TIM_DIER_UDE) == 0u;
+}
+
+/* CCR1..CCR4 follow each other from offset 0x34. */
+static uint32_t ccr_address(uint32_t base, uint8_t channel) {
+  return base + 0x34u + (uint32_t)(channel - 1u) * 4u;
 }
 
 static void write_ccr(uint32_t base, uint8_t channel, uint32_t compare) {
+  JH_REG32(ccr_address(base, channel)) = compare;
+}
+
+static uint32_t compare_preload_bit(uint8_t channel) {
   if (channel == 1u) {
-    TIM_CCR1(base) = compare;
-  } else if (channel == 2u) {
-    TIM_CCR2(base) = compare;
-  } else if (channel == 3u) {
-    TIM_CCR3(base) = compare;
-  } else if (channel == 4u) {
-    TIM_CCR4(base) = compare;
+    return TIM_CCMR1_OC1PE;
   }
+  if (channel == 2u) {
+    return TIM_CCMR1_OC2PE;
+  }
+  return channel == 3u ? TIM_CCMR2_OC3PE : TIM_CCMR2_OC4PE;
+}
+
+/* CCR is preloaded, so a write waits for the next update event. With the
+ * preload off for this one write the compare value applies at once. */
+static void write_ccr_now(uint32_t base, uint8_t channel, uint32_t compare) {
+  volatile uint32_t &ccmr =
+      channel <= 2u ? TIM_CCMR1_REG(base) : TIM_CCMR2_REG(base);
+  const uint32_t preload = compare_preload_bit(channel);
+  ccmr &= ~preload;
+  JH_REG32_WR(ccr_address(base, channel), compare);
+  ccmr |= preload;
 }
 
 static bool configure_hw(const PwmPinMap &map, uint32_t frequency_hz,
@@ -251,6 +303,17 @@ static void retune_hw(const PwmPinMap &map, uint32_t frequency_hz,
 }
 #endif
 
+/* Longest timer period whose full-duty compare value, the period itself,
+ * fits the compare register: 16 bits on every timer except TIM2. */
+static uint32_t full_duty_period_limit(uint8_t timer) {
+#ifdef JH_STM32G474_HW
+  return kTimerHw[timer].base == TIM2_BASE ? kMaxPeriodTicks : 0xFFFFu;
+#else
+  (void)timer;
+  return kMaxPeriodTicks;
+#endif
+}
+
 static bool valid_period(uint32_t period_ticks) {
   return period_ticks > 0u && period_ticks <= kMaxPeriodTicks;
 }
@@ -292,11 +355,12 @@ static bool period_is_too_fast(uint32_t clock_hz, uint32_t frequency_hz,
 }
 
 /* Timer period for a frequency channel: the requested resolution scaled by
- * powers of two until the prescaler can reach the frequency. */
+ * powers of two until the prescaler can reach the frequency and full duty
+ * has a compare value (max_ticks). */
 static bool frequency_period(uint32_t clock_hz, uint32_t frequency_hz,
                              uint32_t requested_period_ticks,
-                             uint32_t *period_ticks, uint8_t *left_shift,
-                             uint8_t *right_shift) {
+                             uint32_t max_ticks, uint32_t *period_ticks,
+                             uint8_t *left_shift, uint8_t *right_shift) {
   uint32_t ticks = requested_period_ticks;
   uint8_t lshift = 0u;
   uint8_t rshift = 0u;
@@ -310,6 +374,15 @@ static bool frequency_period(uint32_t clock_hz, uint32_t frequency_hz,
   while (period_is_too_fast(clock_hz, frequency_hz, ticks) && ticks > 1u) {
     ticks /= 2u;
     rshift++;
+  }
+
+  while (ticks > max_ticks) {
+    ticks /= 2u;
+    if (lshift > 0u) {
+      lshift--;
+    } else {
+      rshift++;
+    }
   }
 
   if (!period_can_reach_frequency(clock_hz, frequency_hz, ticks)) {
@@ -349,6 +422,14 @@ bool jh_stm32_pwm_prepare_pin(uint8_t pin, uint32_t frequency_hz,
     configure_channel_mode(kTimerHw[map->timer].base, map->channel);
 #endif
   }
+#ifdef JH_STM32G474_HW
+  /* A new user starts with a plain output, whatever an earlier user of the
+   * channel left. A channel held by a frequency channel keeps its polarity:
+   * another pin of the same timer channel shares that output stage. */
+  if ((state.frequency_mask & channel_bit(map->channel)) == 0u) {
+    set_channel_polarity(kTimerHw[map->timer].base, map->channel, false);
+  }
+#endif
 
   state.channel_mask |= channel_bit(map->channel);
   out->pin = map->pin;
@@ -386,7 +467,8 @@ hal_status_t jh_stm32_pwm_set_frequency(jh_stm32_pwm_channel_desc *ch,
   uint8_t lshift = 0u;
   uint8_t rshift = 0u;
   if (!frequency_period(clock_hz, frequency_hz, requested_period_ticks,
-                        &period_ticks, &lshift, &rshift) ||
+                        full_duty_period_limit(ch->timer), &period_ticks,
+                        &lshift, &rshift) ||
       !direct_period_can_reach_frequency(clock_hz, frequency_hz,
                                          period_ticks)) {
     return HAL_EINVAL;
@@ -462,8 +544,9 @@ hal_status_t jh_stm32_pwm_prepare_frequency_pin(
   uint8_t lshift = 0u;
   uint8_t rshift = 0u;
   if (!frequency_period(timer_clock_hz(map->timer), frequency_hz,
-                        requested_period_ticks, &period_ticks, &lshift,
-                        &rshift)) {
+                        requested_period_ticks,
+                        full_duty_period_limit(map->timer), &period_ticks,
+                        &lshift, &rshift)) {
     return HAL_EIO;
   }
 
@@ -485,11 +568,8 @@ hal_status_t jh_stm32_pwm_prepare_frequency_pin(
   return HAL_OK;
 }
 
-void jh_stm32_pwm_write_compare(const jh_stm32_pwm_channel_desc *ch,
-                                uint32_t compare) {
-  if (!ch || !ch->valid) {
-    return;
-  }
+static void store_compare(const jh_stm32_pwm_channel_desc *ch, uint32_t compare,
+                          bool at_once) {
   if (compare > ch->period_ticks) {
     compare = ch->period_ticks;
   }
@@ -499,12 +579,31 @@ void jh_stm32_pwm_write_compare(const jh_stm32_pwm_channel_desc *ch,
   if (compare > 0xFFFFu && timer.base != TIM2_BASE) {
     compare = 0xFFFFu;
   }
-  write_ccr(timer.base, ch->channel, compare);
+  if (at_once) {
+    write_ccr_now(timer.base, ch->channel, compare);
+  } else {
+    write_ccr(timer.base, ch->channel, compare);
+  }
 #else
+  (void)at_once;
   if (ch->pin < 128u) {
     s_host_compare[ch->pin] = compare;
   }
 #endif
+}
+
+void jh_stm32_pwm_write_compare(const jh_stm32_pwm_channel_desc *ch,
+                                uint32_t compare) {
+  if (ch && ch->valid) {
+    store_compare(ch, compare, false);
+  }
+}
+
+void jh_stm32_pwm_load_compare(const jh_stm32_pwm_channel_desc *ch,
+                               uint32_t compare) {
+  if (ch && ch->valid) {
+    store_compare(ch, compare, true);
+  }
 }
 
 void jh_stm32_pwm_start_output(const jh_stm32_pwm_channel_desc *ch) {
@@ -519,11 +618,31 @@ void jh_stm32_pwm_start_output(const jh_stm32_pwm_channel_desc *ch) {
   }
   const TimerHw &timer = kTimerHw[ch->timer];
   jh_stm32g474_gpio_set_af(map->pin, map->af);
+  /* Prescaler and period wait in their preload registers for an update
+   * event, and a timer without outputs may not have had one since a
+   * frequency change. An idle timer gets one now (EGR offset 0x14), so the
+   * first period already has the timing of the compare value. */
+  if (timer_is_idle(timer.base)) {
+    JH_REG32_WR(timer.base + 0x14u, TIM_EGR_UG);
+  }
   enable_channel(timer.base, ch->channel);
   if (timer.has_bdtr) {
     TIM_BDTR(timer.base) |= TIM_BDTR_MOE;
   }
   TIM_CR1(timer.base) |= TIM_CR1_CEN;
+#endif
+}
+
+void jh_stm32_pwm_set_inverted(const jh_stm32_pwm_channel_desc *ch,
+                               bool inverted) {
+  if (!ch || !ch->valid) {
+    return;
+  }
+
+#ifdef JH_STM32G474_HW
+  set_channel_polarity(kTimerHw[ch->timer].base, ch->channel, inverted);
+#else
+  (void)inverted;
 #endif
 }
 
@@ -544,18 +663,8 @@ uint32_t jh_stm32_pwm_compare_address(const jh_stm32_pwm_channel_desc *ch) {
   }
 
 #ifdef JH_STM32G474_HW
-  const TimerHw &timer = kTimerHw[ch->timer];
-  if (ch->channel == 1u) {
-    return timer.base + 0x34u;
-  }
-  if (ch->channel == 2u) {
-    return timer.base + 0x38u;
-  }
-  if (ch->channel == 3u) {
-    return timer.base + 0x3Cu;
-  }
-  if (ch->channel == 4u) {
-    return timer.base + 0x40u;
+  if (ch->channel >= 1u && ch->channel <= 4u) {
+    return ccr_address(kTimerHw[ch->timer].base, ch->channel);
   }
 #endif
 

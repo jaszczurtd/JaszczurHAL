@@ -15,6 +15,7 @@
 #include <hardware/gpio.h>
 #include <hardware/pwm.h>
 #include <hardware/sync.h>
+#include <hardware/timer.h>
 #include <string.h>
 
 static hal_mutex_t pwm_mutex = NULL;
@@ -37,6 +38,17 @@ struct hal_pwm_freq_channel_impl_s {
   uint32_t div16;      // programmed clock divider in 1/16 steps
   int last_value;      // last logical duty written, 0 before the first write
   int ratio_scale;     // 1: duty scaled by analogScale/resolution, not shifts
+  int inverted;        // 1: the CSR inversion bit of this output is set
+  int connected;       // 1: the first write routed the pin to the slice
+  // Compare value bookkeeping. A value written to a running slice waits in
+  // the buffer for the next wrap; the first write of the other output needs
+  // the value this output uses until then.
+  uint16_t level;           // compare value written last for this output
+  uint16_t active_level;    // value in use while level waits for its wrap
+  uint16_t write_counter;   // counter right after that write
+  int level_pending;        // 1: level went to a running slice
+  uint64_t write_us;        // time of that write
+  uint64_t write_period_ns; // shortest counter period since that write
 };
 
 namespace {
@@ -44,6 +56,10 @@ namespace {
 // Counter values scanned while waiting for a wrap; bounds the wait when the
 // slice does not count.
 constexpr uint32_t kWrapWaitPolls = 4096u;
+// Shortest counter period for which a microsecond timestamp tells one
+// period from the next: the two cases differ by half a period, the
+// timestamps by up to two microseconds.
+constexpr uint64_t kTimedPeriodNs = 4000u;
 // Largest counter period whose full-scale compare value still fits the
 // 16-bit compare register.
 constexpr uint32_t kMaxCounts = 65535u;
@@ -53,11 +69,12 @@ struct SliceTiming {
   uint16_t pseudoScale;
   uint16_t slowScale;
   float divider;
+  bool ratio; // the period is capped at kMaxCounts: duty scaled by the ratio
 };
 
 // Period and divider for a frequency, as hal_pwm_freq_create() derives them.
 SliceTiming timing_for(uint32_t frequency_hz, uint32_t resolution) {
-  SliceTiming timing = {resolution, 1u, 1u, 0.0f};
+  SliceTiming timing = {resolution, 1u, 1u, 0.0f, false};
   // Scale up until clkdiv fits in [1, 255]
   while (((clock_get_hz(clk_sys) / ((float)timing.analogScale * frequency_hz)) >
           255.0f) &&
@@ -71,6 +88,12 @@ SliceTiming timing_for(uint32_t frequency_hz, uint32_t resolution) {
          (timing.analogScale >= 6u)) {
     timing.slowScale++;
     timing.analogScale /= 2u;
+  }
+  // A longer period has no compare value for full duty: CC must exceed TOP,
+  // and the register has 16 bits.
+  if (timing.analogScale > kMaxCounts) {
+    timing.analogScale = kMaxCounts;
+    timing.ratio = true;
   }
   timing.divider =
       clock_get_hz(clk_sys) / ((float)timing.analogScale * frequency_hz);
@@ -126,6 +149,134 @@ slice_peer(hal_pwm_freq_channel_impl_t *pool, size_t count, uint pin,
   return nullptr;
 }
 
+// Programs the inversion bits of the slice that drives cfg: cfg takes
+// inverted, the other output keeps the polarity of its channel. An output
+// without a channel is plain, as the slice configuration leaves it.
+void set_slice_polarity(hal_pwm_freq_channel_impl_t *pool, size_t count,
+                        const hal_pwm_freq_channel_impl_t *cfg, bool inverted) {
+  const hal_pwm_freq_channel_impl_t *peer =
+      slice_peer(pool, count, cfg->pin, cfg);
+  const bool other = peer != nullptr && peer->inverted != 0;
+  const bool a = pwm_gpio_to_channel(cfg->pin) == PWM_CHAN_A ? inverted : other;
+  const bool b = pwm_gpio_to_channel(cfg->pin) == PWM_CHAN_B ? inverted : other;
+  pwm_set_output_polarity(pwm_gpio_to_slice_num(cfg->pin), a, b);
+}
+
+// Nanoseconds the counter of cfg takes for counts at its divider.
+uint64_t counts_ns(const hal_pwm_freq_channel_impl_t *cfg, uint32_t counts) {
+  return (uint64_t)counts * cfg->div16 * UINT64_C(1000000000) /
+         ((uint64_t)clock_get_hz(clk_sys) * 16u);
+}
+
+// Counter counts in two microseconds plus two: a write needs that much room
+// before the wrap to land in the period the counter shows.
+uint32_t wrap_guard_counts(const hal_pwm_freq_channel_impl_t *cfg) {
+  return (uint32_t)(((uint64_t)clock_get_hz(clk_sys) * 16u) / cfg->div16 /
+                    500000u) +
+         2u;
+}
+
+// Waits for a wrap that is due within guard counts of a counter period of
+// counts. Interrupts are off.
+void keep_clear_of_wrap(uint slice, uint32_t counts, uint32_t guard) {
+  uint16_t counter = pwm_get_counter(slice);
+  if ((counts - 1u) - (uint32_t)counter <= guard) {
+    for (uint32_t poll = 0u; poll < kWrapWaitPolls; ++poll) {
+      const uint16_t now = pwm_get_counter(slice);
+      if (now < counter) {
+        break;
+      }
+      counter = now;
+    }
+  }
+}
+
+// True when the output of cfg uses the compare value written last. A value
+// written to a running slice waits for the next wrap. Interrupts are off.
+bool level_in_use(const hal_pwm_freq_channel_impl_t *cfg, uint slice) {
+  if (cfg->level_pending == 0) {
+    return true;
+  }
+  const uint16_t counter = pwm_get_counter(slice);
+  if (counter < cfg->write_counter) {
+    return true; // the counter wrapped since the write
+  }
+  // The counter is in the period of the write, or a whole period or more
+  // later. Without a wrap the time since the write is what the counter
+  // covered; with one it is at least a period more.
+  const uint64_t covered_ns =
+      counts_ns(cfg, (uint32_t)(counter - cfg->write_counter));
+  if (cfg->write_period_ns >= kTimedPeriodNs) {
+    const uint64_t elapsed_ns = (time_us_64() - cfg->write_us) * 1000u;
+    return elapsed_ns > covered_ns + cfg->write_period_ns / 2u;
+  }
+  // A period this short is below the resolution of the timestamps: wait
+  // until a whole period has passed for certain.
+  const uint64_t due_us = cfg->write_us + cfg->write_period_ns / 1000u + 2u;
+  for (uint32_t poll = 0u; poll < kWrapWaitPolls && time_us_64() < due_us;
+       ++poll) {
+    (void)pwm_get_counter(slice);
+  }
+  return true;
+}
+
+// Records a compare value written to a stopped slice: it is in use at once.
+void note_level_in_use(hal_pwm_freq_channel_impl_t *cfg, uint16_t level) {
+  cfg->level = level;
+  cfg->active_level = level;
+  cfg->level_pending = 0;
+}
+
+// Before a compare write to the running slice of cfg: keeps the write away
+// from the wrap and moves on the value in use. Interrupts are off.
+void prepare_running_write(hal_pwm_freq_channel_impl_t *cfg, uint slice,
+                           uint32_t counts) {
+  keep_clear_of_wrap(slice, counts, wrap_guard_counts(cfg));
+  if (level_in_use(cfg, slice)) {
+    note_level_in_use(cfg, cfg->level);
+  }
+}
+
+// After a compare write to a running slice: level waits for the wrap of a
+// counter period no longer than period_ns. Interrupts are off.
+void note_running_write(hal_pwm_freq_channel_impl_t *cfg, uint slice,
+                        uint16_t level, uint64_t period_ns) {
+  cfg->level = level;
+  cfg->write_counter = pwm_get_counter(slice);
+  cfg->write_us = time_us_64();
+  if (cfg->level_pending == 0 || period_ns < cfg->write_period_ns) {
+    cfg->write_period_ns = period_ns;
+  }
+  cfg->level_pending = 1;
+}
+
+// Writes a duty to the running slice of a started channel; it takes effect
+// at the next wrap.
+void write_running_level(hal_pwm_freq_channel_impl_t *cfg, uint16_t level) {
+  const uint slice = pwm_gpio_to_slice_num(cfg->pin);
+  const uint32_t irq_state = save_and_disable_interrupts();
+  prepare_running_write(cfg, slice, cfg->analogScale);
+  pwm_set_gpio_level(cfg->pin, level);
+  note_running_write(cfg, slice, level, counts_ns(cfg, cfg->analogScale));
+  restore_interrupts(irq_state);
+}
+
+// Channel, other than self, that holds the slice output of pin.
+const hal_pwm_freq_channel_impl_t *
+output_holder(const hal_pwm_freq_channel_impl_t *pool, size_t count, uint pin,
+              const hal_pwm_freq_channel_impl_t *self) {
+  const uint slice = pwm_gpio_to_slice_num(pin);
+  const uint channel = pwm_gpio_to_channel(pin);
+  for (size_t i = 0u; i < count; ++i) {
+    if (&pool[i] != self && pool[i].in_use != 0 &&
+        pwm_gpio_to_slice_num(pool[i].pin) == slice &&
+        pwm_gpio_to_channel(pool[i].pin) == channel) {
+      return &pool[i];
+    }
+  }
+  return nullptr;
+}
+
 // Duty scaling for a counter period of counts: a shift when the period is the
 // resolution times a power of two, the ratio otherwise.
 void set_period(hal_pwm_freq_channel_impl_t *cfg, uint32_t counts) {
@@ -141,28 +292,38 @@ void set_period(hal_pwm_freq_channel_impl_t *cfg, uint32_t counts) {
   }
 }
 
+// Duty scaling of a new divider and period from timing_for().
+void apply_timing(hal_pwm_freq_channel_impl_t *cfg, const SliceTiming &timing) {
+  if (timing.ratio) {
+    set_period(cfg, timing.analogScale);
+    return;
+  }
+  cfg->analogScale = timing.analogScale;
+  cfg->pseudoScale = timing.pseudoScale;
+  cfg->slowScale = timing.slowScale;
+  cfg->ratio_scale = 0;
+}
+
 // Writes the period and the compare value so that both are latched by the
 // same counter wrap. TOP and CC are double-buffered; a wrap between the two
-// writes would run one period with a mismatched pair.
-void write_period_and_level(uint slice, uint pin, uint32_t old_counts,
-                            uint32_t counts_per_2us, uint16_t wrap,
-                            uint16_t level, bool running) {
+// writes would run one period with a mismatched pair. cfg already has the
+// new period; old_counts is the one the counter runs.
+void write_period_and_level(hal_pwm_freq_channel_impl_t *cfg,
+                            uint32_t old_counts, uint16_t level, bool running) {
+  const uint slice = pwm_gpio_to_slice_num(cfg->pin);
   const uint32_t irq_state = save_and_disable_interrupts();
   if (running) {
-    const uint32_t guard = counts_per_2us + 2u;
-    uint16_t counter = pwm_get_counter(slice);
-    if ((old_counts - 1u) - (uint32_t)counter <= guard) {
-      for (uint32_t poll = 0u; poll < kWrapWaitPolls; ++poll) {
-        const uint16_t now = pwm_get_counter(slice);
-        if (now < counter) {
-          break;
-        }
-        counter = now;
-      }
-    }
+    prepare_running_write(cfg, slice, old_counts);
   }
-  pwm_set_wrap(slice, wrap);
-  pwm_set_gpio_level(pin, level);
+  pwm_set_wrap(slice, (uint16_t)(cfg->analogScale - 1u));
+  pwm_set_gpio_level(cfg->pin, level);
+  if (running) {
+    const uint32_t shorter =
+        old_counts < cfg->analogScale ? old_counts : cfg->analogScale;
+    note_running_write(cfg, slice, level, counts_ns(cfg, shorter));
+  } else {
+    note_level_in_use(cfg, level);
+  }
   restore_interrupts(irq_state);
 }
 
@@ -185,13 +346,16 @@ hal_status_t jh_hal_pwm_freq_try_create(uint8_t pin, uint32_t frequency_hz,
   }
 
   // The two outputs of a slice share its counter. An output takes one
-  // channel, and a second channel joins only at the frequency the slice
-  // already has: anything else would retime the channel that runs there.
+  // channel, whichever of its pins asks, and a second channel joins only at
+  // the frequency the slice already has: anything else would retime the
+  // channel that runs there.
+  if (output_holder(s_pool, COUNTOF(s_pool), pin, cfg) != nullptr) {
+    hal_mutex_unlock(pwm_mutex);
+    return HAL_EBUSY;
+  }
   const hal_pwm_freq_channel_impl_t *peer =
       slice_peer(s_pool, COUNTOF(s_pool), pin, cfg);
-  if (peer != nullptr &&
-      (pwm_gpio_to_channel(peer->pin) == pwm_gpio_to_channel(pin) ||
-       peer->frequency_hz != frequency_hz)) {
+  if (peer != nullptr && peer->frequency_hz != frequency_hz) {
     hal_mutex_unlock(pwm_mutex);
     return HAL_EBUSY;
   }
@@ -215,22 +379,25 @@ hal_status_t jh_hal_pwm_freq_try_create(uint8_t pin, uint32_t frequency_hz,
       set_period(cfg, peer->analogScale);
     }
     pwm_set_gpio_level(cfg->pin, 0u);
+    note_level_in_use(cfg, 0u);
+    // A channel destroyed on this output may have left it inverted.
+    set_slice_polarity(s_pool, COUNTOF(s_pool), cfg, false);
   } else {
     const SliceTiming timing = timing_for(frequency_hz, resolution);
-    cfg->analogScale = timing.analogScale;
-    cfg->pseudoScale = timing.pseudoScale;
-    cfg->slowScale = timing.slowScale;
+    apply_timing(cfg, timing);
 
     pwm_config c = pwm_get_default_config();
     pwm_config_set_clkdiv(&c, timing.divider);
     pwm_config_set_wrap(&c, cfg->analogScale - 1u);
     cfg->div16 = c.div;
 
+    // The default configuration leaves both outputs plain.
     // Configure slice but do NOT start yet - prevents glitch on pins
     // with inverted logic (0% duty = actuator ON).  The slice and GPIO
     // function are enabled on the first hal_pwm_freq_write() call,
     // after the correct duty-cycle level has been set.
     pwm_init(pwm_gpio_to_slice_num(cfg->pin), &c, false);
+    note_level_in_use(cfg, 0u);
   }
 
   hal_mutex_unlock(pwm_mutex);
@@ -259,10 +426,44 @@ void hal_pwm_freq_write(hal_pwm_freq_channel_t ch, int value) {
 
   hal_mutex_lock(pwm_mutex);
   cfg->last_value = value;
-  pwm_set_gpio_level(cfg->pin, level_for(cfg, value));
-  if (!cfg->started) {
-    gpio_set_function(cfg->pin, GPIO_FUNC_PWM);
-    pwm_set_enabled(pwm_gpio_to_slice_num(cfg->pin), true);
+  const uint16_t level = level_for(cfg, value);
+  if (cfg->started) {
+    write_running_level(cfg, level);
+  } else {
+    // The compare register takes a write at the next wrap of a running slice
+    // and at once on a stopped one. A slice that runs for the other channel
+    // stops for these few cycles, so the pin starts with the written duty
+    // instead of the old compare value for the rest of the period. Stopping
+    // makes the whole register active, both outputs, so first it gets the
+    // value the other output uses now. A value written for that output in
+    // this period goes back in afterwards and still waits for the wrap.
+    const uint slice = pwm_gpio_to_slice_num(cfg->pin);
+    hal_pwm_freq_channel_impl_t *peer =
+        slice_peer(s_pool, COUNTOF(s_pool), cfg->pin, cfg);
+    const bool shared = peer != nullptr && peer->started != 0;
+    bool restore = false;
+    const uint32_t irq_state = save_and_disable_interrupts();
+    if (shared) {
+      keep_clear_of_wrap(slice, peer->analogScale, wrap_guard_counts(peer));
+      if (level_in_use(peer, slice)) {
+        note_level_in_use(peer, peer->level);
+      } else {
+        pwm_set_gpio_level(peer->pin, peer->active_level);
+        restore = true;
+      }
+    }
+    pwm_set_enabled(slice, false);
+    pwm_set_gpio_level(cfg->pin, level);
+    if (cfg->connected == 0) {
+      gpio_set_function(cfg->pin, GPIO_FUNC_PWM);
+      cfg->connected = 1;
+    }
+    pwm_set_enabled(slice, true);
+    if (restore) {
+      pwm_set_gpio_level(peer->pin, peer->level);
+    }
+    restore_interrupts(irq_state);
+    note_level_in_use(cfg, level);
     cfg->started = 1;
   }
   hal_mutex_unlock(pwm_mutex);
@@ -295,8 +496,6 @@ hal_status_t hal_pwm_freq_set_frequency(hal_pwm_freq_channel_t ch,
   const uint slice = pwm_gpio_to_slice_num(cfg->pin);
   const uint32_t clock_hz = clock_get_hz(clk_sys);
   const uint32_t old_counts = cfg->analogScale;
-  const uint32_t counts_per_2us =
-      (uint32_t)(((uint64_t)clock_hz * 16u) / cfg->div16 / 500000u);
 
   // First choice: keep the divider and change the counter period only. Both
   // buffered registers switch at one wrap, so no period is irregular.
@@ -306,8 +505,7 @@ hal_status_t hal_pwm_freq_set_frequency(hal_pwm_freq_channel_t ch,
   if (counts >= cfg->resolution && counts <= kMaxCounts) {
     set_period(cfg, (uint32_t)counts);
     cfg->frequency_hz = frequency_hz;
-    write_period_and_level(slice, cfg->pin, old_counts, counts_per_2us,
-                           (uint16_t)(counts - 1u), retune_level(cfg),
+    write_period_and_level(cfg, old_counts, retune_level(cfg),
                            cfg->started != 0);
     hal_mutex_unlock(mutex);
     return HAL_OK;
@@ -322,20 +520,32 @@ hal_status_t hal_pwm_freq_set_frequency(hal_pwm_freq_channel_t ch,
   }
   pwm_config c = pwm_get_default_config();
   pwm_config_set_clkdiv(&c, timing.divider);
-  cfg->analogScale = timing.analogScale;
-  cfg->pseudoScale = timing.pseudoScale;
-  cfg->slowScale = timing.slowScale;
-  cfg->ratio_scale = 0;
+  apply_timing(cfg, timing);
   cfg->div16 = c.div;
   cfg->frequency_hz = frequency_hz;
   const uint32_t irq_state = save_and_disable_interrupts();
   pwm_set_clkdiv_int_frac4(slice, (uint8_t)(cfg->div16 >> 4),
                            (uint8_t)(cfg->div16 & 0xFu));
-  pwm_set_wrap(slice, (uint16_t)(cfg->analogScale - 1u));
-  pwm_set_gpio_level(cfg->pin, retune_level(cfg));
+  write_period_and_level(cfg, old_counts, retune_level(cfg), cfg->started != 0);
   restore_interrupts(irq_state);
   hal_mutex_unlock(mutex);
   return HAL_OK;
+}
+
+hal_status_t hal_pwm_freq_set_inverted(hal_pwm_freq_channel_t ch,
+                                       bool inverted) {
+  // The CSR inversion bits are not buffered: the pin follows at once.
+  return jh_hal_pwm_freq_set_inverted_locked(
+      ch, inverted, &pwm_mutex,
+      [](hal_pwm_freq_channel_impl_t *cfg, bool value) {
+        set_slice_polarity(s_pool, COUNTOF(s_pool), cfg, value);
+        return HAL_OK;
+      });
+}
+
+hal_status_t hal_pwm_freq_get_inverted(hal_pwm_freq_channel_t ch,
+                                       bool *inverted) {
+  return jh_hal_pwm_freq_get_inverted_locked(ch, inverted, &pwm_mutex);
 }
 
 uint32_t hal_pwm_freq_get_period_ns(hal_pwm_freq_channel_t ch) {
@@ -368,12 +578,18 @@ void hal_pwm_freq_stop(hal_pwm_freq_channel_t ch) {
   // way this output goes to zero duty: its pin stays on the slice, and it
   // must not resume the old duty when the other channel starts the counter.
   // A stopped slice latches the level at once, a running one at its wrap.
-  const hal_pwm_freq_channel_impl_t *peer =
+  hal_pwm_freq_channel_impl_t *peer =
       slice_peer(s_pool, COUNTOF(s_pool), ch->pin, ch);
-  if (peer == nullptr || peer->started == 0) {
+  if (peer != nullptr && peer->started != 0) {
+    write_running_level(ch, 0u);
+  } else {
     pwm_set_enabled(pwm_gpio_to_slice_num(ch->pin), false);
+    pwm_set_gpio_level(ch->pin, 0u);
+    note_level_in_use(ch, 0u);
+    if (peer != nullptr) {
+      note_level_in_use(peer, peer->level);
+    }
   }
-  pwm_set_gpio_level(ch->pin, 0u);
   ch->started = 0;
   hal_mutex_unlock(pwm_mutex);
 }
@@ -384,8 +600,22 @@ void hal_pwm_freq_destroy(hal_pwm_freq_channel_t ch) {
   }
   pwm_ensure_mutex();
   hal_mutex_lock(pwm_mutex);
+  if (ch->in_use != 0) {
+    // The pin goes back to the GPIO functions first and keeps the direction
+    // and level they gave it, so neither the polarity reset nor a channel
+    // created later on it reaches the pin before a first write. The output
+    // is left plain at zero duty. The counter keeps running: the other
+    // output may serve a channel or hal_pwm_write().
+    if (ch->connected != 0) {
+      gpio_set_function(ch->pin, GPIO_FUNC_SIO);
+    }
+    pwm_set_gpio_level(ch->pin, 0u);
+    set_slice_polarity(s_pool, COUNTOF(s_pool), ch, false);
+  }
   ch->started = 0;
   ch->in_use = 0;
+  ch->connected = 0;
+  ch->inverted = 0;
   hal_mutex_unlock(pwm_mutex);
 }
 

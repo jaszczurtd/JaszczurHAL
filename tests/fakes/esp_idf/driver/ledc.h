@@ -28,6 +28,9 @@ typedef struct {
   uint32_t duty;
   int hpoint;
   ledc_sleep_mode_t sleep_mode;
+  struct {
+    unsigned int output_invert : 1;
+  } flags;
   bool deconfigure;
 } ledc_channel_config_t;
 

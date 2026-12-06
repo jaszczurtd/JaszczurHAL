@@ -108,6 +108,42 @@ hal_status_t hal_pwm_freq_set_frequency(hal_pwm_freq_channel_t channel,
   return status;
 }
 
+/* The LEDC allocator keeps the polarity: a channel takes it with its first
+ * configuration on the first write. */
+hal_status_t hal_pwm_freq_set_inverted(hal_pwm_freq_channel_t channel,
+                                       bool inverted) {
+  if (channel == nullptr) {
+    return HAL_EINVAL;
+  }
+  hal_mutex_t mutex = jh_hal_mutex_try_create_once(&s_mutex);
+  if (mutex == nullptr) {
+    return HAL_ENOMEM;
+  }
+  hal_mutex_lock(mutex);
+  const hal_status_t status =
+      channel->in_use != 0 ? jh_esp32_ledc_set_inverted(channel->ledc, inverted)
+                           : HAL_EINVAL;
+  hal_mutex_unlock(mutex);
+  return status;
+}
+
+hal_status_t hal_pwm_freq_get_inverted(hal_pwm_freq_channel_t channel,
+                                       bool *inverted) {
+  if (channel == nullptr || inverted == nullptr) {
+    return HAL_EINVAL;
+  }
+  hal_mutex_t mutex = jh_hal_mutex_try_create_once(&s_mutex);
+  if (mutex == nullptr) {
+    return HAL_ENOMEM;
+  }
+  hal_mutex_lock(mutex);
+  const hal_status_t status =
+      channel->in_use != 0 ? jh_esp32_ledc_get_inverted(channel->ledc, inverted)
+                           : HAL_EINVAL;
+  hal_mutex_unlock(mutex);
+  return status;
+}
+
 uint32_t hal_pwm_freq_get_period_ns(hal_pwm_freq_channel_t channel) {
   if (channel == nullptr) {
     return 0u;
