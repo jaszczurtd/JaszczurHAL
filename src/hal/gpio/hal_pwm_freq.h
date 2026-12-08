@@ -73,7 +73,9 @@ uint32_t hal_pwm_freq_source_clock_hz(uint8_t pin);
  * the slice wrote in the period in progress still waits for the next wrap.
  * On a STM32G474 timer with no other output on, the write also loads the
  * prescaler and period of an earlier hal_pwm_freq_set_frequency(). Every
- * later write takes effect at the start of the next period. ESP32 applies
+ * later write takes effect at the start of the next period; on RP, when both
+ * outputs of the slice have channels, a write within about 2 us of the wrap
+ * waits for it and takes effect a period later. ESP32 applies
  * each new duty at the next period;
  * after the first write the pin holds the zero-duty level until then, except
  * for full duty, which holds its level from the start. Full duty is a

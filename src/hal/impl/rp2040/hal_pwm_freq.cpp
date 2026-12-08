@@ -251,11 +251,21 @@ void note_running_write(hal_pwm_freq_channel_impl_t *cfg, uint slice,
 }
 
 // Writes a duty to the running slice of a started channel; it takes effect
-// at the next wrap.
-void write_running_level(hal_pwm_freq_channel_impl_t *cfg, uint16_t level) {
+// at the next wrap. With another channel on the slice the write keeps clear of
+// the wrap: the first write of that channel stops the slice and needs to know
+// which value of this one is in use. Alone on its counter the write takes the
+// nearest wrap, so a new duty, a stop to zero above all, is not a whole period
+// late. The record may then call a value pending for up to a period after it
+// took effect; only a channel that joins the slice in that time sees it.
+void write_running_level(hal_pwm_freq_channel_impl_t *cfg, uint16_t level,
+                         bool shared) {
   const uint slice = pwm_gpio_to_slice_num(cfg->pin);
   const uint32_t irq_state = save_and_disable_interrupts();
-  prepare_running_write(cfg, slice, cfg->analogScale);
+  if (shared) {
+    prepare_running_write(cfg, slice, cfg->analogScale);
+  } else if (level_in_use(cfg, slice)) {
+    note_level_in_use(cfg, cfg->level);
+  }
   pwm_set_gpio_level(cfg->pin, level);
   note_running_write(cfg, slice, level, counts_ns(cfg, cfg->analogScale));
   restore_interrupts(irq_state);
@@ -428,7 +438,9 @@ void hal_pwm_freq_write(hal_pwm_freq_channel_t ch, int value) {
   cfg->last_value = value;
   const uint16_t level = level_for(cfg, value);
   if (cfg->started) {
-    write_running_level(cfg, level);
+    write_running_level(cfg, level,
+                        slice_peer(s_pool, COUNTOF(s_pool), cfg->pin, cfg) !=
+                            nullptr);
   } else {
     // The compare register takes a write at the next wrap of a running slice
     // and at once on a stopped one. A slice that runs for the other channel
@@ -581,7 +593,7 @@ void hal_pwm_freq_stop(hal_pwm_freq_channel_t ch) {
   hal_pwm_freq_channel_impl_t *peer =
       slice_peer(s_pool, COUNTOF(s_pool), ch->pin, ch);
   if (peer != nullptr && peer->started != 0) {
-    write_running_level(ch, 0u);
+    write_running_level(ch, 0u, true);
   } else {
     pwm_set_enabled(pwm_gpio_to_slice_num(ch->pin), false);
     pwm_set_gpio_level(ch->pin, 0u);

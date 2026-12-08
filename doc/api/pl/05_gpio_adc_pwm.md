@@ -437,7 +437,9 @@ Pin pozostaje odłączony od timera aż do pierwszego `hal_pwm_freq_write()`.
 Ten zapis go podłącza i uruchamia wyjście; tak samo działa pierwszy zapis po
 `hal_pwm_freq_stop()`. Na RP i STM32G474 wypełnienie z tego zapisu obowiązuje
 od razu, także na timerze, który już pracuje dla innego kanału; każdy
-kolejny zapis działa od początku następnego okresu. Gdy żadne inne wyjście
+kolejny zapis działa od początku następnego okresu. Na RP, gdy oba wyjścia
+slice'u mają kanały, zapis w ciągu około 2 us przed przepełnieniem licznika
+czeka na nie i działa okres później. Gdy żadne inne wyjście
 timera STM32G474 nie jest włączone, pierwszy zapis ładuje też preskaler i
 okres z wcześniejszego `hal_pwm_freq_set_frequency()`, więc już pierwszy
 okres ma nową długość. ESP32 stosuje każde nowe

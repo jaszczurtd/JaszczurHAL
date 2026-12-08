@@ -642,6 +642,39 @@ static void test_first_write_on_a_running_slice_applies_at_once(void) {
   hal_pwm_freq_destroy(peer);
 }
 
+/* A channel alone on its counter writes at once, even a few counts before
+ * the wrap: the new duty, here a stop to zero, takes that wrap instead of the
+ * one a period later. */
+static void test_lone_channel_write_takes_the_nearest_wrap(void) {
+  hal_pwm_freq_write(s_channel, 1000);
+  run_one_period();
+  slice().counter = (uint16_t)(slice().top - 3u);
+  rp_pwm_fake::set_counter_step(kSlice, 1u);
+  const uint32_t wraps = slice().wraps;
+  hal_pwm_freq_write(s_channel, 0);
+  TEST_ASSERT_EQUAL_UINT32(wraps, slice().wraps);
+  TEST_ASSERT_EQUAL_UINT16(0u, slice().pending_cc[1]);
+  rp_pwm_fake::advance_counts(kSlice, 8u);
+  TEST_ASSERT_EQUAL_UINT32(wraps + 1u, slice().wraps);
+  TEST_ASSERT_EQUAL_UINT16(0u, slice().cc[1]);
+}
+
+/* With a second channel on the slice the write still keeps clear of the
+ * wrap, so that channel's first write knows the duty in use. */
+static void test_shared_slice_write_keeps_clear_of_the_wrap(void) {
+  hal_pwm_freq_channel_t peer = hal_pwm_freq_create(kPeer, 200u, kResolution);
+  TEST_ASSERT_NOT_NULL(peer);
+  hal_pwm_freq_write(s_channel, 1000);
+  run_one_period();
+  slice().counter = (uint16_t)(slice().top - 3u);
+  rp_pwm_fake::set_counter_step(kSlice, 1u);
+  const uint32_t wraps = slice().wraps;
+  hal_pwm_freq_write(s_channel, 0);
+  TEST_ASSERT_EQUAL_UINT32(wraps + 1u, slice().wraps);
+  TEST_ASSERT_EQUAL_UINT16(0u, slice().pending_cc[1]);
+  hal_pwm_freq_destroy(peer);
+}
+
 /* Full duty needs a compare value above TOP in a 16-bit register, so the
  * counter period stays below 65536 counts, also for a resolution of 65536
  * and after a frequency change. */
@@ -862,6 +895,8 @@ int main(void) {
   RUN_TEST(test_polarity_requests_on_invalid_handles_change_nothing);
   RUN_TEST(test_destroyed_channel_takes_its_pin_off_the_slice);
   RUN_TEST(test_first_write_on_a_running_slice_applies_at_once);
+  RUN_TEST(test_lone_channel_write_takes_the_nearest_wrap);
+  RUN_TEST(test_shared_slice_write_keeps_clear_of_the_wrap);
   RUN_TEST(test_full_duty_has_a_compare_value_at_every_resolution);
   RUN_TEST(test_second_pin_of_a_held_output_is_refused);
   RUN_TEST(test_destroy_takes_the_pin_off_before_the_polarity_changes);

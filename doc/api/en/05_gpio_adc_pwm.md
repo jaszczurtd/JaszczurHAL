@@ -398,7 +398,9 @@ The pin stays off the timer until the first `hal_pwm_freq_write()`. That
 write connects it and starts the output, and so does the first write after
 `hal_pwm_freq_stop()`. On RP and STM32G474 the duty of that write applies at
 once, also on a timer that already runs for another channel; every later
-write takes effect at the start of the next period. When no other output of
+write takes effect at the start of the next period. On RP, when both outputs
+of a slice have channels, a write that comes within about 2 us of the wrap
+waits for that wrap and takes effect a period later. When no other output of
 a STM32G474 timer is on, the first write also loads the prescaler and period
 of an earlier `hal_pwm_freq_set_frequency()`, so the first period already
 has the new length. ESP32 applies every new
