@@ -437,8 +437,11 @@ zatrzymania/resetu i unieważnia stan związany z poprzednim trybem.
   nie obsługuje Hs-mode. Przed przywróceniem pinom funkcji I2C
   `hal_i2c_bus_clear()` próbuje odblokować linie SCL/SDA w trybie GPIO.
   Steruje nimi jak wyjściami open-drain i do 100 us czeka, aż rozciągnięty
-  SCL wróci do stanu wysokiego. Pico SDK wraca z timeoutu bez ABORT i STOP,
-  więc master może dalej trzymać SCL nisko. Po timeoucie backend ustawia
+  SCL wróci do stanu wysokiego. Po impulsach zostawia SCL w stanie wysokim
+  i wysyła START oraz STOP, więc urządzenie, które nadawało dane, nie dostaje
+  kolejnego zbocza zegara na wystawienie następnego bitu. Pico SDK wraca
+  z timeoutu bez ABORT i STOP, więc master może dalej trzymać SCL nisko.
+  Po timeoucie backend ustawia
   `IC_ENABLE.ABORT`, resetuje blok I2C, wykonuje to samo czyszczenie na
   pinach magistrali i ponownie wywołuje `i2c_init()`.
   W trybie 10-bitowym inicjalizacja ustawia bit DesignWare

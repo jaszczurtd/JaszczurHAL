@@ -218,7 +218,7 @@ static void test_timeout_aborts_clears_and_restarts_the_controller(void) {
                       Stall::RequestFrom, Stall::Write, Stall::Probe}) {
     setUp();
     // The device on the bus stopped mid-byte and holds SDA low.
-    jh_test_bus.sda_hold_falls = 3u;
+    jh_test_gpio_device(3u, 0u, false);
     TEST_ASSERT_EQUAL(HAL_ETIMEOUT, time_out(stall));
 
     const i2c_inst_t &sdk = jh_test_i2c[s_bus];
@@ -226,8 +226,10 @@ static void test_timeout_aborts_clears_and_restarts_the_controller(void) {
     TEST_ASSERT_EQUAL_UINT(1u, sdk.resets);
     TEST_ASSERT_BITS_HIGH(I2C_IC_ENABLE_ABORT_BITS, sdk.enable_at_reset);
     TEST_ASSERT_EQUAL_UINT(GPIO_FUNC_I2C, sdk.scl_function_at_reset);
-    // The bus clear clocked the device out and ended with a STOP, open drain.
+    // The bus clear clocked the device out and ended with a START and a
+    // STOP, open drain.
     TEST_ASSERT_GREATER_OR_EQUAL_UINT(3u, jh_test_bus.scl_falls);
+    TEST_ASSERT_EQUAL_UINT(1u, jh_test_bus.starts);
     TEST_ASSERT_EQUAL_UINT(1u, jh_test_bus.stops);
     TEST_ASSERT_EQUAL_UINT(0u, jh_test_bus.driven_high);
     TEST_ASSERT_TRUE(jh_test_bus.sda_line && jh_test_bus.scl_line);
@@ -263,8 +265,11 @@ static void test_nack_and_success_keep_the_controller(void) {
 }
 
 static void test_bus_clear_drives_lines_only_low(void) {
-  jh_test_bus.sda_hold_falls = 2u;
+  jh_test_gpio_device(2u, 0u, false);
   TEST_ASSERT_EQUAL(HAL_OK, hal_i2c_bus_clear_bus(s_bus, 4u, 5u));
+  // Two pulses release SDA; the START and STOP follow without a third.
+  TEST_ASSERT_EQUAL_UINT(2u, jh_test_bus.scl_falls);
+  TEST_ASSERT_EQUAL_UINT(1u, jh_test_bus.starts);
   TEST_ASSERT_EQUAL_UINT(1u, jh_test_bus.stops);
   TEST_ASSERT_EQUAL_UINT(0u, jh_test_bus.driven_high);
   for (unsigned int pin : {4u, 5u}) {
@@ -274,11 +279,31 @@ static void test_bus_clear_drives_lines_only_low(void) {
 }
 
 static void test_bus_clear_gives_up_on_a_held_clock(void) {
-  jh_test_bus.scl_held = true;
-  jh_test_bus.sda_hold_falls = 5u;
+  jh_test_gpio_device(5u, 0u, true);
   TEST_ASSERT_EQUAL(HAL_OK, hal_i2c_bus_clear_bus(s_bus, 4u, 5u));
+  TEST_ASSERT_EQUAL_UINT(0u, jh_test_bus.starts);
   TEST_ASSERT_EQUAL_UINT(0u, jh_test_bus.stops);
   TEST_ASSERT_FALSE(jh_test_gpio[5].output);
+}
+
+static void test_bus_clear_resets_a_device_sending_data(void) {
+  // A device that sends data releases SDA for a 1 bit after two clocks and
+  // would drive the next 0 bit on a third falling edge.
+  jh_test_gpio_device(2u, 3u, false);
+  TEST_ASSERT_EQUAL(HAL_OK, hal_i2c_bus_clear_bus(s_bus, 4u, 5u));
+  TEST_ASSERT_EQUAL_UINT(2u, jh_test_bus.scl_falls);
+  TEST_ASSERT_EQUAL_UINT(1u, jh_test_bus.starts);
+  TEST_ASSERT_EQUAL_UINT(1u, jh_test_bus.stops);
+  TEST_ASSERT_EQUAL_UINT(0u, jh_test_bus.driven_high);
+  TEST_ASSERT_TRUE(jh_test_bus.sda_line && jh_test_bus.scl_line);
+}
+
+static void test_bus_clear_on_an_idle_bus_only_starts_and_stops(void) {
+  TEST_ASSERT_EQUAL(HAL_OK, hal_i2c_bus_clear_bus(s_bus, 4u, 5u));
+  TEST_ASSERT_EQUAL_UINT(0u, jh_test_bus.scl_falls);
+  TEST_ASSERT_EQUAL_UINT(1u, jh_test_bus.starts);
+  TEST_ASSERT_EQUAL_UINT(1u, jh_test_bus.stops);
+  TEST_ASSERT_TRUE(jh_test_bus.sda_line && jh_test_bus.scl_line);
 }
 
 int main(void) {
@@ -303,6 +328,8 @@ int main(void) {
       RUN_TEST(test_nack_and_success_keep_the_controller);
       RUN_TEST(test_bus_clear_drives_lines_only_low);
       RUN_TEST(test_bus_clear_gives_up_on_a_held_clock);
+      RUN_TEST(test_bus_clear_resets_a_device_sending_data);
+      RUN_TEST(test_bus_clear_on_an_idle_bus_only_starts_and_stops);
     }
   }
   return UNITY_END();

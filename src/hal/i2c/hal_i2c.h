@@ -628,8 +628,10 @@ uint32_t hal_i2c_get_transaction_count_bus(uint8_t bus);
  * @brief Perform an I2C bus clear procedure (per I2C specification).
  *
  * Toggles SCL up to 9 times at GPIO level to release a slave that is
- * holding SDA low (e.g. after a master reset mid-transaction), then
- * generates a STOP condition.  Leaves SDA/SCL as inputs with pull-ups.
+ * holding SDA low (e.g. after a master reset mid-transaction). With both
+ * lines high it then generates a START and a STOP condition, which reset a
+ * slave wherever it stopped in a transfer.  Leaves SDA/SCL as inputs with
+ * pull-ups.
  * The pins work as open drain: the procedure drives a line only low and lets
  * the pull-ups raise it, so it never fights a device that holds a line.
  *

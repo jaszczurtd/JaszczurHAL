@@ -141,8 +141,11 @@ static void i2c_release_scl(uint8_t scl_pin) {
 }
 
 /* Up to nine SCL pulses clock out a device that holds SDA low in the middle
- * of a byte; SDA then rises while SCL is high, which is a STOP. Leaves both
- * pins as SIO inputs with pull-ups. */
+ * of a byte. With both lines high, a START and a STOP then reset every device
+ * on the bus wherever it stopped in a transfer. SCL stays high from the last
+ * pulse on: one more falling edge would let a device that sends data drive
+ * its next bit, which can hold SDA low through the STOP. Leaves both pins as
+ * SIO inputs with pull-ups. */
 static void i2c_clear_lines(uint8_t sda_pin, uint8_t scl_pin) {
   gpio_init(sda_pin);
   gpio_init(scl_pin);
@@ -156,13 +159,12 @@ static void i2c_clear_lines(uint8_t sda_pin, uint8_t scl_pin) {
     i2c_release_scl(scl_pin);
   }
 
-  i2c_line_low(scl_pin);
-  busy_wait_us(RP2040_I2C_CLEAR_HALF_PERIOD_US);
-  i2c_line_low(sda_pin);
-  busy_wait_us(RP2040_I2C_CLEAR_HALF_PERIOD_US);
-  i2c_release_scl(scl_pin);
-  gpio_set_dir(sda_pin, GPIO_IN);
-  busy_wait_us(RP2040_I2C_CLEAR_HALF_PERIOD_US);
+  if (gpio_get(scl_pin) && gpio_get(sda_pin)) {
+    i2c_line_low(sda_pin);
+    busy_wait_us(RP2040_I2C_CLEAR_HALF_PERIOD_US);
+    gpio_set_dir(sda_pin, GPIO_IN);
+    busy_wait_us(RP2040_I2C_CLEAR_HALF_PERIOD_US);
+  }
 }
 
 #ifdef HAL_ENABLE_I2C_10BIT
