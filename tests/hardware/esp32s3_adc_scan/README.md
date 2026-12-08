@@ -32,7 +32,7 @@ scripts/jh esp artifacts --root . \
   --assembly esp32s3-zero \
   --name jh_esp32_adc_scan_hardware
 
-python3 scripts/build_esp_idf.py flash \
+scripts/jh esp flash --root . \
   --project tests/hardware/esp32s3_adc_scan \
   --assembly esp32s3-zero \
   --name jh_esp32_adc_scan_hardware \

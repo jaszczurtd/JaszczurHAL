@@ -29,7 +29,7 @@ Uruchamiaj polecenia z katalogu głównego repozytorium, chyba że instrukcja ws
 | Utworzenie bazy poleceń kompilacji firmware | `scripts/jh compile --root . --project <dir> --compile-db` | Zapisuje `compile_commands_patched.json` w katalogu artefaktów. Z opcją `--json` ścieżkę można odczytać z pola `plan.compileDatabase`. |
 | Kompilacja biblioteki linkowalnej dla dowolnego targetu | `scripts/build_link_library.sh --target <id>` | Wybiera runner rodziny z `link_libraries/` na podstawie providera builda targetu i przekazuje pozostałe opcje. |
 | Kompilacja lub sprawdzenie projektu ESP-IDF | `scripts/jh esp build --root . --project <dir>` (albo `artifacts`) | Ustala metadane targetu i płytki ESP, w razie potrzeby przygotowuje SDK w wersji wskazanej przez repozytorium, kompiluje albo ponownie sprawdza projekt i zapisuje przenośny manifest zawierający wiele obrazów. |
-| Wgrywanie projektu ESP-IDF | `python3 scripts/build_esp_idf.py flash --project <dir> --port <port>` | Ponownie sprawdza istniejący build i wgrywa jego obrazy pod adresy z manifestu. |
+| Wgrywanie projektu ESP-IDF | `scripts/jh esp flash --root . --project <dir> --port <port>` | Ponownie sprawdza istniejący build i wgrywa jego obrazy pod adresy z manifestu. |
 | Kompilacja przykładów z repozytorium | `scripts/examples_dispatcher.py build --target <target>` | Kompiluje manifesty przykładów przez `jh compile`. |
 | Ręczna kompilacja testów działania na RP | `scripts/build_rp_pico_parity_fixtures.sh` | Kompiluje testy USB wielordzeniowego i SDLogger dla wszystkich obsługiwanych natywnych kombinacji target/runtime. |
 
@@ -479,25 +479,27 @@ ESP-IDF zawsze linkuje aplikację kontrolną, zawsze dostarcza FreeRTOS i sam
 dobiera liczbę zadań. `--idf-dir` wskazuje zewnętrznie zarządzane
 repozytorium.
 
-### `scripts/build_esp_idf.py`
+### Polecenia firmware ESP-IDF
 
-`jh esp build` kompiluje firmware, a `jh esp artifacts` ponownie go sprawdza.
-VS Code i dispatcher przykładów używają tego samego backendu przez `jh compile`.
-Runner bibliotek wywołuje backend bezpośrednio. `scripts/build_esp_idf.py flash`
-sprawdza i wgrywa gotowy build. Narzędzia do kompilacji i wgrywania czytają
-listy źródeł i zależności komponentów z `config/tooling/esp_idf_components.json`.
+Użyj `jh esp`, aby zbudować, sprawdzić lub wgrać firmware. VS Code i dispatcher
+przykładów korzystają przy kompilacji z tego samego backendu przez `jh compile`.
+Runner bibliotek wywołuje backend bezpośrednio. Źródła i zależności komponentów
+określa `config/tooling/esp_idf_components.json`. Dotychczasowe skrypty mogą
+wywoływać `scripts/build_esp_idf.py flash`, który uruchamia `jh esp flash`.
 
 | Polecenie | Zachowanie |
 |---|---|
 | `jh esp build` | Opcjonalnie usuwa wybrane wyjście przy `--clean`, generuje wejścia projektu/płytki/SDK, kompiluje przy użyciu ESP-IDF w wersji wskazanej przez repozytorium, zapisuje informacje o pochodzeniu toolchainu oraz waliduje artefakty. |
 | `jh esp artifacts` | Ponownie waliduje dotychczasowe wyniki kompilacji i zapisuje deterministyczny manifest `jh_esp_idf_artifacts.json` bez kompilowania projektu; build z device tree uruchamia jedynie ponownie próby ABI w kompilatorze. |
-| `build_esp_idf.py flash` | Ponownie sprawdza dotychczasowe wyniki kompilacji, wymaga `--port` i uruchamia flashowanie ESP-IDF z pełnym zestawem obrazów i przesunięć. Następnie sprawdza log flashowania i manifest. Skrypt nie przyjmuje innej akcji niż `flash`. |
+| `jh esp flash` | Sprawdza istniejący build i przez port podany w `--port` zapisuje każdy obraz pod adresem z manifestu. Opcja `--sha256 <suma>` wymaga manifestu z konkretnego buildu. |
 
 Procesy ESP-IDF uruchamiane przy kompilacji lub wgrywaniu dostają `TMPDIR` wskazujący na
 `tmp/` w katalogu builda; runner opróżnia ten katalog przed ich startem i usuwa
 go po zakończeniu. Kconfgen z ESP-IDF przy każdej konfiguracji zostawia w
 katalogu tymczasowym pusty `kconfgen_tmp*.old`; takie pliki znikają razem z
-przebiegiem, zamiast gromadzić się w systemowym katalogu tymczasowym.
+przebiegiem, zamiast gromadzić się w systemowym katalogu tymczasowym. Przy
+wgrywaniu trafiają tam też kopie obrazów. Esptool działa wtedy w katalogu
+builda, tak jak przy `idf.py flash`, więc czyta z niego `esptool.cfg`.
 
 `--project` jest wymagane. `--target` domyślnie to `esp32s3`; jego deskryptor
 targetu wybiera `waveshare-esp32-s3-zero`, gdy pominięto `--board`.
@@ -536,8 +538,9 @@ wartości generowanego `sdkconfig` oraz kontrolowany graf komponentów.
 Zapisuje rozwiązane listy źródeł i zależności do generowanego wejścia CMake,
 którego używa komponent ESP-IDF.
 
-Manifest wyjściowy używa wyłącznie ścieżek względnych do kompilacji.
-Zapisuje uporządkowane obrazy flash i skróty; artefakty kompilacji; dane
+Manifest wyjściowy używa ścieżek względnych wobec katalogu builda. Jedynym
+wyjątkiem jest bezwzględna ścieżka skryptu `ESPTOOL_WRAPPER`, jeśli build go
+użył. Manifest zapisuje uporządkowane obrazy flash i skróty; artefakty kompilacji; dane
 targetu, płytki, funkcji, partycji i `sdkconfig`; wersję/commit ESP-IDF;
 rzeczywiste wersje kompilatora, CMake, Ninja, IDF Python i esptool; oraz
 skrót pliku `tools.json` właściwy dla wybranej wersji.

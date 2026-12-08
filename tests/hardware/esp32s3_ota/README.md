@@ -61,7 +61,7 @@ scripts/jh esp build --root . \
   --project tests/hardware/esp32s3_ota --assembly esp32s3-zero \
   --name jh_esp32_ota --variant IMAGE_B --output .build/esp-idf/image-b
 
-python3 scripts/build_esp_idf.py flash \
+scripts/jh esp flash --root . \
   --project tests/hardware/esp32s3_ota --assembly esp32s3-zero \
   --name jh_esp32_ota --output .build/esp-idf/image-a \
   --port /dev/serial/by-id/usb-Espressif_USB_JTAG_serial_debug_unit_SERIAL-if00

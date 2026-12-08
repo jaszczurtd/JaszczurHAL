@@ -58,7 +58,7 @@ Use the stable `/dev/serial/by-id/...` alias of the board on Linux (or its COM
 port on Windows) for both flash and verification:
 
 ```bash
-python3 scripts/build_esp_idf.py flash \
+scripts/jh esp flash --root . \
   --project tests/hardware/esp32s3_phase2 \
   --assembly esp32s3-zero \
   --name jh_esp32_phase2_hardware \

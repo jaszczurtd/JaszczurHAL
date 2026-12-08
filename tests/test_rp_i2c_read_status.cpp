@@ -1,4 +1,5 @@
-// Real RP master and compatibility wrappers, with injected SDK/FIFO errors.
+// Real RP master and compatibility wrappers, with injected SDK/FIFO errors,
+// and the bus recovery that follows a timeout.
 #include "hal/i2c/hal_i2c.h"
 #include "utils/unity.h"
 
@@ -8,6 +9,7 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <initializer_list>
 #include <thread>
 
 i2c_inst_t jh_test_i2c[2];
@@ -38,9 +40,20 @@ static void reply(int rc) {
   jh_test_i2c_timeout = rc == PICO_ERROR_TIMEOUT;
 }
 
+/* A write phase that never completes, on either addressing width: the SDK
+ * result for 7-bit, a TX FIFO that never drains for the 10-bit FIFO path. */
+static void stall_write(void) {
+  i2c_inst_t *sdk = &jh_test_i2c[s_bus];
+  sdk->scripted_write = true;
+  sdk->write_result = PICO_ERROR_TIMEOUT;
+  sdk->hw.raw_intr_stat = 0u;
+  jh_test_i2c_timeout = true;
+}
+
 void setUp(void) {
   jh_test_i2c[s_bus] = {};
   jh_test_i2c_timeout = false;
+  jh_test_gpio_reset(4u, 5u);
   s_address = s_10bit ? 0x2ABu : 0x50u;
 #ifdef HAL_ENABLE_I2C_10BIT
   if (s_10bit) {
@@ -160,6 +173,114 @@ static void test_error_releases_recursive_bus_lock(void) {
   TEST_ASSERT_EQUAL(HAL_OK, status);
 }
 
+/* The transfer paths a caller can time out in, each ending in the HAL. */
+enum class Stall {
+  WritePhase,
+  ReadPhase,
+  ReadBytes,
+  RequestFrom,
+  Write,
+  Probe
+};
+
+static hal_status_t time_out(Stall stall) {
+  const uint8_t reg = 0x20u;
+  uint8_t data[2] = {};
+  uint8_t count = 0u;
+  switch (stall) {
+  case Stall::WritePhase:
+    stall_write();
+    return hal_i2c_write_read_bus_ex(s_bus, s_address, &reg, 1u, data, 2u);
+  case Stall::ReadPhase:
+    reply(PICO_ERROR_TIMEOUT);
+    return hal_i2c_write_read_bus_ex(s_bus, s_address, &reg, 1u, data, 2u);
+  case Stall::ReadBytes:
+    reply(PICO_ERROR_TIMEOUT);
+    return hal_i2c_read_bytes_bus_ex(s_bus, s_address, data, 2u);
+  case Stall::RequestFrom:
+    reply(PICO_ERROR_TIMEOUT);
+    return hal_i2c_request_from_bus_ex(s_bus, s_address, 2u, &count);
+  case Stall::Write:
+    stall_write();
+    hal_i2c_begin_transmission_bus(s_bus, s_address);
+    (void)hal_i2c_write_bus(s_bus, reg);
+    return hal_i2c_end_transmission_bus_ex(s_bus);
+  case Stall::Probe:
+  default:
+    reply(PICO_ERROR_TIMEOUT);
+    hal_i2c_begin_transmission_bus(s_bus, s_address);
+    return hal_i2c_end_transmission_bus_ex(s_bus);
+  }
+}
+
+static void test_timeout_aborts_clears_and_restarts_the_controller(void) {
+  for (Stall stall : {Stall::WritePhase, Stall::ReadPhase, Stall::ReadBytes,
+                      Stall::RequestFrom, Stall::Write, Stall::Probe}) {
+    setUp();
+    // The device on the bus stopped mid-byte and holds SDA low.
+    jh_test_bus.sda_hold_falls = 3u;
+    TEST_ASSERT_EQUAL(HAL_ETIMEOUT, time_out(stall));
+
+    const i2c_inst_t &sdk = jh_test_i2c[s_bus];
+    // Abort first, then the block reset, still with the I2C pad function.
+    TEST_ASSERT_EQUAL_UINT(1u, sdk.resets);
+    TEST_ASSERT_BITS_HIGH(I2C_IC_ENABLE_ABORT_BITS, sdk.enable_at_reset);
+    TEST_ASSERT_EQUAL_UINT(GPIO_FUNC_I2C, sdk.scl_function_at_reset);
+    // The bus clear clocked the device out and ended with a STOP, open drain.
+    TEST_ASSERT_GREATER_OR_EQUAL_UINT(3u, jh_test_bus.scl_falls);
+    TEST_ASSERT_EQUAL_UINT(1u, jh_test_bus.stops);
+    TEST_ASSERT_EQUAL_UINT(0u, jh_test_bus.driven_high);
+    TEST_ASSERT_TRUE(jh_test_bus.sda_line && jh_test_bus.scl_line);
+    // The controller runs again on its pins, clock and width.
+    TEST_ASSERT_EQUAL_UINT(2u, sdk.init_calls);
+    TEST_ASSERT_EQUAL_UINT(100000u, sdk.baudrate);
+    TEST_ASSERT_EQUAL_UINT(GPIO_FUNC_I2C, jh_test_gpio[4].function);
+    TEST_ASSERT_EQUAL_UINT(GPIO_FUNC_I2C, jh_test_gpio[5].function);
+    TEST_ASSERT_FALSE(sdk.restart_on_next);
+    TEST_ASSERT_EQUAL(s_10bit,
+                      (sdk.hw.con & I2C_IC_CON_IC_10BITADDR_MASTER_BITS) != 0u);
+
+    jh_test_i2c[s_bus].scripted_write = false;
+    reply(2);
+    const uint8_t reg = 0x20u;
+    uint8_t data[2] = {};
+    TEST_ASSERT_EQUAL(HAL_OK, hal_i2c_write_read_bus_ex(s_bus, s_address, &reg,
+                                                        1u, data, 2u));
+    tearDown();
+  }
+}
+
+static void test_nack_and_success_keep_the_controller(void) {
+  uint8_t byte = 0u;
+  reply(PICO_ERROR_GENERIC);
+  TEST_ASSERT_EQUAL(HAL_EBUS,
+                    hal_i2c_read_byte_bus_ex(s_bus, s_address, &byte));
+  reply(1);
+  TEST_ASSERT_EQUAL(HAL_OK, hal_i2c_read_byte_bus_ex(s_bus, s_address, &byte));
+  TEST_ASSERT_EQUAL_UINT(0u, jh_test_i2c[s_bus].resets);
+  TEST_ASSERT_EQUAL_UINT(1u, jh_test_i2c[s_bus].init_calls);
+  TEST_ASSERT_EQUAL_UINT(0u, jh_test_bus.scl_falls);
+}
+
+static void test_bus_clear_drives_lines_only_low(void) {
+  jh_test_bus.sda_hold_falls = 2u;
+  TEST_ASSERT_EQUAL(HAL_OK, hal_i2c_bus_clear_bus(s_bus, 4u, 5u));
+  TEST_ASSERT_EQUAL_UINT(1u, jh_test_bus.stops);
+  TEST_ASSERT_EQUAL_UINT(0u, jh_test_bus.driven_high);
+  for (unsigned int pin : {4u, 5u}) {
+    TEST_ASSERT_EQUAL_UINT(GPIO_FUNC_SIO, jh_test_gpio[pin].function);
+    TEST_ASSERT_FALSE(jh_test_gpio[pin].output);
+  }
+}
+
+static void test_bus_clear_gives_up_on_a_held_clock(void) {
+  jh_test_bus.scl_held = true;
+  jh_test_bus.sda_hold_falls = 5u;
+  TEST_ASSERT_EQUAL(HAL_OK, hal_i2c_bus_clear_bus(s_bus, 4u, 5u));
+  TEST_ASSERT_EQUAL_UINT(0u, jh_test_bus.stops);
+  TEST_ASSERT_FALSE(jh_test_gpio[5].output);
+}
+
 int main(void) {
   UNITY_BEGIN();
 #ifdef HAL_ENABLE_I2C_10BIT
@@ -178,6 +299,10 @@ int main(void) {
       RUN_TEST(test_write_read_and_read_only_delegation_keep_timeout);
       RUN_TEST(test_zero_length_and_invalid_arguments_do_not_transfer);
       RUN_TEST(test_error_releases_recursive_bus_lock);
+      RUN_TEST(test_timeout_aborts_clears_and_restarts_the_controller);
+      RUN_TEST(test_nack_and_success_keep_the_controller);
+      RUN_TEST(test_bus_clear_drives_lines_only_low);
+      RUN_TEST(test_bus_clear_gives_up_on_a_held_clock);
     }
   }
   return UNITY_END();

@@ -11,6 +11,7 @@
 #include <stdlib.h>
 #include <string.h>
 #ifndef _WIN32
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <pwd.h>
@@ -582,6 +583,101 @@ hal_status_t jh_process_unlock_directory(jh_process_directory_lock_t **lock) {
   free(*lock);
   *lock = NULL;
   return status;
+}
+
+#ifdef _WIN32
+typedef struct {
+  const char *directory, *keep;
+} clear_request_t;
+
+static hal_status_t clear_entry(void *context, const char *name,
+                                const jb_fs_info_t *info) {
+  (void)info;
+  const clear_request_t *request = context;
+  if (strcmp(name, request->keep) == 0)
+    return HAL_OK;
+  jb_string_t path = {0};
+  hal_status_t status = jb_string_init(&path, jb_heap_allocator());
+  if (status == HAL_OK)
+    status = jh_path_join(request->directory, name, &path);
+  if (status == HAL_OK)
+    status = jb_fs_remove(jb_string_data(&path), true);
+  jb_string_destroy(&path);
+  return status;
+}
+#else
+/* Move the entries other than keep and trash into the trash directory by
+ * their native names. While entries leave the directory, readdir may skip a
+ * remaining entry or list one already gone: passes repeat until one moves
+ * nothing, and an entry gone before its move is skipped. */
+static hal_status_t move_entries(const char *directory, const char *keep,
+                                 const char *trash, const char *trash_path) {
+  DIR *listing = opendir(directory);
+  if (listing == NULL)
+    return errno_status(errno);
+  const int destination =
+      open(trash_path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+  hal_status_t status = destination < 0 ? errno_status(errno) : HAL_OK;
+  for (bool moved = true; status == HAL_OK && moved;) {
+    moved = false;
+    rewinddir(listing);
+    for (;;) {
+      errno = 0;
+      const struct dirent *entry = readdir(listing);
+      if (entry == NULL) {
+        if (errno != 0)
+          status = errno_status(errno);
+        break;
+      }
+      const char *name = entry->d_name;
+      if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0 ||
+          strcmp(name, keep) == 0 || strcmp(name, trash) == 0)
+        continue;
+      if (renameat(dirfd(listing), name, destination, name) != 0) {
+        if (errno == ENOENT)
+          continue;
+        status = errno_status(errno);
+        break;
+      }
+      moved = true;
+    }
+  }
+  if (destination >= 0 && close(destination) != 0 && status == HAL_OK)
+    status = errno_status(errno);
+  if (closedir(listing) != 0 && status == HAL_OK)
+    status = errno_status(errno);
+  return status;
+}
+#endif
+
+hal_status_t jh_process_clear_directory(const char *directory, const char *keep,
+                                        const char *trash) {
+  if (directory == NULL || keep == NULL || trash == NULL || *keep == '\0' ||
+      *trash == '\0' || strcmp(keep, trash) == 0)
+    return HAL_EINVAL;
+#ifdef _WIN32
+  const clear_request_t request = {directory, keep};
+  return jb_fs_list(directory, clear_entry, (void *)&request);
+#else
+  jb_string_t path = {0};
+  hal_status_t status = jb_string_init(&path, jb_heap_allocator());
+  if (status == HAL_OK)
+    status = jh_path_join(directory, trash, &path);
+  if (status == HAL_OK) {
+    /* A trash directory left by an interrupted call goes first. */
+    status = jb_fs_remove(jb_string_data(&path), true);
+    if (status == HAL_ENOENT)
+      status = HAL_OK;
+  }
+  if (status == HAL_OK)
+    status = jb_fs_mkdir(jb_string_data(&path), false);
+  if (status == HAL_OK)
+    status = move_entries(directory, keep, trash, jb_string_data(&path));
+  if (status == HAL_OK)
+    status = jb_fs_remove(jb_string_data(&path), true);
+  jb_string_destroy(&path);
+  return status;
+#endif
 }
 
 /* One entry of tempfile._candidate_tempdir_list() in out, made absolute

@@ -470,7 +470,6 @@ static jb_json_tree_t *target_view(jh_compile_ctx_t *c,
     cc_set_text(c, upload, "strategy", "esp-idf");
     jb_json_tree_t *esp = cc_object(c);
     cc_set_text(c, esp, "builder", "jh");
-    cc_set_text(c, esp, "runner", "${jhRoot}/scripts/build_esp_idf.py");
     cc_set_text(c, esp, "artifactManifest",
                 "${buildDir}/jh_esp_idf_artifacts.json");
     set_tree(c, view, "espIdf", esp);
@@ -968,7 +967,18 @@ static bool resolve_target_profile(jh_compile_ctx_t *c, jb_json_tree_t **config,
                       jh_span(".build.provider")));
   }
   if (cc_is(cc_get(cc_root(layer), "espIdf"), JB_JSON_OBJECT)) {
-    cc_set(c, merged, "espIdf", cc_get(cc_root(layer), "espIdf"));
+    jb_json_tree_t *esp = cc_copy(c, cc_get(cc_root(layer), "espIdf"));
+    /* The project keeps an explicit flash runner, which jh-vscode upload
+     * runs instead of jh esp flash; the active profile's wins. */
+    const jb_json_tree_view_t project[] = {cc_get(overlay, "espIdf"),
+                                           cc_get(root, "espIdf")};
+    for (size_t i = 0; i < COUNTOF(project); ++i) {
+      if (cc_has(project[i], "runner")) {
+        cc_set(c, esp, "runner", cc_get(project[i], "runner"));
+        break;
+      }
+    }
+    set_tree(c, merged, "espIdf", esp);
     cc_source(c, "espIdf",
               CC_TEXT(c, jh_span("registry:"), jh_span(active),
                       jh_span(".build.provider")));

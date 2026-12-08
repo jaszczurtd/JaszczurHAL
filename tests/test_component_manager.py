@@ -186,9 +186,6 @@ class GitManagerTests(unittest.TestCase):
                         (checkout / name).write_bytes(b"first\nsecond\n")
 
     def test_managed_sdk_recovers_legacy_bytecode_without_cleaning_source_edits(self) -> None:
-        sys.path.insert(0, str(ROOT / "scripts"))
-        import build_esp_idf
-
         with tempfile.TemporaryDirectory(prefix="jh-component-sdk-cache-") as text:
             root = Path(text)
             upstream = root / "upstream"
@@ -207,9 +204,7 @@ class GitManagerTests(unittest.TestCase):
                 "ESP_IDF_VERSION=6.0.2\nESP_IDF_DIR=third_party/esp-idf\n", encoding="utf-8")
             spec = manager.GitComponent("esp-idf", "SDK fixture", "esp_idf_version.conf", "ESP_IDF", ("module.py",), recursive_submodules=True)
             with mock.patch.dict(manager.GIT_COMPONENTS, {"esp-idf": spec}), \
-                    mock.patch.dict(os.environ, {"GIT_ALLOW_PROTOCOL": "file"}), \
-                    mock.patch.object(build_esp_idf, "component_manager", manager), \
-                    mock.patch.object(manager, "ensure_esp_idf_tools"):
+                    mock.patch.dict(os.environ, {"GIT_ALLOW_PROTOCOL": "file"}):
                 checkout = manager.ensure_git_component("esp-idf", root, verify_only=False)
                 cache = checkout / "__pycache__/module.cpython-312.pyc"
                 cache.parent.mkdir()
@@ -226,7 +221,7 @@ class GitManagerTests(unittest.TestCase):
                 with self.assertRaisesRegex(manager.ComponentError, "local changes"):
                     manager.ensure_git_component("esp-idf", root, verify_only=False, directory_override=str(checkout))
                 self.assertEqual(cache.read_bytes(), expected)
-                self.assertEqual(build_esp_idf.prepare_sdk(root, ""), checkout)
+                self.assertEqual(manager.ensure_git_component("esp-idf", root, verify_only=False), checkout)
                 self.assertFalse(cache.exists())
                 self.assertFalse(child_cache.exists())
                 manager.ensure_git_component("esp-idf", root, verify_only=True)
@@ -239,8 +234,9 @@ class GitManagerTests(unittest.TestCase):
                 orphan.write_bytes(expected)
                 git(checkout, "update-index", "--assume-unchanged", "module.py")
                 (checkout / "module.py").write_text("VALUE = 2\n", encoding="utf-8")
+                manager.ensure_git_component("esp-idf", root, verify_only=False)
                 with self.assertRaises(manager.ComponentError):
-                    build_esp_idf.prepare_sdk(root, "")
+                    manager.ensure_git_component("esp-idf", root, verify_only=True)
                 self.assertEqual((checkout / "module.py").read_text(), "VALUE = 2\n")
                 self.assertEqual((cache.parent / "keep.txt").read_text(), "local data")
                 self.assertEqual(orphan.read_bytes(), expected)

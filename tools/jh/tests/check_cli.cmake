@@ -927,6 +927,10 @@ invoke(2 esp build --root "${JH_HAL_SOURCE}")
 contains("${stderr}" "esp build requires --project" "esp build without --project")
 esp_fails(validate-command "--clean is supported only by the build action"
   esp artifacts --root "${JH_HAL_SOURCE}" --project "${esp_project}" --clean)
+esp_fails(validate-command "The flash action requires --port"
+  esp flash --root "${JH_HAL_SOURCE}" --project "${esp_project}")
+esp_fails(validate-command "--clean is supported only by the build action"
+  esp flash --root "${JH_HAL_SOURCE}" --project "${esp_project}" --port fixture --clean)
 esp_fails(validate-command "--port is supported only by the flash action"
   esp build --root "${JH_HAL_SOURCE}" --project "${esp_project}" --port /dev/null)
 esp_fails(resolve-build-model "Unknown JaszczurHAL target: 'esp32c3'"

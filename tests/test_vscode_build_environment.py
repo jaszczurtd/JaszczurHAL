@@ -50,7 +50,6 @@ require(
     esp32s3_tooling["espIdf"]
     == {
         "builder": "jh",
-        "runner": "${jhRoot}/scripts/build_esp_idf.py",
         "artifactManifest": "${buildDir}/jh_esp_idf_artifacts.json",
     },
     "ESP32-S3 tooling runner contract changed",
@@ -78,6 +77,7 @@ with tempfile.TemporaryDirectory(prefix="jh-esp32s3-config-dump-") as temporary_
                 "module": "esp32s3_config_dump_test",
                 "target": "esp32s3",
                 "board": "waveshare-esp32-s3-zero",
+                "espIdf": {"runner": "tools/flash.py"},
             }
         ),
         encoding="utf-8",
@@ -97,6 +97,8 @@ with tempfile.TemporaryDirectory(prefix="jh-esp32s3-config-dump-") as temporary_
         esp32s3_config_dump["toolchain"] == "esp-idf"
         and esp32s3_config_dump["_sources"]["espIdf"]
         == "registry:esp32s3.build.provider"
+        and esp32s3_config_dump["espIdf"]["builder"] == "jh"
+        and esp32s3_config_dump["espIdf"]["runner"] == "tools/flash.py"
         and esp32s3_config_dump["identity"]
         == {"enabled": True, "usbVid": 0x303A, "usbPid": 0x1001}
         and esp32s3_config_dump["_sources"]["identity"]
@@ -350,6 +352,11 @@ with tempfile.TemporaryDirectory(prefix="jh ESP-IDF VS Code ") as temporary_text
             "/dev/ttyACM7",
         ]
     )
+    digest = "f1" * 32
+    flash_plan = {
+        "flash": ["jh", "esp", "flash", "--output", str(managed_output)],
+        "espFlashManifestSha256": digest,
+    }
     with mock.patch.object(
         runtime,
         "load_config_for_action",
@@ -364,22 +371,22 @@ with tempfile.TemporaryDirectory(prefix="jh ESP-IDF VS Code ") as temporary_text
     ) as release_port, mock.patch.object(
         runtime, "end_upload_release"
     ) as end_release, mock.patch.object(
-        runtime, "compile_firmware", return_value=(0, {})
+        runtime, "compile_firmware", return_value=(0, flash_plan)
     ) as upload_compile, mock.patch.object(
-        runtime, "run_command", return_value=0
+        runtime, "run_cancellable_jh", return_value=(0, None)
     ) as run_flash:
         require(runtime.command_upload(upload_args) == 0, "ESP-IDF upload failed")
     run_flash.assert_called_once()
     command = run_flash.call_args.args[0]
     require(
-        command[2] == "flash"
-        and Path(command[1]).name == "build_esp_idf.py"
-        and command[command.index("--port") + 1] == "/dev/ttyACM7"
+        command[:3] == ["jh", "esp", "flash"]
+        and command[command.index("--sha256") + 1] == digest
+        and "--port=/dev/ttyACM7" in command
         and command[command.index("--output") + 1] == str(managed_output),
         "ESP-IDF upload did not rebuild or hand the resolved port to the runner",
     )
     require(
-        (run_flash.call_args.kwargs.get("environment") or {}).get("JH_MANAGED_BUILD_ROOT")
+        (run_flash.call_args.args[1] or {}).get("JH_MANAGED_BUILD_ROOT")
         == str(managed_root),
         "ESP-IDF flash did not receive the managed build root",
     )
@@ -391,14 +398,12 @@ with tempfile.TemporaryDirectory(prefix="jh ESP-IDF VS Code ") as temporary_text
     with mock.patch.object(
         runtime, "load_windows_host_environment",
         return_value={"buildRoot": str(managed_root), "tools": {}},
-    ), mock.patch.object(runtime, "run_command", return_value=0) as run_flash:
+    ), mock.patch.object(runtime, "run_cancellable_jh", return_value=(0, None)) as run_flash:
         require(
-            runtime.run_esp_idf_action(
-                esp_upload_config, project, "flash", port="/dev/ttyACM7"
-            ) == 0,
+            runtime.flash_esp_build(flash_plan, "/dev/ttyACM7", None) == 0,
             "ESP-IDF flash without host tools failed",
         )
-    flash_environment = run_flash.call_args.kwargs.get("environment") or {}
+    flash_environment = run_flash.call_args.args[1] or {}
     require(
         flash_environment.get("JH_MANAGED_BUILD_ROOT") == str(managed_root)
         and flash_environment.get("PATH") == os.environ.get("PATH"),
@@ -420,7 +425,7 @@ with tempfile.TemporaryDirectory(prefix="jh ESP-IDF VS Code ") as temporary_text
         moving_records[:] = [
             serial_device("/dev/ttyACM8", aliases=(stable_alias,))
         ]
-        return 0
+        return 0, flash_plan
 
     with mock.patch.object(
         runtime,
@@ -431,13 +436,13 @@ with tempfile.TemporaryDirectory(prefix="jh ESP-IDF VS Code ") as temporary_text
     ), mock.patch.object(
         runtime, "native_device_json", side_effect=moving_adapter
     ), mock.patch.object(
-        runtime, "command_build", side_effect=move_verified_device_during_build
+        runtime, "compile_firmware", side_effect=move_verified_device_during_build
     ), mock.patch.object(
         runtime, "release_port_for_upload", return_value=0
     ) as moving_release, mock.patch.object(
         runtime, "end_upload_release"
     ), mock.patch.object(
-        runtime, "run_esp_idf_action", return_value=0
+        runtime, "flash_esp_build", return_value=0
     ) as moving_flash:
         require(
             runtime.command_upload(auto_upload_args) == 0,
@@ -445,7 +450,7 @@ with tempfile.TemporaryDirectory(prefix="jh ESP-IDF VS Code ") as temporary_text
         )
     moving_release.assert_called_once_with("/dev/ttyACM8", project)
     moving_flash.assert_called_once_with(
-        auto_config, project, "flash", port="/dev/ttyACM8"
+        flash_plan, str(Path("/dev/serial/by-id") / stable_alias), auto_config["identity"]
     )
 
     release_moving_records = [
@@ -472,7 +477,7 @@ with tempfile.TemporaryDirectory(prefix="jh ESP-IDF VS Code ") as temporary_text
     ), mock.patch.object(
         runtime, "native_device_json", side_effect=release_moving_adapter
     ), mock.patch.object(
-        runtime, "command_build", return_value=0
+        runtime, "compile_firmware", return_value=(0, flash_plan)
     ), mock.patch.object(
         runtime,
         "release_port_for_upload",
@@ -480,14 +485,14 @@ with tempfile.TemporaryDirectory(prefix="jh ESP-IDF VS Code ") as temporary_text
     ), mock.patch.object(
         runtime, "end_upload_release"
     ) as release_moving_end, mock.patch.object(
-        runtime, "run_esp_idf_action", return_value=0
+        runtime, "flash_esp_build", return_value=0
     ) as release_moving_flash:
         require(
             runtime.command_upload(auto_upload_args) == 0,
             "ESP-IDF upload lost the stable alias during monitor release",
         )
     release_moving_flash.assert_called_once_with(
-        auto_config, project, "flash", port="/dev/ttyACM8"
+        flash_plan, str(Path("/dev/serial/by-id") / stable_alias), auto_config["identity"]
     )
     release_moving_end.assert_called_once_with(project)
 
@@ -499,7 +504,7 @@ with tempfile.TemporaryDirectory(prefix="jh ESP-IDF VS Code ") as temporary_text
 
         def mutate_identity(*_args, **_kwargs):
             current_records[:] = replacement_records
-            return 0
+            return 0, flash_plan
 
         with mock.patch.object(
             runtime,
@@ -510,13 +515,13 @@ with tempfile.TemporaryDirectory(prefix="jh ESP-IDF VS Code ") as temporary_text
         ), mock.patch.object(
             runtime, "native_device_json", side_effect=adapter
         ), mock.patch.object(
-            runtime, "command_build", side_effect=mutate_identity
+            runtime, "compile_firmware", side_effect=mutate_identity
         ), mock.patch.object(
             runtime, "release_port_for_upload", return_value=0
         ) as release, mock.patch.object(
             runtime, "end_upload_release"
         ), mock.patch.object(
-            runtime, "run_esp_idf_action", return_value=0
+            runtime, "flash_esp_build", return_value=0
         ) as flash:
             return runtime.command_upload(upload_args), release, flash
 
@@ -562,7 +567,7 @@ with tempfile.TemporaryDirectory(prefix="jh ESP-IDF VS Code ") as temporary_text
     ), mock.patch.object(
         runtime, "native_device_json", side_effect=release_swap_adapter
     ), mock.patch.object(
-        runtime, "command_build", return_value=0
+        runtime, "compile_firmware", return_value=(0, flash_plan)
     ), mock.patch.object(
         runtime,
         "release_port_for_upload",
@@ -570,7 +575,7 @@ with tempfile.TemporaryDirectory(prefix="jh ESP-IDF VS Code ") as temporary_text
     ), mock.patch.object(
         runtime, "end_upload_release"
     ) as release_swap_end, mock.patch.object(
-        runtime, "run_esp_idf_action", return_value=0
+        runtime, "flash_esp_build", return_value=0
     ) as release_swap_flash:
         release_swap_status = runtime.command_upload(upload_args)
     require(
@@ -603,13 +608,13 @@ with tempfile.TemporaryDirectory(prefix="jh ESP-IDF VS Code ") as temporary_text
         ), mock.patch.object(
             runtime, "native_device_json", side_effect=adapter
         ), mock.patch.object(
-            runtime, "command_build", return_value=0
+            runtime, "compile_firmware", return_value=(0, flash_plan)
         ) as build, mock.patch.object(
             runtime, "release_port_for_upload", return_value=0
         ), mock.patch.object(
             runtime, "end_upload_release"
         ), mock.patch.object(
-            runtime, "run_esp_idf_action", return_value=0
+            runtime, "flash_esp_build", return_value=0
         ) as flash:
             return runtime.command_upload(args), build, flash
 
@@ -667,7 +672,7 @@ with tempfile.TemporaryDirectory(prefix="jh ESP-IDF VS Code ") as temporary_text
     )
     escaped_build.assert_called_once()
     escaped_flash.assert_called_once_with(
-        esp_config, project, "flash", port="/dev/ttyACM8"
+        flash_plan, "/dev/ttyACM8", None
     )
 
     monitor_commands: list[list[str]] = []

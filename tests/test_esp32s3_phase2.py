@@ -3,10 +3,8 @@
 
 from __future__ import annotations
 
-import importlib.util
 import json
 from pathlib import Path
-import shutil
 import sys
 import tempfile
 import unittest
@@ -21,52 +19,7 @@ SCRIPTS = ROOT / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 
 
-def load_module(name: str, path: Path):
-    spec = importlib.util.spec_from_file_location(name, path)
-    assert spec and spec.loader
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = module
-    spec.loader.exec_module(module)
-    return module
-
-
-esp_idf = load_module("jh_phase2_build_esp_idf", SCRIPTS / "build_esp_idf.py")
-
-
-def resolve_model(repo_root: Path, project: Path) -> dict:
-    return esp_idf.resolve_build_model(
-        repo_root,
-        project,
-        target="esp32s3",
-        board="waveshare-esp32-s3-zero",
-        project_name="esp32s3_phase2",
-        requested_sources=[],
-        features=[],
-        definitions=[],
-    )
-
-
-def create_phase2_project(project: Path) -> None:
-    project.mkdir(parents=True)
-    (project / "app.c").write_text(
-        "void app_start(void) {}\n"
-        "void app_task0(void) {}\n"
-        "void app_task1(void) {}\n",
-        encoding="utf-8",
-    )
-    (project / "hal_project_config.h").write_text(
-        "#pragma once\n"
-        "#define HAL_ENABLE_APP_TASK1 1\n"
-        "#define HAL_ENABLE_I2C 1\n"
-        "#define HAL_ENABLE_SPI 1\n"
-        "#define HAL_ENABLE_STACK_GUARD 1\n"
-        "#define HAL_ENABLE_UART 1\n"
-        "#define HAL_FREERTOS_TASK0_CORE 0\n"
-        "#define HAL_FREERTOS_TASK1_CORE 1\n"
-        "#define HAL_FREERTOS_TASK0_STACK 4096u\n"
-        "#define HAL_FREERTOS_TASK1_STACK 4096u\n",
-        encoding="utf-8",
-    )
+import generate_board_config  # noqa: E402
 
 
 class Phase2RegistryAndBuildModelTests(unittest.TestCase):
@@ -181,7 +134,7 @@ class Phase2RegistryAndBuildModelTests(unittest.TestCase):
         )
 
     def test_selected_board_generation_publishes_phase2_gpio_masks(self) -> None:
-        generator = esp_idf.generate_board_config
+        generator = generate_board_config
         targets, boards, capabilities = generator.load_registry(ROOT / "boards")
         with tempfile.TemporaryDirectory(prefix="jh-esp32-phase2-masks-") as text:
             output = Path(text) / "generated"
@@ -211,63 +164,6 @@ class Phase2RegistryAndBuildModelTests(unittest.TestCase):
         for name, value in expected_masks.items():
             with self.subTest(name=name):
                 self.assertIn(f"#define {name} UINT64_C({value})", config)
-
-    def test_phase2_features_resolve_source_and_dependency_graph(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="jh-esp32-phase2-project-") as text:
-            project = Path(text) / "project"
-            create_phase2_project(project)
-            model = resolve_model(ROOT, project)
-        self.assertEqual(
-            model["resolvedFeatures"],
-            [
-                "HAL_ENABLE_APP_TASK1",
-                "HAL_ENABLE_FREERTOS",
-                "HAL_ENABLE_I2C",
-                "HAL_ENABLE_SPI",
-                "HAL_ENABLE_STACK_GUARD",
-                "HAL_ENABLE_UART",
-            ],
-        )
-        self.assertEqual(model["componentDependencies"], ["freertos"])
-
-        optional_sources = {
-            "src/hal/i2c/hal_i2c.cpp",
-            "src/hal/impl/esp32/hal_i2c.cpp",
-            "src/hal/spi/hal_spi.cpp",
-            "src/hal/spi/hal_spi_device.cpp",
-            "src/hal/impl/esp32/hal_spi.cpp",
-            "src/hal/impl/esp32/hal_uart.cpp",
-        }
-        baseline_sources, _, baseline_dependencies = (
-            esp_idf.resolve_component_build_inputs(["HAL_ENABLE_FREERTOS"])
-        )
-        self.assertIn("src/hal/impl/esp32/hal_adc.cpp", baseline_sources)
-        self.assertTrue(optional_sources.isdisjoint(baseline_sources))
-        self.assertEqual(
-            set(model["integrationSources"]) - set(baseline_sources),
-            optional_sources,
-        )
-        self.assertEqual(
-            set(model["privateComponentDependencies"])
-            - set(baseline_dependencies),
-            {"esp_driver_i2c", "esp_driver_spi", "esp_driver_uart"},
-        )
-        for source in model["integrationSources"]:
-            self.assertTrue((ROOT / source).is_file(), source)
-
-    def test_model_resolution_is_hermetic_without_ignored_sdk_checkout(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="jh-esp32-phase2-cold-") as text:
-            cold_root = Path(text)
-            shutil.copytree(ROOT / "boards", cold_root / "boards")
-            shutil.copytree(ROOT / "config", cold_root / "config")
-            cold_project = cold_root / "project"
-            create_phase2_project(cold_project)
-
-            self.assertFalse((cold_root / "third_party/esp-idf").exists())
-            model = resolve_model(cold_root, cold_project)
-            self.assertIn("src/hal/impl/esp32/hal_adc.cpp", model["integrationSources"])
-            self.assertIn("src/hal/impl/esp32/hal_uart.cpp", model["integrationSources"])
-            self.assertFalse((cold_root / "third_party/esp-idf").exists())
 
 
 class Phase3FixtureSourceTests(unittest.TestCase):

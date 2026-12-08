@@ -21,6 +21,10 @@
 #endif
 
 #define RP2040_I2C_BUF_SIZE 255u
+/* Bus clear pacing: half an SCL period of the 100 kHz clear [us]. */
+#define RP2040_I2C_CLEAR_HALF_PERIOD_US 5u
+/* How long the bus clear waits for a stretched SCL to rise [us]. */
+#define RP2040_I2C_CLEAR_SCL_WAIT_US 100u
 
 typedef struct {
   uint8_t rx_buf[RP2040_I2C_BUF_SIZE];
@@ -115,6 +119,50 @@ static void i2c_hw_init_bus(uint8_t idx) {
   i2c_bus_state_t *st = &s_i2c[idx];
   i2c_hw_configure_pins(st->sda_pin, st->scl_pin);
   st->actual_clock_hz = i2c_init(i2c_bus_hw(idx), st->clock_hz);
+}
+
+/* The bus clear emulates open drain: a low line is driven, a high line is
+ * released to the pull-ups, so it never fights a device holding a line. */
+static void i2c_line_low(uint8_t pin) {
+  gpio_put(pin, false);
+  gpio_set_dir(pin, GPIO_OUT);
+}
+
+/* Release SCL and give a device that stretches the clock a bounded time to
+ * let it rise, then hold the high half-period. */
+static void i2c_release_scl(uint8_t scl_pin) {
+  gpio_set_dir(scl_pin, GPIO_IN);
+  for (uint32_t waited_us = 0u;
+       waited_us < RP2040_I2C_CLEAR_SCL_WAIT_US && !gpio_get(scl_pin);
+       ++waited_us) {
+    busy_wait_us(1u);
+  }
+  busy_wait_us(RP2040_I2C_CLEAR_HALF_PERIOD_US);
+}
+
+/* Up to nine SCL pulses clock out a device that holds SDA low in the middle
+ * of a byte; SDA then rises while SCL is high, which is a STOP. Leaves both
+ * pins as SIO inputs with pull-ups. */
+static void i2c_clear_lines(uint8_t sda_pin, uint8_t scl_pin) {
+  gpio_init(sda_pin);
+  gpio_init(scl_pin);
+  gpio_pull_up(sda_pin);
+  gpio_pull_up(scl_pin);
+  i2c_release_scl(scl_pin);
+
+  for (uint8_t pulse = 0u; pulse < 9u && !gpio_get(sda_pin); ++pulse) {
+    i2c_line_low(scl_pin);
+    busy_wait_us(RP2040_I2C_CLEAR_HALF_PERIOD_US);
+    i2c_release_scl(scl_pin);
+  }
+
+  i2c_line_low(scl_pin);
+  busy_wait_us(RP2040_I2C_CLEAR_HALF_PERIOD_US);
+  i2c_line_low(sda_pin);
+  busy_wait_us(RP2040_I2C_CLEAR_HALF_PERIOD_US);
+  i2c_release_scl(scl_pin);
+  gpio_set_dir(sda_pin, GPIO_IN);
+  busy_wait_us(RP2040_I2C_CLEAR_HALF_PERIOD_US);
 }
 
 #ifdef HAL_ENABLE_I2C_10BIT
@@ -303,6 +351,84 @@ static int i2c_10bit_read_timeout_us(i2c_inst_t *i2c, uint16_t addr,
 }
 #endif /* HAL_ENABLE_I2C_10BIT */
 
+/* The byte in flight and the STOP after it take about 20 bit times; the wait
+ * never exceeds one transfer timeout. */
+static uint32_t i2c_abort_wait_us(uint32_t clock_hz) {
+  const uint32_t two_bytes_us = (20u * 1000000u) / clock_hz + 1u;
+  return (two_bytes_us < HAL_RP_I2C_TIMEOUT_US) ? two_bytes_us
+                                                : HAL_RP_I2C_TIMEOUT_US;
+}
+
+/* A timeout returns from the Pico SDK (and from the 10-bit transfers built
+ * on it) without ABORT or STOP. The controller can stay inside the transfer:
+ * with its TX FIFO empty and no STOP queued the master holds SCL low, and
+ * every later transfer times out as well. Abort, reset the block, clear the
+ * bus and start the controller again with its pins, clock and width. */
+static void i2c_recover_bus(uint8_t idx) {
+  i2c_bus_state_t *st = &s_i2c[idx];
+  i2c_inst_t *i2c = i2c_bus_hw(idx);
+  i2c_hw_t *hw = i2c_get_hw(i2c);
+  if ((hw->enable & I2C_IC_ENABLE_ENABLE_BITS) != 0u) {
+    // The controller flushes its TX FIFO and sends STOP if it owns the bus.
+    hw->enable |= I2C_IC_ENABLE_ABORT_BITS;
+    const absolute_time_t deadline =
+        make_timeout_time_us(i2c_abort_wait_us(st->clock_hz));
+    while ((hw->enable & I2C_IC_ENABLE_ABORT_BITS) != 0u &&
+           !time_reached(deadline)) {
+      tight_loop_contents();
+    }
+  }
+  // The reset releases both lines in whatever state the abort left.
+  i2c_deinit(i2c);
+  i2c_clear_lines(st->sda_pin, st->scl_pin);
+  i2c_hw_init_bus(idx);
+#ifdef HAL_ENABLE_I2C_10BIT
+  if (st->addr_mode == HAL_I2C_ADDR_MODE_10BIT) {
+    i2c_hw_enable_10bit_mode(idx);
+  }
+#endif
+}
+
+/* One master write phase in the bus's addressing width. */
+static int i2c_master_write(uint8_t idx, hal_i2c_address_t address,
+                            const uint8_t *src, size_t len, bool nostop) {
+  int rc;
+#ifdef HAL_ENABLE_I2C_10BIT
+  if (s_i2c[idx].addr_mode == HAL_I2C_ADDR_MODE_10BIT) {
+    rc = i2c_10bit_write_timeout_us(i2c_bus_hw(idx), address, src, len, nostop,
+                                    HAL_RP_I2C_TIMEOUT_US);
+  } else
+#endif
+  {
+    rc = i2c_write_timeout_us(i2c_bus_hw(idx), (uint8_t)address, src, len,
+                              nostop, HAL_RP_I2C_TIMEOUT_US);
+  }
+  if (rc == PICO_ERROR_TIMEOUT) {
+    i2c_recover_bus(idx);
+  }
+  return rc;
+}
+
+/* One master read phase in the bus's addressing width, ending with STOP. */
+static int i2c_master_read(uint8_t idx, hal_i2c_address_t address, uint8_t *dst,
+                           size_t len) {
+  int rc;
+#ifdef HAL_ENABLE_I2C_10BIT
+  if (s_i2c[idx].addr_mode == HAL_I2C_ADDR_MODE_10BIT) {
+    rc = i2c_10bit_read_timeout_us(i2c_bus_hw(idx), address, dst, len, false,
+                                   HAL_RP_I2C_TIMEOUT_US);
+  } else
+#endif
+  {
+    rc = i2c_read_timeout_us(i2c_bus_hw(idx), (uint8_t)address, dst, len, false,
+                             HAL_RP_I2C_TIMEOUT_US);
+  }
+  if (rc == PICO_ERROR_TIMEOUT) {
+    i2c_recover_bus(idx);
+  }
+  return rc;
+}
+
 static bool i2c_ensure_initialized(uint8_t idx) {
   if (!s_i2c[idx].initialized) {
     HAL_ASSERT(false, "hal_i2c: bus used before hal_i2c_init_bus");
@@ -345,10 +471,9 @@ static hal_status_t i2c_status_from_result(uint8_t result) {
   }
 }
 
-static uint8_t i2c_probe_read(uint8_t idx, uint8_t address) {
+static uint8_t i2c_probe_read(uint8_t idx, hal_i2c_address_t address) {
   uint8_t dummy = 0u;
-  int rc = i2c_read_timeout_us(i2c_bus_hw(idx), address, &dummy, 1u, false,
-                               HAL_RP_I2C_TIMEOUT_US);
+  const int rc = i2c_master_read(idx, address, &dummy, 1u);
   if (rc == 1) {
     return HAL_I2C_RESULT_OK;
   }
@@ -357,21 +482,6 @@ static uint8_t i2c_probe_read(uint8_t idx, uint8_t address) {
   }
   return HAL_I2C_ERROR_GENERIC;
 }
-
-#ifdef HAL_ENABLE_I2C_10BIT
-static uint8_t i2c_probe_read_10bit(uint8_t idx, hal_i2c_address_t address) {
-  uint8_t dummy = 0u;
-  int rc = i2c_10bit_read_timeout_us(i2c_bus_hw(idx), address, &dummy, 1u,
-                                     false, HAL_RP_I2C_TIMEOUT_US);
-  if (rc == 1) {
-    return HAL_I2C_RESULT_OK;
-  }
-  if (rc == PICO_ERROR_TIMEOUT) {
-    return HAL_I2C_ERROR_TIMEOUT;
-  }
-  return HAL_I2C_ERROR_GENERIC;
-}
-#endif
 
 static hal_status_t i2c_init_bus_common(uint8_t bus, uint8_t sda_pin,
                                         uint8_t scl_pin, uint32_t clock_hz) {
@@ -531,24 +641,11 @@ hal_status_t hal_i2c_end_transmission_bus_ex(uint8_t bus) {
   }
   uint8_t result = HAL_I2C_ERROR_TIMEOUT;
   if (st->initialized) {
-#ifdef HAL_ENABLE_I2C_10BIT
-    if (st->addr_mode == HAL_I2C_ADDR_MODE_10BIT) {
-      if (st->tx_len == 0u) {
-        result = i2c_probe_read_10bit(idx, st->cur_addr);
-      } else {
-        int rc = i2c_10bit_write_timeout_us(i2c_bus_hw(idx), st->cur_addr,
-                                            st->tx_buf, st->tx_len, false,
-                                            HAL_RP_I2C_TIMEOUT_US);
-        result = i2c_result_from_write_rc(rc, st->tx_len);
-      }
-    } else
-#endif
-        if (st->tx_len == 0u) {
-      result = i2c_probe_read(idx, (uint8_t)st->cur_addr);
+    if (st->tx_len == 0u) {
+      result = i2c_probe_read(idx, st->cur_addr);
     } else {
-      int rc = i2c_write_timeout_us(i2c_bus_hw(idx), (uint8_t)st->cur_addr,
-                                    st->tx_buf, st->tx_len, false,
-                                    HAL_RP_I2C_TIMEOUT_US);
+      const int rc =
+          i2c_master_write(idx, st->cur_addr, st->tx_buf, st->tx_len, false);
       result = i2c_result_from_write_rc(rc, st->tx_len);
     }
   }
@@ -583,18 +680,7 @@ hal_status_t hal_i2c_write_read_bus_ex(uint8_t bus, hal_i2c_address_t address,
     return HAL_EUNINIT;
   }
 
-  int written;
-  int got = 0;
-#ifdef HAL_ENABLE_I2C_10BIT
-  if (s_i2c[idx].addr_mode == HAL_I2C_ADDR_MODE_10BIT) {
-    written = i2c_10bit_write_timeout_us(i2c_bus_hw(idx), address, tx, tx_len,
-                                         rx_len > 0u, HAL_RP_I2C_TIMEOUT_US);
-  } else
-#endif
-  {
-    written = i2c_write_timeout_us(i2c_bus_hw(idx), (uint8_t)address, tx,
-                                   tx_len, rx_len > 0u, HAL_RP_I2C_TIMEOUT_US);
-  }
+  const int written = i2c_master_write(idx, address, tx, tx_len, rx_len > 0u);
   HAL_ATOMIC_FETCH_ADD(&s_i2c[idx].transaction_count, 1u, HAL_ATOMIC_RELAXED);
   if (written != (int)tx_len) {
     i2c_unlock_idx(idx);
@@ -602,16 +688,7 @@ hal_status_t hal_i2c_write_read_bus_ex(uint8_t bus, hal_i2c_address_t address,
   }
 
   if (rx_len > 0u) {
-#ifdef HAL_ENABLE_I2C_10BIT
-    if (s_i2c[idx].addr_mode == HAL_I2C_ADDR_MODE_10BIT) {
-      got = i2c_10bit_read_timeout_us(i2c_bus_hw(idx), address, rx, rx_len,
-                                      false, HAL_RP_I2C_TIMEOUT_US);
-    } else
-#endif
-    {
-      got = i2c_read_timeout_us(i2c_bus_hw(idx), (uint8_t)address, rx, rx_len,
-                                false, HAL_RP_I2C_TIMEOUT_US);
-    }
+    const int got = i2c_master_read(idx, address, rx, rx_len);
     HAL_ATOMIC_FETCH_ADD(&s_i2c[idx].transaction_count, 1u, HAL_ATOMIC_RELAXED);
     if (got != (int)rx_len) {
       i2c_unlock_idx(idx);
@@ -663,17 +740,7 @@ static hal_status_t i2c_read_bytes_bus_impl(uint8_t bus,
     i2c_unlock_idx(idx);
     return HAL_EBUS;
   }
-  int got;
-#ifdef HAL_ENABLE_I2C_10BIT
-  if (s_i2c[idx].addr_mode == HAL_I2C_ADDR_MODE_10BIT) {
-    got = i2c_10bit_read_timeout_us(i2c_bus_hw(idx), address, rx, rx_len, false,
-                                    HAL_RP_I2C_TIMEOUT_US);
-  } else
-#endif
-  {
-    got = i2c_read_timeout_us(i2c_bus_hw(idx), (uint8_t)address, rx, rx_len,
-                              false, HAL_RP_I2C_TIMEOUT_US);
-  }
+  const int got = i2c_master_read(idx, address, rx, rx_len);
   s_i2c[idx].rx_len = 0u;
   s_i2c[idx].rx_pos = 0u;
   HAL_ATOMIC_FETCH_ADD(&s_i2c[idx].transaction_count, 1u, HAL_ATOMIC_RELAXED);
@@ -717,16 +784,7 @@ static hal_status_t i2c_request_from_bus_impl(uint8_t bus,
 
   int got = 0;
   if (count > 0u) {
-#ifdef HAL_ENABLE_I2C_10BIT
-    if (st->addr_mode == HAL_I2C_ADDR_MODE_10BIT) {
-      got = i2c_10bit_read_timeout_us(i2c_bus_hw(idx), address, st->rx_buf,
-                                      count, false, HAL_RP_I2C_TIMEOUT_US);
-    } else
-#endif
-    {
-      got = i2c_read_timeout_us(i2c_bus_hw(idx), (uint8_t)address, st->rx_buf,
-                                count, false, HAL_RP_I2C_TIMEOUT_US);
-    }
+    got = i2c_master_read(idx, address, st->rx_buf, count);
   }
   const hal_status_t status = i2c_status_from_read_rc(got, count);
   if (got < 0) {
@@ -784,39 +842,7 @@ hal_status_t hal_i2c_bus_clear_bus(uint8_t bus, uint8_t sda_pin,
   if (!i2c_bus_valid(bus)) {
     return HAL_EINVAL;
   }
-  (void)bus;
-
-  gpio_init(sda_pin);
-  gpio_init(scl_pin);
-  gpio_set_dir(sda_pin, GPIO_IN);
-  gpio_pull_up(sda_pin);
-  gpio_set_dir(scl_pin, GPIO_OUT);
-  gpio_put(scl_pin, true);
-  gpio_pull_up(scl_pin);
-  busy_wait_us(5u);
-
-  for (uint8_t i = 0u; i < 9u; ++i) {
-    if (gpio_get(sda_pin)) {
-      break;
-    }
-    gpio_put(scl_pin, false);
-    busy_wait_us(5u);
-    gpio_put(scl_pin, true);
-    busy_wait_us(5u);
-  }
-
-  gpio_set_dir(sda_pin, GPIO_OUT);
-  gpio_put(sda_pin, false);
-  busy_wait_us(5u);
-  gpio_put(scl_pin, true);
-  busy_wait_us(5u);
-  gpio_put(sda_pin, true);
-  busy_wait_us(5u);
-
-  gpio_set_dir(sda_pin, GPIO_IN);
-  gpio_pull_up(sda_pin);
-  gpio_set_dir(scl_pin, GPIO_IN);
-  gpio_pull_up(scl_pin);
+  i2c_clear_lines(sda_pin, scl_pin);
   return HAL_OK;
 }
 

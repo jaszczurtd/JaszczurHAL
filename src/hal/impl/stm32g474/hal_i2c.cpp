@@ -124,8 +124,13 @@ static hal_status_t i2c_status_from_result(uint8_t result) {
   }
 }
 
+static void i2c_bus_clear_bus_impl(uint8_t bus, uint8_t sda_pin,
+                                   uint8_t scl_pin);
+
 #ifdef JH_STM32G474_HW
 #define I2C_TIMEOUT 200000u
+/* ISR polls for the STOP that ends a timed-out transfer before the reset. */
+#define I2C_RECOVERY_STOP_POLLS (I2C_TIMEOUT / 8u)
 
 enum {
   I2C_CTRL_1 = 1u,
@@ -415,8 +420,9 @@ static hal_status_t i2c_hw_write_read(uint32_t base, hal_i2c_address_t addr,
   return i2c_hw_receive(base, rx, rx_len, &received);
 }
 
-/* Zero-byte probe: returns true if the device ACKs (is present). */
-static bool i2c_hw_ack(uint32_t base, hal_i2c_address_t addr, bool is_10bit) {
+/* Zero-byte probe. Returns HAL_I2C_RESULT_OK when the device ACKs. */
+static uint8_t i2c_hw_ack(uint32_t base, hal_i2c_address_t addr,
+                          bool is_10bit) {
   I2C_ICR_REG(base) = I2C_ICR_NACKCF | I2C_ICR_STOPCF;
   I2C_CR2_REG(base) =
       i2c_cr2_addr_bits(addr, is_10bit) | I2C_CR2_AUTOEND | I2C_CR2_START;
@@ -426,7 +432,39 @@ static bool i2c_hw_ack(uint32_t base, hal_i2c_address_t addr, bool is_10bit) {
   }
   const bool nack = (I2C_ISR_REG(base) & I2C_ISR_NACKF) != 0u;
   I2C_ICR_REG(base) = I2C_ICR_STOPCF | I2C_ICR_NACKCF;
-  return (to != 0u) && !nack;
+  if (to == 0u) {
+    return HAL_I2C_ERROR_TIMEOUT;
+  }
+  return nack ? HAL_I2C_ERROR_GENERIC : HAL_I2C_RESULT_OK;
+}
+
+/* A timed-out transfer can leave the controller owning the bus. Ask for a
+ * STOP, reset the controller (PE low releases SCL and SDA and resets its
+ * state machines), clear the bus and start the controller again with its
+ * pins and clock. */
+static void i2c_hw_recover(uint8_t bus) {
+  i2c_bus_state_t *st = i2c_state(bus);
+  const uint32_t base = st->hw_base;
+  I2C_CR2_REG(base) |= I2C_CR2_STOP;
+  for (uint32_t polls = I2C_RECOVERY_STOP_POLLS;
+       polls != 0u && (I2C_ISR_READ(base) & I2C_ISR_STOPF) == 0u; --polls) {
+  }
+  I2C_CR1_WRITE(base, I2C_CR1_REG(base) & ~I2C_CR1_PE);
+  // RM0440: PE stays low for three APB clocks; the bus clear below takes far
+  // longer than that before i2c_hw_configure_bus() sets it again.
+  i2c_bus_clear_bus_impl(bus, st->sda_pin, st->scl_pin);
+  (void)i2c_hw_configure_bus(st, i2c_hw_desc_for_bus(bus), st->sda_pin,
+                             st->scl_pin);
+  I2C_ICR_REG(base) = I2C_ICR_NACKCF | I2C_ICR_STOPCF;
+}
+
+/* Every master path ends here: a timeout recovers the bus before the status
+ * goes back to the caller. */
+static hal_status_t i2c_hw_finish(uint8_t bus, hal_status_t status) {
+  if (status == HAL_ETIMEOUT) {
+    i2c_hw_recover(bus);
+  }
+  return status;
 }
 #endif /* JH_STM32G474_HW */
 
@@ -597,6 +635,7 @@ hal_status_t hal_i2c_end_transmission_bus_ex(uint8_t bus) {
   if (i2c_hw_ready(st)) {
     err = i2c_hw_write(st->hw_base, st->cur_addr, i2c_state_is_10bit(st),
                        st->tx_buf, st->tx_len);
+    (void)i2c_hw_finish(bus, i2c_status_from_result(err));
   } else {
     err = HAL_I2C_ERROR_TIMEOUT;
   }
@@ -651,9 +690,9 @@ static hal_status_t i2c_write_read_bus_impl(uint8_t bus,
     return HAL_EBUS;
   }
 
-  const hal_status_t status =
-      i2c_hw_write_read(st->hw_base, address, i2c_state_is_10bit(st), tx,
-                        (int)tx_len, rx, (int)rx_len);
+  const hal_status_t status = i2c_hw_finish(
+      bus, i2c_hw_write_read(st->hw_base, address, i2c_state_is_10bit(st), tx,
+                             (int)tx_len, rx, (int)rx_len));
   st->transaction_count += (rx_len > 0u) ? 2u : 1u;
   i2c_unlock_bus(bus);
   return status;
@@ -732,8 +771,9 @@ static hal_status_t i2c_read_bytes_bus_impl(uint8_t bus,
   }
 
   uint8_t received = 0u;
-  const hal_status_t status = i2c_hw_read(
-      st->hw_base, address, i2c_state_is_10bit(st), rx, (int)rx_len, &received);
+  const hal_status_t status = i2c_hw_finish(
+      bus, i2c_hw_read(st->hw_base, address, i2c_state_is_10bit(st), rx,
+                       (int)rx_len, &received));
   st->rx_len = 0;
   st->rx_pos = 0;
   st->transaction_count++;
@@ -784,8 +824,9 @@ static hal_status_t i2c_request_from_bus_impl(uint8_t bus,
   hal_status_t status = HAL_OK;
 #ifdef JH_STM32G474_HW
   if (i2c_hw_ready(st)) {
-    status = i2c_hw_read(st->hw_base, address, i2c_state_is_10bit(st),
-                         st->rx_buf, (int)count, &got);
+    status = i2c_hw_finish(bus, i2c_hw_read(st->hw_base, address,
+                                            i2c_state_is_10bit(st), st->rx_buf,
+                                            (int)count, &got));
   } else {
     status = (count == 0u) ? HAL_OK : HAL_EBUS;
   }
@@ -830,9 +871,11 @@ bool hal_i2c_is_busy_bus(uint8_t bus, hal_i2c_address_t address) {
   i2c_bus_state_t *st = i2c_state(bus);
   if (i2c_hw_ready(st)) {
     i2c_lock_bus(bus);
-    bool ack = i2c_hw_ack(st->hw_base, address, i2c_state_is_10bit(st));
+    const uint8_t result =
+        i2c_hw_ack(st->hw_base, address, i2c_state_is_10bit(st));
+    (void)i2c_hw_finish(bus, i2c_status_from_result(result));
     i2c_unlock_bus(bus);
-    return !ack; /* busy/absent == did NOT ACK */
+    return result != HAL_I2C_RESULT_OK; /* busy/absent == did NOT ACK */
   }
   return true;
 #endif
@@ -852,9 +895,6 @@ uint32_t hal_i2c_get_transaction_count_bus(uint8_t bus) {
 hal_status_t hal_i2c_bus_clear(uint8_t sda_pin, uint8_t scl_pin) {
   return hal_i2c_bus_clear_bus(0, sda_pin, scl_pin);
 }
-
-static void i2c_bus_clear_bus_impl(uint8_t bus, uint8_t sda_pin,
-                                   uint8_t scl_pin);
 
 #ifdef JH_STM32G474_HW
 static bool i2c_resolve_clear_pins(uint8_t bus, uint8_t sda_pin,

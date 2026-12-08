@@ -28,6 +28,11 @@ include($ENV{IDF_PATH}/tools/cmake/project.cmake)
 idf_build_set_property(MINIMAL_BUILD ON)
 project(${JH_ESP_IDF_PROJECT_NAME})
 
+# ESP-IDF chooses this Python entry point at configure time. The native
+# flash command verifies the same wrapper even in a later shell.
+set(JH_ESPTOOL_WRAPPER "$ENV{ESPTOOL_WRAPPER}" CACHE INTERNAL
+    "esptool wrapper selected by ESP-IDF")
+
 # Share the status package and HAL installation with the other build families.
 include("${JH_ROOT}/cmake/jh_jhbase.cmake")
 jh_add_jhbase()

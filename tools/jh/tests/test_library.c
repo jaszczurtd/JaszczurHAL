@@ -27,6 +27,15 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifndef _WIN32
+#include <sys/stat.h>
+#endif
+
+static jb_vector_t fixture_environment;
+
+static const char *fixture_env(const char *name) {
+  return esp_environment_get(&fixture_environment, name);
+}
 
 static unsigned failures;
 
@@ -78,7 +87,7 @@ static bool prepend_path(const char *cmake) {
 #endif
   if (slash == NULL)
     return true;
-  const char *old = getenv("PATH");
+  const char *old = fixture_env("PATH");
   jb_string_t path = {0};
   bool ok = jb_string_init(&path, jb_heap_allocator()) == HAL_OK &&
             jb_string_append(&path, cmake, (size_t)(slash - cmake)) == HAL_OK &&
@@ -132,8 +141,10 @@ static int component_request(int argc, char **argv) {
     status = jb_file_write_atomic(jb_string_data(&log), jb_string_data(&text),
                                   jb_string_size(&text), false, &changed);
   const int result = status != HAL_OK ? 70
-                     : code_set       ? atoi(jb_string_data(&code))
-                                      : 0;
+                     : fixture_env("JH_TEST_ESP_RETRY") && previous.length == 0
+                         ? 1
+                     : code_set ? atoi(jb_string_data(&code))
+                                : 0;
   jb_file_release(&previous);
   jb_string_destroy(&text);
   jb_string_destroy(&code);
@@ -214,6 +225,57 @@ static bool file_is(const char *path, const char *text) {
 static bool absent(const char *path) {
   jb_fs_info_t info;
   return jb_fs_status(path, false, &info) == HAL_ENOENT;
+}
+
+static hal_status_t count_entry(void *context, const char *name,
+                                const jb_fs_info_t *info) {
+  (void)info;
+  (void)name;
+  ++*(size_t *)context;
+  return HAL_OK;
+}
+
+/* jh esp build --clean keeps its held lock file and removes every other
+ * entry, also a trash directory left by an interrupted clean and, on POSIX,
+ * entries whose names are not UTF-8. */
+static void check_clear_directory(const char *work) {
+  jb_string_t directory = {0}, lock = {0}, path = {0}, file = {0};
+  bool ready =
+      jb_string_init(&directory, jb_heap_allocator()) == HAL_OK &&
+      jb_string_init(&lock, jb_heap_allocator()) == HAL_OK &&
+      jb_string_init(&path, jb_heap_allocator()) == HAL_OK &&
+      jb_string_init(&file, jb_heap_allocator()) == HAL_OK &&
+      jh_path_join(work, "clear", &directory) == HAL_OK &&
+      jh_path_join(jb_string_data(&directory), "lock", &lock) == HAL_OK;
+  const char *root = jb_string_data(&directory);
+  static const char *const nested[] = {"nested", "trash"};
+  for (size_t i = 0; i < COUNTOF(nested) && ready; ++i)
+    ready = jh_path_join(root, nested[i], &path) == HAL_OK &&
+            jb_fs_mkdir(jb_string_data(&path), true) == HAL_OK &&
+            jh_path_join(jb_string_data(&path), "file", &file) == HAL_OK &&
+            write_text(jb_string_data(&file), nested[i]);
+  ready = ready && write_text(jb_string_data(&lock), "held");
+#ifndef _WIN32
+  char raw[4096];
+  ready =
+      ready &&
+      snprintf(raw, sizeof raw, "%s/\xff.log", root) < (int)sizeof raw &&
+      write_text(raw, "log") &&
+      snprintf(raw, sizeof raw, "%s/dir\xfe", root) < (int)sizeof raw &&
+      mkdir(raw, 0700) == 0 &&
+      snprintf(raw, sizeof raw, "%s/dir\xfe/\xfd", root) < (int)sizeof raw &&
+      write_text(raw, "nested");
+#endif
+  size_t entries = 0;
+  expect(ready && jh_process_clear_directory(root, "lock", "trash") == HAL_OK &&
+             jb_fs_list(root, count_entry, &entries) == HAL_OK &&
+             entries == 1 && file_is(jb_string_data(&lock), "held"),
+         "clearing a build directory keeps only its lock file");
+  expect(remove_tree(root), "remove the cleared directory");
+  jb_string_destroy(&file);
+  jb_string_destroy(&path);
+  jb_string_destroy(&lock);
+  jb_string_destroy(&directory);
 }
 
 /* jh_credentials_configure of project with failure; true for HAL_OK. */
@@ -330,6 +392,26 @@ typedef struct {
   jh_esp_t context;
 } esp_library_case_t;
 
+static bool esp_fixture_model(esp_library_case_t *test, const char *root,
+                              const char *project_dir, const char *name) {
+  jh_failure_init(&test->failure);
+  jh_esp_t *e = &test->context;
+  e->options = &test->options;
+  e->failure = &test->failure;
+  jh_board_registry_init(&e->boards);
+  jh_feature_registry_init(&e->features);
+  jh_hardware_registry_init(&e->hardware);
+  esp_model_init(&e->model);
+  if (!esp_list_init(e, &e->strings))
+    return false;
+  e->repo_root = esp_resolve(e, root, test->options.base);
+  const char *project =
+      project_dir != NULL
+          ? project_dir
+          : esp_join(e, e->repo_root, "link_libraries/esp32_lib");
+  return esp_ok(e) && esp_load_tables(e) && esp_resolve_model(e, project, name);
+}
+
 static bool esp_library_model(esp_library_case_t *test, const char *root,
                               const char *work, const char *config,
                               const char *variant, bool all_features,
@@ -344,23 +426,7 @@ static bool esp_library_model(esp_library_case_t *test, const char *root,
                                      .sources = &no_arguments,
                                      .defines = &no_arguments,
                                      .all_features = all_features};
-  jh_failure_init(&test->failure);
-  jh_esp_t *e = &test->context;
-  e->options = &test->options;
-  e->failure = &test->failure;
-  jh_board_registry_init(&e->boards);
-  jh_feature_registry_init(&e->features);
-  jh_hardware_registry_init(&e->hardware);
-  esp_model_init(&e->model);
-  if (!esp_list_init(e, &e->strings))
-    return false;
-  e->repo_root = esp_resolve(e, root, work);
-  const char *project =
-      project_dir != NULL
-          ? project_dir
-          : esp_join(e, e->repo_root, "link_libraries/esp32_lib");
-  return esp_ok(e) && esp_load_tables(e) &&
-         esp_resolve_model(e, project, "esp32_lib");
+  return esp_fixture_model(test, root, project_dir, "esp32_lib");
 }
 
 static void esp_library_case_destroy(esp_library_case_t *test) {
@@ -373,6 +439,94 @@ static void esp_library_case_destroy(esp_library_case_t *test) {
   jh_list_destroy(&e->strings);
   jh_failure_destroy(&test->failure);
   *test = (esp_library_case_t){0};
+}
+
+/* Inspect the native backend on a fixture, without installing an SDK or
+ * starting a build. Use real generated files and the normal validation API. */
+static int esp_fixture(int argc, char **argv) {
+  const char *action = argv[1], *root = argv[2], *project = argv[3],
+             *out = argv[4];
+  esp_library_case_t test = {0};
+  jh_esp_t *e = &test.context;
+  jb_vector_t defines = {0}, includes = {0}, archives = {0}, sources = {0};
+  jb_vector_t *lists[] = {&defines, &includes, &archives, &sources};
+  hal_status_t status = HAL_OK;
+  for (size_t i = 0; i < COUNTOF(lists) && status == HAL_OK; ++i)
+    status = jh_list_init(lists[i]);
+  for (int i = 7; i < argc && status == HAL_OK; ++i) {
+    jb_vector_t *values = &defines;
+    if (strcmp(argv[i], "--include-dir") == 0)
+      values = &includes;
+    else if (strcmp(argv[i], "--link-library") == 0)
+      values = &archives;
+    else if (strcmp(argv[i], "--source") == 0)
+      values = &sources;
+    if (values != &defines)
+      ++i;
+    status = i < argc ? jh_list_push(values, jh_span(argv[i])) : HAL_EINVAL;
+  }
+  test.options = (jh_esp_options_t){.base = root,
+                                    .project = project,
+                                    .target = argv[5],
+                                    .board = argv[6],
+                                    .assembly = "",
+                                    .variant = "",
+                                    .project_config = "",
+                                    .sources = &sources,
+                                    .defines = &defines,
+                                    .include_dirs = &includes,
+                                    .link_libraries = &archives};
+  if (status == HAL_OK && esp_fixture_model(&test, root, project, "firmware")) {
+    e->build_dir = esp_resolve(e, out, root);
+    e->log = stderr;
+    if (strcmp(action, "esp-model") == 0) {
+      esp_json_t json = {0};
+      if (esp_materialize(e) && esp_json_begin(e, &json)) {
+        const jh_esp_model_t *m = &e->model;
+        esp_json_list(&json, "requestedFeatures", &m->requested);
+        esp_json_list(&json, "resolvedFeatures", &m->resolved);
+        esp_json_list(&json, "integrationSources", &m->integration_sources);
+        esp_json_list(&json, "componentDependencies",
+                      &m->component_dependencies);
+        esp_json_list(&json, "privateDependencies", &m->private_dependencies);
+        esp_json_list(&json, "managedFrameworks", &m->managed_frameworks);
+        esp_json_end(&json);
+        if (esp_storage(e, json.status))
+          puts(jb_string_data(&json.text));
+      }
+      jb_string_destroy(&json.text);
+    } else if (strcmp(action, "esp-abi") == 0) {
+      jb_vector_t command = {0};
+      if (esp_list_init(e, &command) && esp_abi_command(e, &command))
+        puts(esp_join_list(e, &command, "\n"));
+      jh_list_destroy(&command);
+    } else {
+      e->idf_version = fixture_env("JH_TEST_ESP_VERSION");
+      e->idf_commit = fixture_env("JH_TEST_ESP_COMMIT");
+      e->idf_dir = fixture_env("JH_TEST_ESP_SDK");
+      if (esp_environment_capture(e, &e->environment)) {
+        e->exported = true;
+        if (strcmp(action, "esp-provenance") == 0)
+          (void)esp_collect_toolchain(e);
+        else if (strcmp(action, "esp-flash") == 0) {
+          test.options.port = fixture_env("JH_TEST_ESP_PORT");
+          (void)esp_flash(e, fixture_env("JH_TEST_MANIFEST_SHA256"));
+        } else {
+          size_t images = 0;
+          char digest[65] = {0};
+          (void)esp_validate_artifacts(e, &images, NULL, digest);
+        }
+      }
+      jh_list_destroy(&e->environment);
+    }
+  }
+  const int code = status == HAL_OK && esp_ok(e) ? 0 : 1;
+  if (code != 0 && e->failure != NULL)
+    fprintf(stderr, "%s\n", jb_string_data(&test.failure.message));
+  esp_library_case_destroy(&test);
+  for (size_t i = 0; i < COUNTOF(lists); ++i)
+    jh_list_destroy(lists[i]);
+  return code;
 }
 
 static bool supported_closure(const jh_esp_model_t *model) {
@@ -541,7 +695,212 @@ done:
   check_esp_device_tree_output(root, work);
 }
 
-int main(int argc, char **argv) {
+typedef struct {
+  FILE *log;
+  const char *config, *text;
+  jb_file_lock_t *lock;
+  unsigned polls;
+  bool released;
+} lock_wait_t;
+
+/* Once the build announces that it waits for the lock, change the project
+ * configuration and release the lock. Give up after about ten seconds of
+ * polls instead of letting a build that never announces wait forever. */
+static bool lock_wait_canceled(void *context) {
+  lock_wait_t *wait = context;
+  if (!wait->released && ftell(wait->log) > 0)
+    wait->released = write_text(wait->config, wait->text) &&
+                     jb_file_lock_release(&wait->lock) == HAL_OK;
+  return !wait->released && ++wait->polls > 2000;
+}
+
+/* esp-wait <root> <project> <output> <target> <board> <header>: jh esp build
+ * of a project whose hal_project_config.h becomes the contents of header
+ * while the build waits for the build lock this program holds. */
+static int esp_wait_fixture(char **argv) {
+  static const jb_vector_t none = {0};
+  jb_string_t lock = {0}, config = {0}, log = {0};
+  jb_file_data_t header = {0};
+  lock_wait_t wait = {0};
+  jh_failure_t failure;
+  jh_failure_init(&failure);
+  jh_esp_result_t result;
+  jh_esp_result_init(&result);
+  const bool ready =
+      jb_string_init(&lock, jb_heap_allocator()) == HAL_OK &&
+      jb_string_init(&config, jb_heap_allocator()) == HAL_OK &&
+      jb_string_init(&log, jb_heap_allocator()) == HAL_OK &&
+      jh_path_join(argv[4], ".jh-build.lock", &lock) == HAL_OK &&
+      jh_path_join(argv[3], "hal_project_config.h", &config) == HAL_OK &&
+      jh_path_join(argv[4], "esp-wait.log", &log) == HAL_OK &&
+      jb_file_read(argv[7], 4096, &header) == HAL_OK &&
+      jb_fs_mkdir(argv[4], true) == HAL_OK &&
+      jb_file_lock_acquire(jb_string_data(&lock), 0, NULL, NULL, &wait.lock) ==
+          HAL_OK &&
+      (wait.log = fopen(jb_string_data(&log), "w+b")) != NULL;
+  int code = 70;
+  if (ready) {
+    jb_string_t text = {0};
+    if (jb_string_init(&text, jb_heap_allocator()) == HAL_OK &&
+        jb_string_append(&text, (const char *)header.data, header.length) ==
+            HAL_OK) {
+      wait.config = jb_string_data(&config);
+      wait.text = jb_string_data(&text);
+      const jh_esp_options_t options = {.root = argv[2],
+                                        .base = argv[2],
+                                        .action = JH_ESP_ACTION_BUILD,
+                                        .project = argv[3],
+                                        .target = argv[5],
+                                        .board = argv[6],
+                                        .assembly = "",
+                                        .name = "",
+                                        .output = argv[4],
+                                        .variant = "",
+                                        .idf_dir = "",
+                                        .port = "",
+                                        .project_config = "",
+                                        .sources = &none,
+                                        .include_dirs = &none,
+                                        .link_libraries = &none,
+                                        .defines = &none,
+                                        .log = wait.log,
+                                        .canceled = lock_wait_canceled,
+                                        .cancel_context = &wait};
+      (void)jh_esp_run(&options, &result, &failure);
+      code = !wait.released ? 2 : failure.exit_code;
+      if (failure.status != HAL_OK)
+        (void)fprintf(stderr, "%s\n", jb_string_data(&failure.message));
+    }
+    jb_string_destroy(&text);
+  }
+  if (wait.log != NULL)
+    (void)fclose(wait.log);
+  (void)jb_file_lock_release(&wait.lock);
+  jb_file_release(&header);
+  jh_esp_result_destroy(&result);
+  jh_failure_destroy(&failure);
+  jb_string_destroy(&log);
+  jb_string_destroy(&config);
+  jb_string_destroy(&lock);
+  return code;
+}
+
+/* Replace the original application just as esptool begins. Its positional
+ * arguments must still point to the bytes verified from the previous build,
+ * staged in TMPDIR. As under idf.py flash, esptool runs in the build
+ * directory, where it reads esptool.cfg, and receives ESPPORT and ESPBAUD. */
+static int fixture_esptool_write(int argc, char **argv) {
+  if (!esp_is_file("sdkconfig"))
+    return 5;
+  if (strcmp(argv[1], "-m") != 0) {
+    if (!file_is(argv[1], "# fixture wrapper"))
+      return 5;
+    puts("configured wrapper");
+  }
+  static const char *const names[] = {"ESPPORT", "ESPBAUD", "TMPDIR"};
+  for (size_t i = 0; i < COUNTOF(names); ++i) {
+    const char *value = fixture_env(names[i]);
+    printf("%s=%s\n", names[i], value != NULL ? value : "");
+  }
+  const char *staged = fixture_env("TMPDIR");
+  if (staged == NULL || *staged == '\0')
+    return 6;
+  const char *app = fixture_env("JH_TEST_ESP_ORIGINAL_APP");
+  if (app && !write_text(app, "replacement application"))
+    return 2;
+  const char *ccache = fixture_env("JH_TEST_EXPECT_CCACHE");
+  if (ccache && (!fixture_env("IDF_CCACHE_ENABLE") ||
+                 strcmp(ccache, fixture_env("IDF_CCACHE_ENABLE")) != 0 ||
+                 !fixture_env("PATH") ||
+                 !strstr(fixture_env("PATH"), "fixture-tool-directory")))
+    return 2;
+  for (int i = 3; i < argc; ++i) {
+    if (strncmp(argv[i], "0x", 2) != 0) {
+      puts(argv[i]);
+      continue;
+    }
+    const char *offset = argv[i];
+    jb_file_data_t image = {0};
+    if (++i == argc || strncmp(argv[i], staged, strlen(staged)) != 0)
+      return 6;
+    if (jb_file_read(argv[i], 128, &image) != HAL_OK)
+      return 3;
+    printf("%s ", offset);
+    const bool written =
+        fwrite(image.data, 1, image.length, stdout) == image.length;
+    puts("");
+    jb_file_release(&image);
+    if (!written)
+      return 4;
+  }
+  return fixture_env("JH_TEST_ESP_FLASH_FAIL") ? 17 : 0;
+}
+
+static int run_fixture(int argc, char **argv) {
+  /* The fixture copies this binary under SDK tool names to exercise the
+   * provenance and Ninja checks through real child processes. */
+  if (fixture_env("JH_TEST_ESP_SDK") != NULL) {
+    const char *name = esp_name(argv[0]);
+    if (argc == 7 && strstr(argv[1], "idf_tools.py") != NULL &&
+        strcmp(argv[4], "export") == 0) {
+      if (!fixture_env("PYTHONPYCACHEPREFIX") ||
+          !fixture_env("IDF_DEACTIVATE_FILE_PATH"))
+        return 2;
+      printf("IDF_PYTHON_ENV_PATH=%s\nIDF_CCACHE_ENABLE=1\n",
+             fixture_env("JH_TEST_ESP_SDK"));
+      puts("PATH=fixture-tool-directory"
+#ifdef _WIN32
+           ";%PATH%"
+#else
+           ":$PATH"
+#endif
+      );
+      return 0;
+    }
+    if (argc == 2 && strcmp(argv[1], "--version") == 0) {
+      if (strstr(name, "-gcc") != NULL)
+        puts("xtensa-esp-elf-gcc fixture esp-1.2");
+      else if (strncmp(name, "ninja", 5) == 0)
+        puts("1.11.2");
+      else
+        puts("Python 3.12.3");
+      return 0;
+    }
+    if (argc > 4 && strcmp(argv[2], "esptool") == 0)
+      return fixture_esptool_write(argc, argv);
+    if (argc == 4 && strcmp(argv[1], "-m") == 0 &&
+        strcmp(argv[2], "esptool") == 0) {
+      puts("esptool v5.0.0");
+      return 0;
+    }
+    if (argc == 4 && strcmp(argv[1], "-c") == 0 &&
+        strcmp(argv[3], "[\"esptool\",\"idf-monitor\"]") == 0) {
+      const char *versions = fixture_env("JH_TEST_PYTHON_VERSIONS");
+      if (versions == NULL)
+        return 2;
+      puts(versions);
+      return 0;
+    }
+    if (strncmp(name, "ninja", 5) == 0 && argc >= 3 &&
+        strcmp(argv[argc - 2], "-n") == 0 &&
+        strcmp(argv[argc - 1], "firmware.elf") == 0) {
+      if (!fixture_env("JH_ESP_IDF_GENERATED_DIR") ||
+          !fixture_env("JH_ESP_IDF_PROJECT_CONFIG"))
+        return 1;
+      if (argc == 5)
+        puts("ninja explain: output obj older than most recent input "
+             "/src/edited.h");
+      else if (fixture_env("JH_TEST_NINJA_STALE"))
+        puts("[1/1] CC obj");
+      else
+        puts("ninja: no work to do.");
+      return 0;
+    }
+  }
+  if (argc == 8 && strcmp(argv[1], "esp-wait") == 0)
+    return esp_wait_fixture(argv);
+  if (argc >= 7 && strncmp(argv[1], "esp-", 4) == 0)
+    return esp_fixture(argc, argv);
   if (argc > 3 && strcmp(argv[2], "component") == 0)
     return component_request(argc, argv);
   if (argc != 4)
@@ -620,6 +979,7 @@ int main(int argc, char **argv) {
   expect(install(b, p, base, NULL, NULL, &status) == 0 && status == HAL_OK,
          "install without a callback");
   check_esp_library_models(argv[3], base);
+  check_clear_directory(base);
   check_credentials_configure(base);
 done:
   expect(remove_tree(jb_string_data(&work)), "remove the fixtures");
@@ -631,4 +991,17 @@ done:
   jb_string_destroy(&self);
   jb_string_destroy(&cwd);
   return failures == 0 ? 0 : 1;
+}
+
+int main(int argc, char **argv) {
+  jh_failure_t failure;
+  jh_failure_init(&failure);
+  const jh_esp_options_t options = {0};
+  jh_esp_t esp = {.options = &options, .failure = &failure};
+  const int result = esp_environment_capture(&esp, &fixture_environment)
+                         ? run_fixture(argc, argv)
+                         : 70;
+  jh_list_destroy(&fixture_environment);
+  jh_failure_destroy(&failure);
+  return result;
 }

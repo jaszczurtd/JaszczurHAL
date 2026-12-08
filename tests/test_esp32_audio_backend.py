@@ -7,7 +7,6 @@ import json
 from pathlib import Path
 import re
 import sys
-import tempfile
 
 
 from repo_root import repo_root  # noqa: E402
@@ -15,7 +14,6 @@ from repo_root import repo_root  # noqa: E402
 ROOT = repo_root(sys.argv, __file__)
 sys.path.insert(0, str(ROOT / "scripts"))
 
-import build_esp_idf
 import generate_hal_features
 import device_tree_project
 
@@ -44,19 +42,6 @@ def function_body(text: str, signature: str) -> str:
     raise AssertionError(f"unterminated function: {signature}")
 
 
-def resolve(project: Path, features: list[str]) -> dict:
-    return build_esp_idf.resolve_build_model(
-        ROOT,
-        project,
-        target="esp32s3",
-        board="",
-        project_name="audio_probe",
-        requested_sources=[],
-        features=features,
-        definitions=[],
-    )
-
-
 # The allowlist must carry the whole audio closure; otherwise a project that
 # asks for DACless is rejected before the backend is ever compiled.
 target = json.loads(read("boards/targets/esp32s3.json"))
@@ -80,51 +65,10 @@ for symbol, source in (
     )
 
 require(
-    build_esp_idf.ESP_IDF_TARGET_SOURCES["HAL_ENABLE_DMA_PWM_AUDIO"]
-    == ("src/hal/impl/esp32/hal_dma_pwm_audio.cpp",),
+    json.loads(read("config/tooling/esp_idf_components.json"))["targetSources"]["HAL_ENABLE_DMA_PWM_AUDIO"]
+    == ["src/hal/impl/esp32/hal_dma_pwm_audio.cpp"],
     "the ESP-IDF graph does not select the ESP32 audio backend",
 )
-
-with tempfile.TemporaryDirectory(prefix="jh-esp32-audio-") as temporary:
-    project = Path(temporary)
-    (project / "app.c").write_text(
-        "void app_start(void) {}\nvoid app_task0(void) {}\n", encoding="utf-8"
-    )
-    (project / "hal_project_config.h").write_text(
-        "#pragma once\n#define HAL_ENABLE_DACLESS 1\n", encoding="utf-8"
-    )
-    audio_model = resolve(project, [])
-    resolved = set(audio_model["resolvedFeatures"])
-    for symbol in (
-        "HAL_ENABLE_DACLESS",
-        "HAL_ENABLE_DMA_PWM_AUDIO",
-        "HAL_ENABLE_PWM_FREQ",
-    ):
-        require(symbol in resolved, f"DACless does not resolve {symbol}")
-
-    sources = set(audio_model["integrationSources"])
-    for source in (
-        "src/hal/impl/esp32/hal_dma_pwm_audio.cpp",
-        "src/hal/impl/esp32/hal_pwm_freq.cpp",
-        "src/hal/audio/hal_dma_pwm_audio.cpp",
-        "src/hal/audio/hal_dacless.cpp",
-        "src/hal/audio/dacless/dacless.cpp",
-    ):
-        require(source in sources, f"the audio build graph is missing {source}")
-    for source in sources:
-        require((ROOT / source).is_file(), f"missing audio source: {source}")
-
-    # The sample clock is an interrupt that writes LEDC while the flash cache
-    # may be disabled, so both drivers must be reachable from IRAM.
-    defaults = build_esp_idf._render_sdkconfig_defaults(audio_model)
-    for option in (
-        "CONFIG_GPTIMER_ISR_HANDLER_IN_IRAM=y",
-        "CONFIG_LEDC_CTRL_FUNC_IN_IRAM=y",
-    ):
-        require(option in defaults, f"generated sdkconfig is missing {option}")
-
-    plain = build_esp_idf._render_sdkconfig_defaults(resolve(project, []))
-    require("CONFIG_LEDC_CTRL_FUNC_IN_IRAM=y" in plain, "audio IRAM option drifted")
 
 backend = read("src/hal/impl/esp32/hal_dma_pwm_audio.cpp")
 require(

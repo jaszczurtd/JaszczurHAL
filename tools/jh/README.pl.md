@@ -1092,17 +1092,14 @@ instalacji zawiera te wartości.
 
 `jh esp build --root <checkout> --project <katalog> [opcje]` kompiluje projekt
 firmware ESP-IDF w ustalonej wersji ESP-IDF, a `jh esp artifacts` ponownie
-sprawdza istniejący build bez kompilowania. Polecenia zastępują akcje `build`
-i `artifacts` skryptu `scripts/build_esp_idf.py` i przyjmują jego opcje:
+sprawdza istniejący build bez kompilowania. Polecenia przyjmują
 `--target` (domyślnie `esp32s3`), `--board` albo `--assembly`, `--variant`,
 `--name`, `--output`, wielokrotne `--source`, `--include-dir`,
 `--link-library` i `--define`, `--clean` (tylko build), `--all-features`,
-`--project-config` oraz `--idf-dir`. Katalog builda zawiera to, co zapisywał
-skrypt Pythona: wejścia płytki albo device tree w `generated/jaszczurhal/`,
+`--project-config` oraz `--idf-dir`. W katalogu builda znajdziesz wejścia płytki albo device tree w `generated/jaszczurhal/`,
 `sdkconfig.defaults` z jego stemplem, `jh_esp_idf_project.cmake` i `.json`,
 `jh_esp_idf_toolchain.json`, `build.log` oraz manifest
-`jh_esp_idf_artifacts.json`, więc `scripts/build_esp_idf.py flash` przyjmuje
-build wykonany przez `jh esp`. Listy źródeł i zależności komponentów pochodzą
+`jh_esp_idf_artifacts.json`. Listy źródeł i zależności komponentów pochodzą
 z `config/tooling/esp_idf_components.json`. Po każdym buildzie `build.log`
 zawiera kolejno wyjście `idf.py reconfigure` i `cmake --build`. Walidacja
 artefaktów sprawdza diagnostykę obu faz. Procesy ESP-IDF dostają `TMPDIR`
@@ -1111,9 +1108,41 @@ startem i usuwa go po zakończeniu. Kconfgen z ESP-IDF przy każdej konfiguracji
 zostawia w katalogu tymczasowym pusty `kconfgen_tmp*.old`; takie pliki znikają
 razem z przebiegiem, zamiast gromadzić się w systemowym katalogu tymczasowym.
 
+Każde polecenie `jh esp` zakłada wyłączną blokadę `.jh-build.lock` w katalogu
+builda. Gdy trzyma ją inny build tego katalogu, polecenie informuje o tym na
+stdout (z `--json` na stderr), czeka, a potem jeszcze raz wyznacza projekt,
+bo ten mógł się w międzyczasie zmienić. Jeśli projekt wskazuje teraz inny
+katalog builda, polecenie kończy się błędem. `--clean` usuwa z katalogu builda
+wszystko poza tą blokadą.
+
+Aby wgrać firmware, uruchom `jh esp flash --root <checkout> --project <katalog>
+--port <port>` z tym samym targetem, płytką lub montażem i katalogiem buildu,
+co przy kompilacji. Polecenie sprawdza opublikowany manifest i zapisuje obrazy
+pod podanymi w nim adresami. Opcją `--sha256 <suma>` wskażesz konkretny
+manifest. `jh esp build --json` zwraca jego sumę w polu `manifestSha256`.
+`--require-available` odrzuca port, którego nie ma, a `--identity-json <json>`
+odrzuca też port o niepasującej tożsamości USB, tak jak `jh serial check`.
+Oba sprawdzenia działają tuż przed otwarciem portu przez `esptool`.
+`jh-vscode upload` przekazuje `espFlashManifestSha256` z `jh compile --json`
+i żąda sprawdzenia dostępności, a gdy projekt określa tożsamość USB, także
+sprawdzenia tożsamości. Port w postaci URL, np. `rfc2217://` lub `socket://`,
+trafia do `esptool` bez zmian i otwiera go pyserial; żadne ze sprawdzeń nie
+przyjmuje takiego portu.
+
+`esptool` działa tak, jak uruchamia go `idf.py flash`: w katalogu builda, gdzie
+czyta też `esptool.cfg`, z `ESPPORT` i `ESPBAUD` ustawionymi na port i prędkość
+tego wgrywania. Prędkość pochodzi ze zmiennej środowiska `ESPBAUD`, a domyślnie
+wynosi 460800. Kopie obrazów trafiają do `tmp/`, który wskazuje `TMPDIR`, i
+znikają razem z nim po wgraniu. Przebieg wgrywania zapisuje się w pliku
+`flash.log` w katalogu buildu. Jeśli build użył `ESPTOOL_WRAPPER`, manifest
+zawiera bezwzględną ścieżkę i sumę SHA-256 tego skryptu. Przed wgraniem `jh`
+sprawdza skrypt i uruchamia go w Pythonie ESP-IDF. Jeśli skrypt zmieni się
+w trakcie wgrywania, następująca po nim kontrola artefaktów kończy się błędem.
+
 Błąd wypisuje `jh: stage=<etap> failed: <komunikat>` i zapisuje tę samą linię
 do `jh_esp_idf_failure.txt` w katalogu builda. Polecenie kończy się wtedy
-kodem 1, kodem 4 przy braku pamięci i kodem 130 po przerwaniu. Python hosta,
+kodem 1, kodem 4 przy braku pamięci lub odrzuceniu portu przez
+`jh esp flash` i kodem 130 po przerwaniu. Python hosta,
 który eksportuje środowisko ESP-IDF i uruchamia menedżer komponentów, to
 `JH_COMPONENT_PYTHON` albo `python3` (`python` na Windows) z `PATH`, czyli
 interpreter używany przez skrypty `scripts/ensure_*.sh`; jh-vscode ustawia

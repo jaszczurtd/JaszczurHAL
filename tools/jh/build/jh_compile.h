@@ -69,6 +69,9 @@ typedef struct {
   /** Lowercase manifest SHA-256 verified against the ESP-IDF OTA copy. Empty
    * for all other builds. */
   char ota_sha256[65];
+  /** SHA-256 of the manifest published by this ESP build. Pass it to
+   * jh esp flash --sha256 when uploading the build over a serial port. */
+  char esp_flash_manifest_sha256[65];
 } jh_compile_t;
 
 void jh_compile_init(jh_compile_t *compile);

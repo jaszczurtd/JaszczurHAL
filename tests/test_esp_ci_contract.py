@@ -38,8 +38,7 @@ def workflow_step(body: str, name: str) -> str:
 
 
 def require_native_esp_build(body: str, context: str) -> None:
-    """The production ESP-IDF build runs in the native backend, jh esp build;
-    scripts/build_esp_idf.py keeps only the flash action."""
+    """The production ESP-IDF build runs through jh esp build."""
     require(
         re.search(r"\besp build\b", body) is not None and "--root" in body,
         f"{context} does not invoke the production ESP-IDF build action (jh esp build)",

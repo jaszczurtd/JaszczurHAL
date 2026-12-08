@@ -75,6 +75,15 @@ extern "C" {
  * Init order: hal_i2c_init()/hal_i2c_init_bus() is still required to
  * configure pins, clock and start the selected hardware controller before real
  * bus traffic.
+ *
+ * Timeout recovery: on RP, STM32G474 and ESP32 a master transfer that times
+ * out does not leave the bus stuck. Before the call returns HAL_ETIMEOUT (or
+ * HAL_I2C_ERROR_TIMEOUT, or "busy" from hal_i2c_is_busy()), the backend ends
+ * the transfer, resets the controller, clears the bus as
+ * hal_i2c_bus_clear_bus() does and starts the controller again with the same
+ * pins, clock and addressing width. The next call starts on a fresh
+ * controller. The recovery runs under the bus lock; on RP it adds at most
+ * about 1.3 ms at 400 kHz to the timed-out phase.
  */
 
 #include <stdbool.h>
@@ -621,6 +630,8 @@ uint32_t hal_i2c_get_transaction_count_bus(uint8_t bus);
  * Toggles SCL up to 9 times at GPIO level to release a slave that is
  * holding SDA low (e.g. after a master reset mid-transaction), then
  * generates a STOP condition.  Leaves SDA/SCL as inputs with pull-ups.
+ * The pins work as open drain: the procedure drives a line only low and lets
+ * the pull-ups raise it, so it never fights a device that holds a line.
  *
  * Must be called @b before hal_i2c_init() - the bus is not usable for
  * I2C transactions during this procedure.

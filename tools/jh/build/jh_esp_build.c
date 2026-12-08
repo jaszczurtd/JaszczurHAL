@@ -10,6 +10,9 @@
 #include <stdlib.h>
 #include <string.h>
 
+#define BUILD_LOCK_NAME ".jh-build.lock"
+/* Holds the entries --clean removes while it runs. */
+#define CLEAN_NAME ".jh-clean"
 #define FAILURE_NAME "jh_esp_idf_failure.txt"
 #define LOG_NAME "build.log"
 #define TEMPORARY_NAME "tmp"
@@ -578,6 +581,24 @@ static bool write_idf_log(jh_esp_t *e, const char *path, jb_string_t *log,
          esp_write_text(e, path, jh_string_span(log));
 }
 
+/* kconfgen of ESP-IDF leaves an empty kconfgen_tmp*.old beside each temporary
+ * file it writes. Temporary files of the IDF processes stay in the build
+ * directory and go when the run ends. */
+const char *esp_temporary(jh_esp_t *e, jb_vector_t *environment) {
+  const char *directory = esp_join(e, e->build_dir, TEMPORARY_NAME);
+  if (!esp_ok(e))
+    return NULL;
+  (void)jb_fs_remove(directory, true);
+  const hal_status_t prepared = jb_fs_mkdir(directory, false);
+  if (prepared != HAL_OK) {
+    (void)jh_fail(e->failure, prepared, 1,
+                  JH_PARTS(jh_span("cannot create "), jh_span(directory)));
+    return NULL;
+  }
+  (void)esp_environment_set(e, environment, "TMPDIR", directory);
+  return directory;
+}
+
 /* Forward and capture idf.py reconfigure or cmake --build. */
 static bool run_idf(jh_esp_t *e, bool build, jb_string_t *build_log) {
   const char *action = build ? "build" : "reconfigure";
@@ -652,21 +673,7 @@ static bool run_idf(jh_esp_t *e, bool build, jb_string_t *build_log) {
   if (build && jobs != NULL && jobs[0] != '\0')
     (void)esp_environment_set(e, &environment, "CMAKE_BUILD_PARALLEL_LEVEL",
                               "1");
-  /* kconfgen of ESP-IDF leaves an empty kconfgen_tmp*.old beside each
-   * temporary file it writes. Temporary files of the IDF processes stay in
-   * the build directory and go when the run ends. */
-  const char *directory = esp_join(e, e->build_dir, TEMPORARY_NAME);
-  if (!esp_ok(e))
-    goto done;
-  (void)jb_fs_remove(directory, true);
-  temporary = directory;
-  const hal_status_t prepared = jb_fs_mkdir(temporary, false);
-  if (prepared != HAL_OK) {
-    (void)jh_fail(e->failure, prepared, 1,
-                  JH_PARTS(jh_span("cannot create "), jh_span(temporary)));
-    goto done;
-  }
-  (void)esp_environment_set(e, &environment, "TMPDIR", temporary);
+  temporary = esp_temporary(e, &environment);
   if (!esp_ok(e))
     goto done;
   int code = -1;
@@ -776,6 +783,105 @@ static void report_failure(jh_esp_t *e, const char *stage) {
   jb_string_destroy(&message);
 }
 
+/* The project, its model and the build directory of the request. */
+static bool resolve_build(jh_esp_t *e, const char **stage) {
+  const char *project_dir = "", *project_name = "";
+  *stage = "resolve-project";
+  if (!esp_resolve_project_dir(e, &project_dir) ||
+      !esp_project_name(e, project_dir, &project_name))
+    return false;
+  *stage = "resolve-build-model";
+  if (!esp_load_tables(e) || !esp_resolve_model(e, project_dir, project_name))
+    return false;
+  *stage = "resolve-build-directory";
+  return esp_resolve_build_dir(e, project_dir);
+}
+
+/* Forget a model resolved before waiting for the build lock. */
+static void reset_model(jh_esp_t *e) {
+  esp_model_destroy(&e->model);
+  esp_model_init(&e->model);
+  jb_json_tree_destroy(e->tables);
+  e->tables = NULL;
+  e->tables_root = (jb_json_tree_view_t){0};
+  jh_hardware_registry_destroy(&e->hardware);
+  jh_hardware_registry_init(&e->hardware);
+  e->hardware_loaded = false;
+  jh_feature_registry_destroy(&e->features);
+  jh_feature_registry_init(&e->features);
+  jh_board_registry_destroy(&e->boards);
+  jh_board_registry_init(&e->boards);
+}
+
+/* .jh-build.lock of the build directory. A lock another build holds is
+ * announced on the progress stream, then awaited without a time limit
+ * (cancellation still stops the wait). The project can change meanwhile, so,
+ * like jh compile, a run that waited resolves its model again, and the model
+ * must keep the locked directory. */
+static bool lock_build(jh_esp_t *e, const char **stage, jb_file_lock_t **lock) {
+  const jh_esp_options_t *o = e->options;
+  *stage = "lock-build-directory";
+  const char *locked = e->build_dir;
+  const char *path = esp_join(e, locked, BUILD_LOCK_NAME);
+  hal_status_t status =
+      esp_ok(e) ? jb_fs_mkdir(locked, true) : e->failure->status;
+  bool waited = false;
+  if (status == HAL_OK) {
+    status =
+        jb_file_lock_acquire(path, 0, o->canceled, o->cancel_context, lock);
+    if (status == HAL_EBUSY) {
+      waited = true;
+      (void)fprintf(e->log, "waiting for another build of %s (%s)\n", locked,
+                    path);
+      (void)fflush(e->log);
+      status = jb_file_lock_acquire(path, UINT32_MAX, o->canceled,
+                                    o->cancel_context, lock);
+    }
+  }
+  if (status != HAL_OK) {
+    if (esp_ok(e) && status == HAL_ECANCELED)
+      (void)jh_fail_text(e->failure, status, 130, "canceled");
+    else if (esp_ok(e))
+      (void)jh_fail(e->failure, status, 1,
+                    JH_PARTS(jh_span("cannot lock "), jh_span(path),
+                             jh_span(": "),
+                             jh_span(hal_status_to_string(status))));
+    e->build_dir = NULL; /* The current lock owner owns the diagnostic. */
+    return false;
+  }
+  if (!waited)
+    return true;
+  reset_model(e);
+  if (resolve_build(e, stage) && strcmp(e->build_dir, locked) != 0)
+    (void)ESP_FAIL(e,
+                   jh_span("the build directory changed while waiting for "
+                           "the build lock "),
+                   jh_span(locked));
+  e->build_dir = locked; /* The diagnostic belongs to the locked directory. */
+  return esp_ok(e);
+}
+
+/* Keep the published manifest intact on a stale or damaged build, including
+ * after a repeated unsuccessful flash. A supplied digest identifies the
+ * build selected by the caller before it released its build lock. */
+static bool flash_digest(jh_esp_t *e, char expected[65]) {
+  if (!esp_sha256_file(e, esp_join(e, e->build_dir, JH_ESP_MANIFEST), expected))
+    return false;
+  const char *request = e->options->manifest_sha256;
+  if (request && request[0]) {
+    if (strlen(request) != 64)
+      return ESP_FAIL(e, jh_span("--sha256 requires 64 hexadecimal digits"));
+    for (size_t i = 0; i < 64; ++i) {
+      if (jh_hex_digit(request[i]) != jh_hex_digit(expected[i]))
+        return ESP_FAIL(
+            e,
+            jh_span(
+                "ESP-IDF artifact manifest differs from the verified build"));
+    }
+  }
+  return true;
+}
+
 hal_status_t jh_esp_run(const jh_esp_options_t *options,
                         jh_esp_result_t *result, jh_failure_t *failure) {
   if (options == NULL || result == NULL || failure == NULL ||
@@ -800,6 +906,9 @@ hal_status_t jh_esp_run(const jh_esp_options_t *options,
   (void)jh_list_init(&e.environment);
   const char *stage = "resolve-project";
   const bool build = options->action == JH_ESP_ACTION_BUILD;
+  const bool flash = options->action == JH_ESP_ACTION_FLASH;
+  char expected[65] = {0};
+  jb_file_lock_t *lock = NULL;
   jb_string_t build_log = {0};
   size_t flash_images = 0;
   pin_t pin = {"", "", "", ""};
@@ -807,15 +916,8 @@ hal_status_t jh_esp_run(const jh_esp_options_t *options,
     goto done;
   e.repo_root =
       esp_resolve(&e, esp_expand_user(&e, options->root), options->base);
-  const char *project_dir = "", *project_name = "";
-  if (!esp_resolve_project_dir(&e, &project_dir) ||
-      !esp_project_name(&e, project_dir, &project_name))
-    goto done;
-  stage = "resolve-build-model";
-  if (!esp_load_tables(&e) || !esp_resolve_model(&e, project_dir, project_name))
-    goto done;
-  stage = "resolve-build-directory";
-  if (!esp_resolve_build_dir(&e, project_dir))
+  if (!resolve_build(&e, &stage) ||
+      (!options->build_lock_held && !lock_build(&e, &stage, &lock)))
     goto done;
   stage = "validate-command";
   if (!build && options->clean) {
@@ -823,7 +925,11 @@ hal_status_t jh_esp_run(const jh_esp_options_t *options,
                    jh_span("--clean is supported only by the build action"));
     goto done;
   }
-  if (options->port[0] != '\0') {
+  if (flash && !options->port[0]) {
+    (void)ESP_FAIL(&e, jh_span("The flash action requires --port"));
+    goto done;
+  }
+  if (!flash && options->port[0] != '\0') {
     (void)ESP_FAIL(&e, jh_span("--port is supported only by the flash action"));
     goto done;
   }
@@ -855,7 +961,9 @@ hal_status_t jh_esp_run(const jh_esp_options_t *options,
   if (build) {
     if (options->clean && esp_exists(e.build_dir)) {
       stage = "clean-build-directory";
-      const hal_status_t removed = jb_fs_remove(e.build_dir, true);
+      /* The lock file keeps its identity while it is held. */
+      const hal_status_t removed =
+          jh_process_clear_directory(e.build_dir, BUILD_LOCK_NAME, CLEAN_NAME);
       if (removed != HAL_OK) {
         (void)jh_fail(
             failure, removed, 1,
@@ -871,12 +979,21 @@ hal_status_t jh_esp_run(const jh_esp_options_t *options,
     stage = "materialize-build-inputs";
     if (!esp_materialize(&e))
       goto done;
-    stage = "prepare-sdk-for-build";
+  }
+  if (flash) {
+    stage = "verify-flash-manifest";
+    if (!flash_digest(&e, expected))
+      goto done;
+  }
+  if (build || flash) {
+    stage = build ? "prepare-sdk-for-build" : "prepare-sdk-for-flash";
     if (!prepare_sdk(&e, &pin))
       goto done;
-    stage = "export-build-environment";
+    stage = build ? "export-build-environment" : "export-flash-environment";
     if (!export_environment(&e))
       goto done;
+  }
+  if (build) {
     stage = "idf-configure";
     if (!esp_storage(&e, jb_string_init(&build_log, jb_heap_allocator())) ||
         !run_idf(&e, false, &build_log))
@@ -901,11 +1018,27 @@ hal_status_t jh_esp_run(const jh_esp_options_t *options,
       goto done;
   }
   stage = "artifact-validation";
-  if (!esp_validate_artifacts(&e, &flash_images))
+  if (!esp_validate_artifacts(&e, &flash_images, flash ? expected : NULL,
+                              result->manifest_sha256))
     goto done;
-  (void)fprintf(e.log, "ESP-IDF verified: %s:%s with %llu flash images in %s\n",
-                e.model.target, e.model.board, (unsigned long long)flash_images,
-                e.build_dir);
+  if (flash) {
+    stage = "idf-flash";
+    if (!esp_flash(&e, expected))
+      goto done;
+    stage = "validate-flash-log";
+    if (!esp_clean_log(&e, esp_join(&e, e.build_dir, JH_ESP_FLASH_LOG)))
+      goto done;
+    stage = "post-flash-toolchain-provenance";
+    if (!esp_collect_toolchain(&e))
+      goto done;
+    stage = "post-flash-artifact-validation";
+    if (!esp_validate_artifacts(&e, &flash_images, expected,
+                                result->manifest_sha256))
+      goto done;
+  }
+  (void)fprintf(e.log, "ESP-IDF %s: %s:%s with %llu flash images in %s\n",
+                flash ? "flashed" : "verified", e.model.target, e.model.board,
+                (unsigned long long)flash_images, e.build_dir);
   (void)fflush(e.log);
   result->device_tree = e.model.device_tree;
   result->flash_images = flash_images;
@@ -921,6 +1054,10 @@ hal_status_t jh_esp_run(const jh_esp_options_t *options,
 done:
   if (failure->status != HAL_OK)
     report_failure(&e, stage);
+  hal_status_t released = jb_file_lock_release(&lock);
+  if (released != HAL_OK && esp_ok(&e))
+    (void)jh_fail(failure, released, 1,
+                  JH_PARTS(jh_span("cannot release the ESP-IDF build lock")));
   jb_string_destroy(&build_log);
   jh_list_destroy(&e.environment);
   esp_model_destroy(&e.model);

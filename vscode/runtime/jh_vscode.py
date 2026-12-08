@@ -398,8 +398,9 @@ def resolve_target_profile(
 
     # Precedence (low -> high): registry target/board defaults are the floor, the
     # base manifest overrides them, and the active target's targetProfiles overlay
-    # overrides the base. Provider/toolchain selection and its managed runner stay
-    # registry-owned. cmake.cache from all three layers deep-merges key-by-key.
+    # overrides the base. Provider/toolchain selection and the ESP-IDF contract
+    # stay registry-owned, apart from an explicit project flash runner.
+    # cmake.cache from all three layers deep-merges key-by-key.
     # The active CMake dispatcher target itself is pinned after the merge so legacy
     # manifests with a hard-coded JH_TARGET cannot select a different backend.
     base = dict(config)
@@ -410,6 +411,12 @@ def resolve_target_profile(
         sources["toolchain"] = f"registry:{active}.build.provider"
     if isinstance(registry_layer.get("espIdf"), dict):
         merged["espIdf"] = dict(registry_layer["espIdf"])
+        # The project keeps an explicit flash runner, which upload runs instead
+        # of jh esp flash; the active profile's wins.
+        for project_esp in (manifest_overlay.get("espIdf"), base.get("espIdf")):
+            if isinstance(project_esp, dict) and "runner" in project_esp:
+                merged["espIdf"]["runner"] = project_esp["runner"]
+                break
         sources["espIdf"] = f"registry:{active}.build.provider"
     if isinstance(board_identity, dict):
         # A fixed programmer exposes its own descriptors, not the application's.
@@ -2845,114 +2852,23 @@ def run_command_capture(
     return int(process.wait()), "".join(captured)
 
 
-def esp_idf_configuration(config: dict[str, Any]) -> dict[str, Any]:
-    value = config.get("espIdf")
-    if not isinstance(value, dict):
-        raise ValueError("ESP-IDF target is missing its tooling configuration")
-    return value
-
-
-def esp_idf_runner(config: dict[str, Any], project_dir: Path) -> Path:
-    value = esp_idf_configuration(config).get("runner")
-    if not isinstance(value, str) or not value.strip():
-        raise ValueError("ESP-IDF target is missing its runner path")
-    path = Path(value).expanduser()
-    if not path.is_absolute():
-        path = project_dir / path
-    return path.resolve()
-
-
-def esp_idf_runner_command(
-    config: dict[str, Any],
-    project_dir: Path,
-    action: str,
-    *,
-    port: str | None = None,
-) -> list[str]:
-    target = str(config.get("target") or "").strip()
-    board = str(config.get("board") or "").strip()
-    if not target or not board:
-        raise ValueError("ESP-IDF runner requires a resolved target and board")
-    # A device tree build names its assembly; the runner resolves the board.
-    selector = ["--assembly", str(config["assembly"])] if config.get("assembly") else ["--board", board]
-    command = [
-        sys.executable,
-        str(esp_idf_runner(config, project_dir)),
-        action,
-        "--project",
-        str(project_dir),
-        "--target",
-        target,
-        *selector,
-        "--output",
-        str(get_build_dir(config, project_dir)),
-    ]
-    if port is not None:
-        command.extend(["--port", port])
-    if config.get("variant"):
-        command.extend(["--variant", str(config["variant"])])
-    command.extend(esp_idf_project_input_args(config))
-    return command
-
-
-# Project keys of the manifest's CMake cache and the ESP-IDF runner options
-# that carry them; an ESP-IDF build takes its sources from the project.
-ESP_IDF_PROJECT_INPUT_OPTIONS = {
-    "JH_EXTRA_INCLUDES": "--include-dir",
-    "JH_LINK_LIBRARIES": "--link-library",
-}
-ESP_IDF_UNSUPPORTED_PROJECT_KEYS = ("JH_EXTRA_SOURCES", "JH_EXTRA_LIBRARIES")
-
-
-def esp_idf_project_input_args(config: dict[str, Any]) -> list[str]:
-    """Runner options for the extra header directories and precompiled
-    archives the manifest gives the target, as RP and STM32 builds use them;
-    a key an ESP-IDF build cannot honour stops the build instead of being
-    dropped."""
-    cmake = config.get("cmake")
-    cache = cmake.get("cache") if isinstance(cmake, dict) else None
-    if not isinstance(cache, dict):
-        return []
-    for key in ESP_IDF_UNSUPPORTED_PROJECT_KEYS:
-        if str(cache.get(key) or "").strip():
-            raise ValueError(
-                f"{key} is not supported by ESP-IDF builds; keep the sources "
-                "in the project directory or its src/"
-            )
-    args: list[str] = []
-    for key, option in ESP_IDF_PROJECT_INPUT_OPTIONS.items():
-        for item in str(cache.get(key) or "").split(";"):
-            if item.strip():
-                args.extend([option, item.strip()])
-    return args
-
-
-def run_esp_idf_action(
-    config: dict[str, Any],
-    project_dir: Path,
-    action: str,
-    *,
-    port: str | None = None,
+def flash_esp_build(
+    plan: dict[str, Any], port: str, identity: dict[str, Any] | None,
 ) -> int:
-    build_dir = get_build_dir(config, project_dir)
-    if not managed_build_dir_allowed(build_dir, project_dir):
-        print(
-            f"error: refusing ESP-IDF output outside managed artifact roots: "
-            f"{build_dir}",
-            file=sys.stderr,
-        )
-        return EXIT_UNSAFE_DEVICE
+    """Flash the manifest bound to this compile result, with its SDK environment."""
+    command = [
+        *plan["flash"], f"--port={port}", "--require-available",
+        "--sha256", plan["espFlashManifestSha256"],
+    ]
+    if identity is not None:
+        command.extend(["--identity-json", identity_json(identity)])
+    environment = {**(cmake_process_environment() or os.environ), **plan.get("buildEnvironment", {})}
     try:
-        command = esp_idf_runner_command(
-            config, project_dir, action, port=port
-        )
-    except ValueError as exc:
-        print(f"error: {exc}", file=sys.stderr)
-        return EXIT_CONFIG
-    return run_command(
-        command, verbose=as_bool(config.get("verbose")),
-        environment=cmake_process_environment(),
-    )
+        status, _ = run_cancellable_jh(command, environment)
+    except OSError as exc:
+        print(f"error: failed to start ESP-IDF flash: {exc}", file=sys.stderr)
+        return EXIT_UPLOAD
+    return status if status in {0, EXIT_UNSAFE_DEVICE, 130} else EXIT_UPLOAD
 
 
 def memory_overview_enabled() -> bool:
@@ -3369,6 +3285,8 @@ def upload_config_fields(
         "toolchain", "target", "board", "assembly", "variant", "identity",
         "upload", "uploadPort", "cmake", "cmakeBuildDir", "buildDir", "featureResolution",
     )}
+    if image == "flash":
+        fields["espIdf"] = config.get("espIdf")
     if image == "ota":
         ota = resolved_ota_config(config)
         if host:
@@ -3429,6 +3347,7 @@ def compile_firmware(
     show_memory_overview: bool = True,
     read_plan: bool = False,
     check_upload_config: bool = False,
+    esp_flash: bool = False,
     build_port: str | None = None,
     uf2_copy: Path | None = None,
     ota_copy: Path | None = None,
@@ -3503,7 +3422,9 @@ def compile_firmware(
             if not isinstance(configured, dict):
                 raise ValueError("build result must include the configured project")
             image = None
-            if mode == "--neutral-identity":
+            if esp_flash:
+                image = "flash"
+            elif mode == "--neutral-identity":
                 image = "neutral"
             elif ota_copy is not None:
                 image = "ota"
@@ -3512,6 +3433,22 @@ def compile_firmware(
             status = recheck_upload_config(args, project_dir, config, configured, image, build_port)
             if status:
                 return status, {}
+        if esp_flash:
+            command = plan.get("flash")
+            if (
+                not isinstance(command, list)
+                or len(command) < 6
+                or command[:4] != [executable, "esp", "flash", "--root"]
+                or not all(isinstance(arg, str) for arg in command)
+            ):
+                raise ValueError("ESP-IDF build plan must include the native flash command")
+            digest = result.get("espFlashManifestSha256")
+            if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+                raise ValueError("ESP-IDF build result must include the flash manifest SHA-256")
+            variables = plan.get("buildEnvironment", {})
+            if not isinstance(variables, dict) or not all(isinstance(value, str) for value in variables.values()):
+                raise ValueError("invalid ESP-IDF flash environment")
+            plan["espFlashManifestSha256"] = digest
         for directory, field, key in ((uf2_copy, "uf2", "uf2Copy"), (ota_copy, "ota", "otaCopy")):
             if directory is None:
                 continue
@@ -3635,8 +3572,9 @@ def command_upload(args: argparse.Namespace) -> int:
         if verify_status != 0:
             return verify_status
         requested_port = str(port)
-        build_status = command_build(
-            args, debug=False, show_memory_overview=False
+        build_status, plan = compile_firmware(
+            args, project_dir, config, show_memory_overview=False,
+            read_plan=True, check_upload_config=True, esp_flash=True,
         )
         if build_status != 0:
             return build_status
@@ -3657,6 +3595,9 @@ def command_upload(args: argparse.Namespace) -> int:
         if release_status != 0:
             return release_status
         try:
+            status = recheck_upload_config(args, project_dir, config, config, "flash", None)
+            if status:
+                return status
             upload_port, final_status = resolve_upload_port_for_flash(
                 config,
                 requested_port,
@@ -3670,12 +3611,26 @@ def command_upload(args: argparse.Namespace) -> int:
                     file=sys.stderr,
                 )
                 return EXIT_UNSAFE_DEVICE
-            rc = run_esp_idf_action(
-                config, project_dir, "flash", port=upload_port
-            )
+            tooling = config.get("espIdf") or {}
+            if "runner" in tooling:
+                # A project may supply its own flash extension. Older generated
+                # profiles explicitly name our compatibility entry.
+                runner = tooling["runner"]
+                if not isinstance(runner, str) or not runner.strip():
+                    print("error: ESP-IDF target is missing its runner path", file=sys.stderr)
+                    return EXIT_CONFIG
+                path = (project_dir / Path(runner).expanduser()).resolve()
+                if path != (jaszczurhal_root() / "scripts/build_esp_idf.py").resolve():
+                    # Project runners use the old CLI, without jh esp flash --root.
+                    rc = run_command(
+                        [sys.executable, str(path), "flash", *plan["flash"][5:], "--port", upload_port],
+                        verbose=as_bool(config.get("verbose")), environment=cmake_process_environment(),
+                    )
+                    return 0 if rc == 0 else EXIT_UPLOAD
+            identity = config["identity"] if identity_enabled(config) and not args.allow_unverified_port else None
+            return flash_esp_build(plan, requested_port, identity)
         finally:
             end_upload_release(project_dir)
-        return 0 if rc == 0 else EXIT_UPLOAD
     if config.get("toolchain") != "cmake":
         print(f"error: upload for toolchain '{config.get('toolchain')}' is not implemented yet", file=sys.stderr)
         return EXIT_UNSUPPORTED

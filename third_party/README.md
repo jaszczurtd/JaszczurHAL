@@ -149,15 +149,18 @@ runtime hardware acceptance.
 The runner generates `sdkconfig` defaults from the board flash/PSRAM facts,
 uses the shared `app_main()` entry and generated feature-resolved ESP-IDF
 component graph, rejects features outside the target's allowlist, and emits the
-relocatable `jh_esp_idf_artifacts.json` manifest. That manifest records every flash image
+`jh_esp_idf_artifacts.json` manifest. Its paths are relative to the build
+directory, except the absolute path of the `ESPTOOL_WRAPPER` script when the
+build used one. The manifest records every flash image
 with its offset, size, and SHA-256, the partition-table profile, the final
 `sdkconfig` digest, the exact ESP-IDF commit, and actual compiler, CMake, Ninja,
 Python, esptool, and ESP-IDF tool-registry provenance. The default output is
 `<project>/.build/esp-idf/<target>/<board>/`; `--output` may select another
 directory below the project or repository `.build` root.
 
-Project, fixture, and CI builds use
-`jh esp build`; `scripts/build_esp_idf.py` keeps the flash action. ESP32-S3 includes baseline system/sync/GPIO/ADC/
+Project, fixture, and CI builds use `jh esp build`, and `jh esp flash` programs
+the board. `scripts/build_esp_idf.py flash` remains for existing scripts and
+forwards to `jh esp flash`. ESP32-S3 includes baseline system/sync/GPIO/ADC/
 serial/simple-PWM/timer backends. Its feature-resolved component graph adds
 UART, I2C controller/target, SPI, PWM_FREQ, RMT/RGB, PCNT, stack-guard
 configuration, native connectivity/services, and optional APP_TASK1 dispatch.

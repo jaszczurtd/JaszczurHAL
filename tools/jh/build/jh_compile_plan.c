@@ -970,7 +970,7 @@ static bool esp_plan(jh_compile_ctx_t *c, jb_json_tree_view_t config,
   cc_set(c, plan, "espInputs", cc_root(inputs));
 
   /* Keep the equivalent standalone commands available in dry-run plans. */
-  static const char *const actions[] = {"build", "artifacts"};
+  static const char *const actions[] = {"build", "artifacts", "flash"};
   for (size_t a = 0; a < COUNTOF(actions) && cc_ok(c); ++a) {
     jb_json_tree_t *argv = cc_array(c);
     cc_append_text(c, argv, c->options->jh);

@@ -84,12 +84,13 @@
     },
     "espIdf": {
       "type": "object",
-      "description": "ESP-IDF tooling contract supplied by the target registry.",
+      "description": "ESP-IDF tooling contract supplied by the target registry. Only runner is taken from the project.",
       "additionalProperties": true,
       "properties": {
         "runner": {
           "type": "string",
-          "minLength": 1
+          "minLength": 1,
+          "description": "Project flash runner, relative to the project directory. jh-vscode upload runs '<runner> flash' with the build options and --port instead of jh esp flash."
         },
         "artifactManifest": {
           "type": "string",

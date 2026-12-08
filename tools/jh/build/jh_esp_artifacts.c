@@ -13,7 +13,6 @@
 
 #define SNAPSHOT "security/esp_idf_tools.json"
 #define TOOLCHAIN_JSON "jh_esp_idf_toolchain.json"
-#define MANIFEST_JSON "jh_esp_idf_artifacts.json"
 
 static const char *const partition_profiles[] = {
     "CONFIG_PARTITION_TABLE_SINGLE_APP",
@@ -1059,7 +1058,7 @@ static bool validate_toolchain(jh_esp_t *e, jb_json_tree_view_t value,
 }
 
 /* _validate_clean_build_log */
-static bool clean_log(jh_esp_t *e, const char *path) {
+bool esp_clean_log(jh_esp_t *e, const char *path) {
   jb_file_data_t data = {0};
   jb_string_t text = {0};
   jb_vector_t findings = {0};
@@ -1112,6 +1111,15 @@ done:
   return esp_ok(e);
 }
 
+jb_json_span_t esp_sdkconfig_value(jb_json_span_t input, const char *key) {
+  const size_t n = strlen(key);
+  jb_json_span_t line = {0}, value = {0};
+  while (jh_metadata_next_line(&input, &line))
+    if (line.length > n && line.data[n] == '=' && !memcmp(key, line.data, n))
+      value = (jb_json_span_t){line.data + n + 1, line.length - n - 1};
+  return value;
+}
+
 /* _load_sdkconfig and _partition_configuration */
 static bool partition_configuration(jh_esp_t *e, const char *sdkconfig_path,
                                     const jb_vector_t *offsets,
@@ -1133,31 +1141,18 @@ static bool partition_configuration(jh_esp_t *e, const char *sdkconfig_path,
   jb_file_release(&data);
   const char *active = NULL;
   size_t active_count = 0;
-  const char *offset_value = NULL;
   for (size_t p = 0; p < COUNTOF(partition_profiles); ++p) {
-    jb_json_span_t input = jh_string_span(&text), line = {0};
-    const char *value = NULL;
-    const size_t n = strlen(partition_profiles[p]);
-    while (jh_metadata_next_line(&input, &line))
-      if (line.length > n && memcmp(line.data, partition_profiles[p], n) == 0 &&
-          line.data[n] == '=')
-        value = ESP_TEXT(
-            e, ((jb_json_span_t){line.data + n + 1, line.length - n - 1}));
-    if (value != NULL && strcmp(value, "y") == 0) {
+    const jb_json_span_t value =
+        esp_sdkconfig_value(jh_string_span(&text), partition_profiles[p]);
+    if (jh_span_equal(value, jh_span("y"))) {
       active = partition_profiles[p];
       ++active_count;
     }
   }
-  {
-    jb_json_span_t input = jh_string_span(&text), line = {0};
-    static const char key[] = "CONFIG_PARTITION_TABLE_OFFSET=";
-    while (jh_metadata_next_line(&input, &line))
-      if (line.length >= sizeof key - 1 &&
-          memcmp(line.data, key, sizeof key - 1) == 0)
-        offset_value =
-            ESP_TEXT(e, ((jb_json_span_t){line.data + sizeof key - 1,
-                                          line.length - sizeof key + 1}));
-  }
+  const jb_json_span_t offset_text = esp_sdkconfig_value(
+      jh_string_span(&text), "CONFIG_PARTITION_TABLE_OFFSET");
+  const char *offset_value =
+      offset_text.data != NULL ? ESP_TEXT(e, offset_text) : NULL;
   jb_string_destroy(&text);
   if (!esp_ok(e))
     return false;
@@ -1484,7 +1479,9 @@ static int compare_images(const void *left, const void *right) {
   return a->index < b->index ? -1 : a->index > b->index ? 1 : 0;
 }
 
-bool esp_validate_artifacts(jh_esp_t *e, size_t *flash_images) {
+bool esp_validate_artifacts(jh_esp_t *e, size_t *flash_images,
+                            const char *expected_manifest,
+                            char manifest_digest[65]) {
   const jh_esp_model_t *m = &e->model;
   const char *keys[] = {"applicationElf",
                         "applicationMap",
@@ -1534,7 +1531,7 @@ bool esp_validate_artifacts(jh_esp_t *e, size_t *flash_images) {
   if (!esp_ok(e) || !esp_validate_board_contract(e))
     goto done;
   project_tree = esp_validate_project_contract(e, &project);
-  if (project_tree == NULL || !clean_log(e, paths[8]))
+  if (project_tree == NULL || !esp_clean_log(e, paths[8]))
     goto done;
   provenance_tree = esp_load_json(e, paths[13], true, &provenance);
   if (provenance_tree == NULL || !load_contract(e, &c) ||
@@ -1796,6 +1793,17 @@ bool esp_validate_artifacts(jh_esp_t *e, size_t *flash_images) {
   esp_json_tree(&json, "toolchain", provenance);
   esp_json_object(&json, "configuration");
   esp_json_string(&json, "sdkconfigSha256", jh_span(sdkconfig));
+  const char *entry = cache_value(e, &cache, "JH_ESPTOOL_WRAPPER");
+  if (esp_ok(e) && *entry) {
+    const char *wrapper = esp_resolve(e, entry, e->build_dir);
+    char digest[65] = {0};
+    if (esp_sha256_file(e, wrapper, digest)) {
+      esp_json_object(&json, "esptoolWrapper");
+      esp_json_string(&json, "path", jh_span(wrapper));
+      esp_json_string(&json, "sha256", jh_span(digest));
+      esp_json_object_end(&json);
+    }
+  }
   esp_json_object(&json, "partitionTable");
   esp_json_string(&json, "profile", jh_span(profile));
   esp_json_string(&json, "path",
@@ -1841,8 +1849,9 @@ bool esp_validate_artifacts(jh_esp_t *e, size_t *flash_images) {
   esp_json_object_end(&json);
   esp_json_end(&json);
   if (esp_storage(e, json.status))
-    (void)esp_write_text(e, esp_join(e, e->build_dir, MANIFEST_JSON),
-                         jh_span(esp_dumps(e, jh_string_span(&json.text))));
+    (void)esp_manifest_text(e, esp_join(e, e->build_dir, JH_ESP_MANIFEST),
+                            jh_span(esp_dumps(e, jh_string_span(&json.text))),
+                            expected_manifest, manifest_digest);
   jb_string_destroy(&json.text);
   *flash_images = count;
 done:

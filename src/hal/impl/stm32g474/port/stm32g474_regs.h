@@ -478,7 +478,11 @@
 #define I2C1_BASE 0x40005400u
 #define I2C2_BASE 0x40005800u
 
-#define I2C_CR1_REG(base) JH_REG32((base) + 0x00u)
+#define I2C_CR1_REG_ADDR(base) ((base) + 0x00u)
+#define I2C_CR1_REG(base) JH_REG32(I2C_CR1_REG_ADDR(base))
+/* The timeout recovery resets the controller through function access, so a
+ * host test sees the reset in order with the other recovery steps. */
+#define I2C_CR1_WRITE(base, value) JH_REG32_WR(I2C_CR1_REG_ADDR(base), (value))
 #define I2C_CR2_REG(base) JH_REG32((base) + 0x04u)
 #define I2C_TIMINGR_REG(base) JH_REG32((base) + 0x10u)
 #define I2C_ISR_REG_ADDR(base) ((base) + 0x18u)

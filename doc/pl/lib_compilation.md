@@ -436,7 +436,7 @@ Bez `-p` własny `hal_project_config.h` aplikacji kontrolnej nie żąda żadnych
 
 Po zbudowaniu użyj `cmake --install` zgodnie z sekcją "Zainstalowany pakiet i bezpośrednie użycie kompilatora". Instalacja zawiera archiwum HAL, nagłówki publiczne i generowane, pakiet statusów jhbase z rewizją i profilem ABI oraz dane konfiguracji tego buildu. Archiwum nadal zależy od komponentów ESP-IDF i `sdkconfig`, które je utworzyły. Cały firmware linkuj z projektu ESP-IDF skonfigurowanego dla tego samego targetu, płytki i zestawu funkcji.
 
-Projekty firmware kompilują się przez `scripts/jh esp build`, a ponownie sprawdzają przez `scripts/jh esp artifacts`. Wgrywanie zostaje w `scripts/build_esp_idf.py flash`, który przed wgraniem ponownie sprawdza build:
+Zbuduj firmware poleceniem `scripts/jh esp build`. Aby sprawdzić build, użyj `scripts/jh esp artifacts`. Polecenie `scripts/jh esp flash` sprawdza obrazy i wgrywa je przez wybrany port szeregowy.
 
 Szablon - przed uruchomieniem zastąp wartości w `<...>`:
 
@@ -452,7 +452,7 @@ scripts/jh esp artifacts --root . \
   --target esp32s3 --board waveshare-esp32-s3-zero
 
 # Ponowne sprawdzenie, a następnie wgranie projektu pod adresy z manifestu.
-python3 scripts/build_esp_idf.py flash \
+scripts/jh esp flash --root . \
   --project path/to/esp32-project \
   --target esp32s3 --board waveshare-esp32-s3-zero \
   --port /dev/serial/by-id/<Espressif-USB-Serial-JTAG-device>

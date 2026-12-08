@@ -11,6 +11,7 @@
 #undef main
 #undef wmain
 #include "jh_esp_build.h"
+#include "jh_json_digest.h"
 #include "jh_project_config.h"
 #include <jb/filesystem.h>
 
@@ -22,6 +23,7 @@ static unsigned hits, failures;
  * artifact directory to the test. */
 static bool esp_stub;
 static unsigned esp_builds;
+static char esp_manifest_sha256[65];
 
 /* The real CLI and serial selection run with two deterministic COM records.
  * The tests can check the public JSON decisions on hosts without boards. */
@@ -56,6 +58,8 @@ hal_status_t jh_test_esp_run(const jh_esp_options_t *request,
   if (!esp_stub)
     return jh_esp_run(request, result, failure);
   ++esp_builds;
+  memcpy(result->manifest_sha256, esp_manifest_sha256,
+         sizeof esp_manifest_sha256);
   return request->action == JH_ESP_ACTION_BUILD ? HAL_OK
                                                 : jh_fail_arguments(failure);
 }
@@ -338,6 +342,7 @@ static void check_esp_manifests(const char *root, const char *build_root) {
       expect(false, "ESP-IDF artifact manifest fixture");
       break;
     }
+    jh_sha256_data_hex(text, (size_t)length, esp_manifest_sha256);
     const char *argv[] = {"jh",          "compile",   "--root",
                           root,          "--project", jb_string_data(&project),
                           "--compile-db"};
@@ -409,6 +414,7 @@ static void check_esp_manifests(const char *root, const char *build_root) {
     (void)jb_fs_remove(jb_string_data(&file), false);
     expect(write_text(jb_string_data(&manifest), text),
            "write ESP OTA manifest");
+    jh_sha256_data_hex(text, strlen(text), esp_manifest_sha256);
     jh_cli_t ctx = {.json = true};
     cli_dispatch(&ctx, COUNTOF(args), args);
     jb_file_data_t copy = {0};
@@ -417,7 +423,9 @@ static void check_esp_manifests(const char *root, const char *build_root) {
       expect(ctx.failure.status == HAL_OK && copied == HAL_OK &&
                  copy.length == 12 &&
                  memcmp(copy.data, "application\n", 12) == 0 &&
-                 strstr(jb_string_data(&ctx.result), sha) != NULL,
+                 strstr(jb_string_data(&ctx.result), sha) != NULL &&
+                 strstr(jb_string_data(&ctx.result), esp_manifest_sha256) !=
+                     NULL,
              "copy the application and return its verified SHA-256");
     else
       expect(ctx.failure.exit_code == 5 && copied == HAL_ENOENT,
@@ -425,6 +433,16 @@ static void check_esp_manifests(const char *root, const char *build_root) {
     jb_file_release(&copy);
     cli_destroy(&ctx);
   }
+  /* Another backend invocation can replace the manifest after the first
+   * returns. The expected digest belongs to the build that just finished. */
+  memset(esp_manifest_sha256, '0', 64);
+  jh_cli_t replaced = {.json = true};
+  cli_dispatch(&replaced, COUNTOF(args), args);
+  expect(replaced.failure.exit_code == 5 &&
+             strstr(jb_string_data(&replaced.failure.message),
+                    "differs from the completed build") != NULL,
+         "refuse the manifest from a different ESP build");
+  cli_destroy(&replaced);
   esp_stub = false;
   for (size_t i = 0; i < COUNTOF(owned); ++i)
     jb_string_destroy(owned[i]);

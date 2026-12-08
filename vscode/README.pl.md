@@ -296,14 +296,18 @@ dysk BOOTSEL i kopiuje na niego plik UF2. STM32G474 korzysta z natywnej
 definicji targetu w rejestrze, obsługuje warianty firmware bare-metal i FreeRTOS
 oraz wgrywanie przez OpenOCD.
 
-Projekty ESP32-S3 używają `toolchain: "esp-idf"`. Rejestr targetów wskazuje
-skrypt wgrywania `scripts/build_esp_idf.py` (`espIdf.runner`), ścieżkę manifestu,
-strategię wgrywania, wymaganą funkcję FreeRTOS oraz VID/PID interfejsu
-programującego wybranej płytki. Akcja `build` używa `jh compile`, które wywołuje
-natywne narzędzie kompilacji ESP-IDF i sprawdza skonfigurowany manifest pod
-blokadą kompilacji. Manifest zachowuje kolejność obrazów bootloadera, tabeli
-partycji i aplikacji. Akcja `upload` ponownie buduje projekt, zwalnia monitor
-i przekazuje zweryfikowany port do akcji `flash` skryptu. Gdy nie wskazano portu,
+Projekty ESP32-S3 używają `toolchain: "esp-idf"`. Rejestr targetów podaje
+ścieżkę manifestu, strategię wgrywania, wymaganie FreeRTOS oraz VID/PID
+interfejsu programującego. Akcja `upload` buduje projekt przez `jh compile`,
+zwalnia monitor projektu i ponownie sprawdza port szeregowy. Przekazuje
+`jh esp flash` sumę SHA-256 manifestu z tego buildu. Jeśli kolejna kompilacja
+podmieni manifest lub zmieni się obraz, wgrywanie kończy się przed zapisem.
+Projekt może wskazać własny skrypt wgrywania w polu `espIdf.runner` manifestu
+projektu, ze ścieżką względną wobec katalogu projektu. `upload` uruchamia go
+wtedy w Pythonie jako `<runner> flash`, z opcjami buildu i `--port`, zamiast
+`jh esp flash`. Taki skrypt nie korzysta z sumy manifestu ani z końcowego
+sprawdzenia portu, które wykonuje `jh esp flash`.
+Gdy nie wskazano portu,
 `monitor` śledzi jedyne pasujące urządzenie USB Serial/JTAG.
 
 Akcja `refresh-intellisense` używa `jh compile --compile-db` do zbudowania

@@ -282,7 +282,7 @@ static bool step_code(jh_compile_ctx_t *c, const char *what, int code) {
 }
 
 static bool run_esp(jh_compile_ctx_t *c, jb_json_tree_view_t config,
-                    jb_json_tree_view_t plan) {
+                    jb_json_tree_view_t plan, char manifest_sha256[65]) {
   jb_vector_t includes = {0}, libraries = {0};
   static const jb_vector_t empty = {0};
   const jb_json_tree_view_t inputs = cc_get(plan, "espInputs");
@@ -292,6 +292,7 @@ static bool run_esp(jh_compile_ctx_t *c, jb_json_tree_view_t config,
       .root = c->options->root,
       .base = c->base,
       .action = JH_ESP_ACTION_BUILD,
+      .build_lock_held = true,
       .project = plan_text(c, config, "_projectDir"),
       .target = plan_text(c, config, "target"),
       .board = assembly[0] == '\0' ? plan_text(c, config, "board") : "",
@@ -327,6 +328,9 @@ static bool run_esp(jh_compile_ctx_t *c, jb_json_tree_view_t config,
   if (cc_ok(c) && jh_esp_run(&options, &result, c->e.failure) != HAL_OK &&
       c->e.failure->exit_code != 130 && c->e.failure->exit_code != 4)
     c->e.failure->exit_code = BUILD_FAILED;
+  if (cc_ok(c))
+    memcpy(manifest_sha256, result.manifest_sha256,
+           sizeof result.manifest_sha256);
   jh_esp_result_destroy(&result);
   jh_list_destroy(&libraries);
   jh_list_destroy(&includes);
@@ -386,32 +390,45 @@ static bool manifest_has_ota(jb_json_tree_view_t root) {
 
 /* Validate all paths while the build owns the artifact lock. For OTA retain
  * the flash record for applicationBinary from this same manifest. */
-static bool validate_esp_manifest(jh_compile_ctx_t *c,
-                                  jb_json_tree_view_t config,
-                                  jb_json_tree_view_t plan,
-                                  const char **database,
-                                  esp_ota_image_t *application) {
+static bool
+validate_esp_manifest(jh_compile_ctx_t *c, jb_json_tree_view_t config,
+                      jb_json_tree_view_t plan, const char *expected_sha256,
+                      const char **database, esp_ota_image_t *application) {
   const char *manifest = plan_text(c, plan, "artifactManifest");
   const bool for_ota = c->options->ota_copy && c->options->ota_copy[0];
   const char *directory =
       esp_resolve(&c->e, plan_text(c, plan, "artifactDir"), c->base);
   if (!cc_ok(c))
     return false;
-  jh_json_location_t location;
-  jh_json_location_init(&location);
+  jb_file_data_t data = {0};
   jb_json_tree_t *tree = NULL;
-  bool exists = false;
-  const hal_status_t status = jh_json_read_settings(
-      &location, manifest, JH_ESP_MAX_BYTES, &tree, &exists, c->e.failure);
-  jh_json_location_destroy(&location);
-  if (status != HAL_OK) {
-    if (c->e.failure->exit_code != 4)
-      c->e.failure->exit_code = BUILD_FAILED;
-    return false;
+  hal_status_t status = jb_file_read(manifest, JH_ESP_MAX_BYTES, &data);
+  if (status == HAL_ENOENT)
+    return STEP_FAIL(c, jh_span("ESP-IDF artifact manifest is missing: "),
+                     jh_span(manifest));
+  if (status == HAL_OK) {
+    char digest[65];
+    jh_sha256_data_hex(data.data, data.length, digest);
+    if (strcmp(digest, expected_sha256) != 0)
+      (void)STEP_FAIL(
+          c,
+          jh_span(
+              "ESP-IDF artifact manifest differs from the completed build: "),
+          jh_span(manifest));
+    else
+      status = jh_json_loads_text(
+          (jb_json_span_t){(const char *)data.data, data.length}, &tree);
   }
-  if (!exists)
-    (void)STEP_FAIL(c, jh_span("ESP-IDF artifact manifest is missing: "),
-                    jh_span(manifest));
+  jb_file_release(&data);
+  if (status != HAL_OK)
+    (void)jh_fail(
+        c->e.failure, status,
+        status == HAL_ENOMEM || status == HAL_EOVERFLOW ? 4 : BUILD_FAILED,
+        JH_PARTS(jh_span("cannot read ESP-IDF artifact manifest: "),
+                 jh_span(manifest), jh_span(": "),
+                 jh_span(hal_status_to_string(status))));
+  if (!cc_ok(c))
+    return false;
   const jb_json_tree_view_t root = cc_root(tree);
   int64_t schema = 0;
   if (cc_ok(c) &&
@@ -1596,8 +1613,11 @@ static hal_status_t run(const jh_compile_options_t *options,
       if (esp) {
         const char *database = NULL;
         esp_ota_image_t application = {0};
-        if (check_preflight(&c, plan) && run_esp(&c, config, plan) &&
-            validate_esp_manifest(&c, config, plan, &database, &application)) {
+        if (check_preflight(&c, plan) &&
+            run_esp(&c, config, plan, compile->esp_flash_manifest_sha256) &&
+            validate_esp_manifest(&c, config, plan,
+                                  compile->esp_flash_manifest_sha256, &database,
+                                  &application)) {
           if (options->compile_db)
             (void)publish_compile_database(&c, plan, database);
           else if (wanted(options->ota_copy) &&
@@ -1663,6 +1683,10 @@ hal_status_t jh_compile_build(const jh_compile_options_t *options,
     compile->uf2 = NULL;
     compile->ota = NULL;
     compile->ota_sha256[0] = '\0';
+    compile->esp_flash_manifest_sha256[0] = '\0';
   }
-  return run(options, compile, failure, true);
+  const hal_status_t status = run(options, compile, failure, true);
+  if (status != HAL_OK && compile != NULL)
+    compile->esp_flash_manifest_sha256[0] = '\0';
+  return status;
 }

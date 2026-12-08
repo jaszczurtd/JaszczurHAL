@@ -1060,17 +1060,15 @@ credentials contains those values.
 
 `jh esp build --root <checkout> --project <dir> [options]` builds an ESP-IDF
 firmware project with the pinned ESP-IDF, and `jh esp artifacts` revalidates an
-existing build without compiling it. They replace the `build` and `artifacts`
-actions of `scripts/build_esp_idf.py` and take its options: `--target`
+existing build without compiling it. These commands accept `--target`
 (default `esp32s3`), `--board` or `--assembly`, `--variant`, `--name`,
 `--output`, repeatable `--source`, `--include-dir`, `--link-library` and
 `--define`, `--clean` (build only), `--all-features`, `--project-config` and
-`--idf-dir`. The build directory holds what the Python runner wrote: the
+`--idf-dir`. The build directory contains the
 board or device tree inputs in `generated/jaszczurhal/`, `sdkconfig.defaults`
 with its stamp, `jh_esp_idf_project.cmake` and `.json`,
 `jh_esp_idf_toolchain.json`, `build.log` and the manifest
-`jh_esp_idf_artifacts.json`, so `scripts/build_esp_idf.py flash` accepts a
-build made by `jh esp`. The component source lists and dependencies come from
+`jh_esp_idf_artifacts.json`. The component source lists and dependencies come from
 `config/tooling/esp_idf_components.json`. Each build records the output of
 `idf.py reconfigure` followed by `cmake --build` in `build.log`. Artifact
 validation checks diagnostics from both phases. ESP-IDF processes get `TMPDIR`
@@ -1079,9 +1077,41 @@ start and removes afterwards. ESP-IDF's kconfgen leaves an empty
 `kconfgen_tmp*.old` in its temporary directory on every configure; these files
 go with the run instead of piling up in the system temporary directory.
 
+Each `jh esp` command takes the exclusive lock `.jh-build.lock` in the build
+directory. While another build of that directory holds it, the command says so
+on stdout (stderr with `--json`), waits, and then resolves the project again,
+since the project may have changed in the meantime. If the project now selects
+a different build directory, the command fails. `--clean` removes everything
+in the build directory except this lock.
+
+To program the board, run `jh esp flash --root <checkout> --project <dir>
+--port <port>` with the same target, board or assembly, and build directory
+as the build. The command checks the published manifest and writes its images
+at their recorded offsets. Pass `--sha256 <digest>` to require a specific
+manifest. `jh esp build --json` reports its digest as `manifestSha256`.
+`--require-available` refuses a port that does not exist, and
+`--identity-json <json>` also refuses a port whose USB identity does not match,
+as `jh serial check` does. Both checks run just before `esptool` opens the
+port. `jh-vscode upload` passes `espFlashManifestSha256` from
+`jh compile --json`, requests the availability check and, when the project
+defines a USB identity, the identity check too. A port in URL form, such as
+`rfc2217://` or `socket://`, reaches `esptool` unchanged and pyserial opens
+it; neither check accepts such a port.
+
+`esptool` runs the way `idf.py flash` runs it: in the build directory, where it
+also reads `esptool.cfg`, with `ESPPORT` and `ESPBAUD` set to the port and baud
+rate of this flash. The baud rate comes from `ESPBAUD` in the environment and
+defaults to 460800. Copies of the images go to `tmp/`, which `TMPDIR` names,
+and leave with it after the flash. `flash.log` in the build directory records
+the transfer. If the build used `ESPTOOL_WRAPPER`, the manifest records the
+absolute path and SHA-256 of that script. Flash verifies the script and runs
+it with the ESP-IDF Python interpreter. If the script changes during the
+flash, the artifact check that follows fails.
+
 A failure prints `jh: stage=<stage> failed: <message>` and writes the same line
 to `jh_esp_idf_failure.txt` in the build directory. The command then exits
-with 1, with 4 when memory runs out and with 130 when canceled. The host Python
+with 1, with 4 when memory runs out or `jh esp flash` refuses the port, and
+with 130 when canceled. The host Python
 that exports the ESP-IDF environment and runs the component manager is
 `JH_COMPONENT_PYTHON`, or `python3` (`python` on Windows) from `PATH`, the
 interpreter the `scripts/ensure_*.sh` scripts use; jh-vscode sets

@@ -83,6 +83,17 @@ hal_status_t jh_process_lock_directory(const char *directory,
 /** Release and null a lock of jh_process_lock_directory; NULL and a NULL
  * lock are allowed. @return HAL_OK or the system error of the release. */
 hal_status_t jh_process_unlock_directory(jh_process_directory_lock_t **lock);
+/** Remove every entry of the existing directory except the one named keep,
+ * which stays untouched, so a lock file held there keeps its identity. POSIX
+ * moves the other entries by their native names, which need not be UTF-8,
+ * into the subdirectory named trash and removes it with jb_fs_remove; a trash
+ * left by an interrupted call goes first. Windows lists the entries with
+ * jb_fs_list, which refuses a name with an unpaired surrogate (HAL_EPROTO).
+ * Links are removed, never followed. keep and trash are distinct nonempty
+ * names. @return HAL_OK, HAL_EINVAL, or a filesystem or allocation error; a
+ * failure can leave some entries moved into trash. */
+hal_status_t jh_process_clear_directory(const char *directory, const char *keep,
+                                        const char *trash);
 
 /** tempfile.gettempdir() of Python: the first of TMPDIR, TEMP, TMP (when
  * nonempty), the platform directories (Windows ~\AppData\Local\Temp,

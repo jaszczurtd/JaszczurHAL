@@ -162,16 +162,20 @@ ESP32-S3 i powstające artefakty, ale nie potwierdza ich działania na sprzęcie
 Skrypt generuje domyślne `sdkconfig` na podstawie parametrów pamięci flash i
 PSRAM płytki, używa wspólnego punktu wejścia `app_main()` oraz wygenerowanego
 grafu komponentów ESP-IDF wyznaczonego po rozwiązaniu zależności aktywnych
-funkcji. Odrzuca funkcje spoza listy dozwolonej dla targetu i tworzy przenośny
-manifest `jh_esp_idf_artifacts.json`. Manifest zapisuje każdy obraz flash wraz z
+funkcji. Odrzuca funkcje spoza listy dozwolonej dla targetu i tworzy manifest
+`jh_esp_idf_artifacts.json`. Ścieżki manifestu są względne wobec katalogu
+builda; wyjątkiem jest bezwzględna ścieżka skryptu `ESPTOOL_WRAPPER`, jeśli
+build go użył. Manifest zapisuje każdy obraz flash wraz z
 offsetem, rozmiarem i SHA-256, profil tabeli partycji, skrót końcowego
 `sdkconfig`, dokładny commit ESP-IDF oraz rzeczywiste pochodzenie kompilatora,
 CMake, Ninja, Pythona, esptool i rejestru narzędzi ESP-IDF. Domyślny katalog
 wyjściowy to `<project>/.build/esp-idf/<target>/<board>/`; `--output` może wybrać
 inny katalog poniżej `.build` projektu lub repozytorium.
 
-Projekty, konfiguracje testowe i CI kompilują się przez `jh esp build`.
-`scripts/build_esp_idf.py` obsługuje wgrywanie. ESP32-S3 obejmuje bazowe implementacje systemu,
+Projekty, konfiguracje testowe i CI kompilują się przez `jh esp build`, a
+`jh esp flash` wgrywa firmware na płytkę. `scripts/build_esp_idf.py flash`
+pozostaje dla dotychczasowych skryptów i uruchamia `jh esp flash`. ESP32-S3
+obejmuje bazowe implementacje systemu,
 synchronizacji, GPIO, ADC, portu szeregowego, prostego PWM i timera. Graf
 komponentów wyznaczony na podstawie aktywnych funkcji dodaje UART, I2C w roli
 kontrolera lub targetu, SPI, PWM_FREQ, RMT/RGB, PCNT, konfigurację ochrony stosu,

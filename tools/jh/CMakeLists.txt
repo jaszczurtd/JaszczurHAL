@@ -134,7 +134,7 @@ jh_tool_target(jh_build)
 # hardware and build metadata modules; PCRE2 matches the tools.json version
 # probes. C11.
 target_sources(jh_build PRIVATE build/jh_esp_build.c build/jh_esp_model.c
-  build/jh_esp_artifacts.c build/jh_esp_support.c)
+  build/jh_esp_artifacts.c build/jh_esp_flash.c build/jh_esp_support.c)
 # The firmware build of a VS Code project (jh compile) on the same support
 # layer. C11.
 target_sources(jh_build PRIVATE build/jh_compile_model.c build/jh_compile_plan.c
@@ -402,6 +402,13 @@ if(BUILD_TESTING)
     "-DJH_WORK=${CMAKE_CURRENT_BINARY_DIR}/compile check Ł"
     -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_compile.cmake")
   set_tests_properties(jh_compile PROPERTIES TIMEOUT 300)
+  add_test(NAME jh_esp_contract COMMAND "${CMAKE_COMMAND}" "-DJH=$<TARGET_FILE:jh>"
+    "-DJH_MODEL=$<TARGET_FILE:jh_library_test>"
+    "-DJH_HAL_SOURCE=${_jh_hal_root}"
+    "-DJH_WORK=${CMAKE_CURRENT_BINARY_DIR}/esp contract"
+    "-DJH_SUFFIX=${CMAKE_EXECUTABLE_SUFFIX}"
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_esp_contract.cmake")
+  set_tests_properties(jh_esp_contract PROPERTIES TIMEOUT 300)
   # The launcher bootstrap: builds this tool from an exported tree with the
   # checkouts of this checkout, so it runs for several minutes.
   add_test(NAME jh_bootstrap COMMAND "${CMAKE_COMMAND}"
@@ -409,7 +416,7 @@ if(BUILD_TESTING)
     "-DJH_WORK=${CMAKE_CURRENT_BINARY_DIR}/bootstrap-check"
     -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_bootstrap.cmake")
   set_tests_properties(jh_bootstrap PROPERTIES TIMEOUT 1800)
-  set_tests_properties(jh_cli jh_features jh_boards jh_library jh_compile jh_schema_compat
+  set_tests_properties(jh_cli jh_features jh_boards jh_library jh_compile jh_esp_contract jh_schema_compat
     jh_device_defaults PROPERTIES LABELS cli)
   if(TARGET jh_cli_memory_launcher)
     jh_limit_test_memory(jh_cli_memory_launcher)
@@ -419,7 +426,7 @@ if(BUILD_TESTING)
       set(_jh_valgrind "${_jh_valgrind_program}")
       # Valgrind repeats startup for each CLI invocation. The feature suite
       # took 1167 s locally; leave room for slower CI hosts.
-      set_tests_properties(jh_cli jh_features jh_boards jh_library jh_compile jh_schema_compat
+      set_tests_properties(jh_cli jh_features jh_boards jh_library jh_compile jh_esp_contract jh_schema_compat
         jh_device_defaults PROPERTIES TIMEOUT 3600)
       # The complete hardware suite, including a 2048-node tree, took 1109 s
       # under Debug Memcheck. Leave room for slower CI hosts.

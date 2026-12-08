@@ -275,14 +275,17 @@ performs a 1200-bps DTR touch, waits for the single BOOTSEL drive and copies the
 UF2. STM32G474 uses the registry's native target recipe, supports bare-metal
 and FreeRTOS firmware variants, and uploads through OpenOCD.
 
-ESP32-S3 projects use `toolchain: "esp-idf"`. The target registry provides
-the flash runner `scripts/build_esp_idf.py` (`espIdf.runner`), the output manifest
-path, the upload strategy, the required FreeRTOS feature, and the selected
-board's programming USB VID/PID. The `build` action uses `jh compile`, which
-calls the native ESP-IDF builder and validates the configured manifest under
-the build lock. The manifest preserves the order of the bootloader,
-partition-table, and application images. The `upload` action rebuilds, releases
-the project monitor, and hands the verified port to the runner's `flash` action.
+ESP32-S3 projects use `toolchain: "esp-idf"`. The target registry provides the
+output manifest path, upload strategy, FreeRTOS requirement and programming USB
+VID/PID. The `upload` action rebuilds with `jh compile`, releases the project
+monitor and rechecks the serial port. It passes the manifest SHA-256 from that
+build to `jh esp flash`. If another build replaces the manifest or an image
+changes, the upload stops before programming the device.
+A project can name its own flash script in `espIdf.runner` of the project
+manifest, relative to the project directory. `upload` then runs it with Python
+as `<runner> flash`, with the build options and `--port`, instead of
+`jh esp flash`. The manifest digest and the final port check of `jh esp flash`
+do not apply to that script.
 With no explicit port, `monitor` follows one matching USB Serial/JTAG device.
 
 `refresh-intellisense` uses `jh compile --compile-db` to build and check the

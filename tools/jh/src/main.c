@@ -91,7 +91,7 @@ static const option_spec_t options[] = {
      "CMake build directory (default: discover below project/.build)"},
     {"serial", "<id>", "Exact picotool device or OpenOCD probe serial"},
     {"port", "<path|port>",
-     "Serial device (ESP flash read, monitor) or OTA UDP destination port"},
+     "Serial device (ESP flash/read, monitor) or OTA UDP destination port"},
     {"tool", "<path>", "Reader executable override (ESP: ESP-IDF Python)"},
     {"address", "<number>",
      "Flash start address, decimal or 0x; requires --size"},
@@ -165,7 +165,8 @@ static const option_spec_t options[] = {
      "Authorize an OTA upload with an empty password"},
     {"slot-size", "<bytes>",
      "Maximum OTA image length advertised by the device"},
-    {"sha256", "<hex>", "Expected SHA-256 of the OTA input file"},
+    {"sha256", "<hex>",
+     "Expected SHA-256 of the OTA input file or ESP flash manifest"},
     {"mode", "<pico|probe|esp|any>",
      "Port class the monitor waits for without a port (default: pico)"},
     {"lock-policy", "<wait|replace-own|replace-any>",
@@ -362,6 +363,17 @@ static const jh_command_spec_t commands[] = {
       opt_name, opt_output, opt_source, opt_include_dir, opt_link_library,
       opt_variant_option, opt_define, opt_port, opt_clean, opt_all_features,
       opt_project_config, opt_idf_dir, opt_count}},
+    {"esp", "flash", "esp.flash", {opt_root,           opt_project,
+                                   opt_target,         opt_board_option,
+                                   opt_assembly,       opt_name,
+                                   opt_output,         opt_source,
+                                   opt_include_dir,    opt_link_library,
+                                   opt_variant_option, opt_define,
+                                   opt_port,           opt_clean,
+                                   opt_all_features,   opt_project_config,
+                                   opt_idf_dir,        opt_sha256,
+                                   opt_identity_json,  opt_require_available,
+                                   opt_count}},
     {"compile",
      "",
      "compile",
@@ -458,6 +470,9 @@ static const char usage[] =
     "       jh library inspect --prefix <path>\n"
     "       jh esp (build | artifacts) --root <path> --project <path>"
     " [options]\n"
+    "       jh esp flash --root <path> --project <path> --port <port>"
+    " [--sha256 <hex>] [--identity-json <json>] [--require-available] "
+    "[options]\n"
     "       jh compile --root <path> --project <path>"
     " [--dry-run | --configure-only] [--compile-db | --neutral-identity]"
     " [--uf2-copy <dir>] [--ota-copy <dir>] [options]\n\n";
@@ -775,6 +790,7 @@ static int dispatch(jh_cli_t *ctx, size_t argc, const char *const *argv) {
   case cmd_credentials_configure:
     return jh_cli_credentials_configure(ctx);
   case cmd_esp_build:
+  case cmd_esp_flash:
   case cmd_esp_artifacts:
     return jh_cli_esp(ctx, (jh_command_id_t)(ctx->command - commands));
   case cmd_compile:

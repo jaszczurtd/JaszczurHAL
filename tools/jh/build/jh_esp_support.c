@@ -257,27 +257,48 @@ bool esp_read(jh_esp_t *e, const char *path, jb_file_data_t *out) {
   return esp_ok(e);
 }
 
-bool esp_write_text(jh_esp_t *e, const char *path, jb_json_span_t content) {
-  bool changed = false;
+static bool text_file(jh_esp_t *e, const char *path, jb_json_span_t content,
+                      const char *expected, char *digest) {
   if (!esp_ok(e))
     return false;
 #ifdef _WIN32
-  /* Path.write_text() opens the file in text mode: every \n becomes the
-   * \r\n of Windows, also one that already follows \r. */
+  /* The file digest includes the CRLF line endings of Path.write_text(). */
   jb_string_t translated = {0};
   hal_status_t status = jb_string_init(&translated, jb_heap_allocator());
   for (size_t i = 0; i < content.length && status == HAL_OK; ++i)
     status = content.data[i] == '\n'
                  ? jb_string_append(&translated, "\r\n", 2)
                  : jb_string_append(&translated, content.data + i, 1);
-  const bool written = esp_storage(e, status) &&
-                       jh_project_build_write(path, jh_string_span(&translated),
-                                              &changed, e->failure) == HAL_OK;
-  jb_string_destroy(&translated);
-  return written;
-#else
-  return jh_project_build_write(path, content, &changed, e->failure) == HAL_OK;
+  (void)esp_storage(e, status);
+  content = jh_string_span(&translated);
 #endif
+  if (esp_ok(e)) {
+    if (digest != NULL)
+      jh_sha256_data_hex(content.data, content.length, digest);
+    if (expected != NULL) {
+      if (strcmp(digest, expected) != 0)
+        (void)ESP_FAIL(
+            e,
+            jh_span(
+                "ESP-IDF artifact manifest differs from the verified build"));
+    } else {
+      bool changed = false;
+      (void)jh_project_build_write(path, content, &changed, e->failure);
+    }
+  }
+#ifdef _WIN32
+  jb_string_destroy(&translated);
+#endif
+  return esp_ok(e);
+}
+
+bool esp_write_text(jh_esp_t *e, const char *path, jb_json_span_t content) {
+  return text_file(e, path, content, NULL, NULL);
+}
+
+bool esp_manifest_text(jh_esp_t *e, const char *path, jb_json_span_t content,
+                       const char *expected, char digest[65]) {
+  return text_file(e, path, content, expected, digest);
 }
 
 bool esp_sha256_file(jh_esp_t *e, const char *path, char out[65]) {

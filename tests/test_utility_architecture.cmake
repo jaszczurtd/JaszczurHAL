@@ -34,8 +34,7 @@ set(_utility_headers
     "hal/time/hal_time.h")
 
 file(READ "${JH_ROOT}/CMakeLists.txt" _host_manifest)
-# The source tables of the jaszczurhal ESP-IDF component, which jh esp and
-# scripts/build_esp_idf.py read: every source they list must exist.
+# Every source in the ESP-IDF component tables used by jh esp must exist.
 file(READ "${JH_ROOT}/config/tooling/esp_idf_components.json" _esp_components)
 set(_esp_manifest)
 string(JSON _esp_count LENGTH "${_esp_components}" baseSources)

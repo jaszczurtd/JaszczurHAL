@@ -1,24 +1,27 @@
-/* jh esp build and jh esp artifacts: the ESP-IDF backend (jh_esp_build.h)
- * with the options of scripts/build_esp_idf.py. C11. */
-#include "jh_cli_internal.h"
+/* Command-line interface to the ESP-IDF backend. */
+#include "jh_cli_serial.h"
 #include "jh_esp_build.h"
 #include <string.h>
 
 int jh_cli_esp(jh_cli_t *ctx, jh_command_id_t command) {
-  const bool build = command == cmd_esp_build;
-  if (!jh_cli_value(ctx, opt_root,
-                    build ? "esp build requires --root"
-                          : "esp artifacts requires --root") ||
-      !jh_cli_value(ctx, opt_project,
-                    build ? "esp build requires --project"
-                          : "esp artifacts requires --project") ||
+  const char *verb = ctx->command->second;
+  char root_error[48], project_error[48];
+  (void)snprintf(root_error, sizeof root_error, "esp %s requires --root", verb);
+  (void)snprintf(project_error, sizeof project_error,
+                 "esp %s requires --project", verb);
+  if (!jh_cli_value(ctx, opt_root, root_error) ||
+      !jh_cli_value(ctx, opt_project, project_error) ||
+      (ctx->args.present[opt_sha256] &&
+       !jh_cli_value(ctx, opt_sha256, "--sha256 requires a hex digest")) ||
       !jh_cli_install_cancellation(ctx))
     return 0;
   const jh_arguments_t *a = &ctx->args;
   jh_esp_options_t options = {0};
   options.root = jh_cli_checkout(ctx);
   options.base = ctx->base;
-  options.action = build ? JH_ESP_ACTION_BUILD : JH_ESP_ACTION_ARTIFACTS;
+  options.action = command == cmd_esp_build   ? JH_ESP_ACTION_BUILD
+                   : command == cmd_esp_flash ? JH_ESP_ACTION_FLASH
+                                              : JH_ESP_ACTION_ARTIFACTS;
   options.project = a->values[opt_project];
   options.target = a->values[opt_target];
   options.board = a->values[opt_board_option];
@@ -28,6 +31,16 @@ int jh_cli_esp(jh_cli_t *ctx, jh_command_id_t command) {
   options.variant = a->values[opt_variant_option];
   options.idf_dir = a->values[opt_idf_dir];
   options.port = a->values[opt_port];
+  jh_serial_expectation_t identity = {0};
+  options.require_available = a->present[opt_require_available];
+  if (a->present[opt_identity_json]) {
+    if (!jh_cli_serial_expectation(ctx, &identity)) {
+      jh_serial_expectation_destroy(&identity);
+      return 0;
+    }
+    options.identity = &identity;
+  }
+  options.manifest_sha256 = a->values[opt_sha256];
   options.project_config = a->values[opt_project_config];
   options.sources = &a->lists[opt_source];
   options.include_dirs = &a->lists[opt_include_dir];
@@ -51,8 +64,10 @@ int jh_cli_esp(jh_cli_t *ctx, jh_command_id_t command) {
       jh_result_string(ctx, "assembly", jh_string_span(&result.assembly));
     jh_result_string(ctx, "buildDir", jh_string_span(&result.build_dir));
     jh_result_number(ctx, "flashImages", result.flash_images);
+    jh_result_text(ctx, "manifestSha256", result.manifest_sha256);
     (void)jh_result_finish(ctx);
   }
   jh_esp_result_destroy(&result);
+  jh_serial_expectation_destroy(&identity);
   return 0;
 }

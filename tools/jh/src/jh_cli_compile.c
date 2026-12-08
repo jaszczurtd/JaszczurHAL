@@ -158,6 +158,9 @@ int jh_cli_compile(jh_cli_t *ctx) {
       jh_result_text(ctx, "ota", compile.ota);
     if (compile.ota_sha256[0])
       jh_result_text(ctx, "otaSha256", compile.ota_sha256);
+    if (compile.esp_flash_manifest_sha256[0])
+      jh_result_text(ctx, "espFlashManifestSha256",
+                     compile.esp_flash_manifest_sha256);
     (void)jh_result_finish(ctx);
   } else if (dry_run) {
     jb_string_t text = {0};

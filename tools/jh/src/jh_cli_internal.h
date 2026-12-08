@@ -156,6 +156,7 @@ typedef enum {
   cmd_credentials_configure,
   cmd_esp_build,
   cmd_esp_artifacts,
+  cmd_esp_flash,
   cmd_compile,
   cmd_ota_discover,
   cmd_ota_upload,

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import io
 import json
 from pathlib import Path
@@ -17,7 +18,6 @@ from repo_root import repo_root  # noqa: E402
 ROOT = repo_root(sys.argv, __file__)
 sys.path.insert(0, str(ROOT / "scripts"))
 import generate_sbom  # noqa: E402
-import build_esp_idf  # noqa: E402
 import component_manager  # noqa: E402
 from component_manager import JHBASE_PINS, parse_config, supplied_pin  # noqa: E402
 
@@ -237,7 +237,7 @@ class SbomInventoryTests(unittest.TestCase):
         if tools_json.is_file():
             self.assertEqual(
                 snapshot["espIdf"]["toolsJsonSha256"],
-                build_esp_idf._normalized_lf_sha256(tools_json),
+                hashlib.sha256(tools_json.read_bytes().replace(b"\r\n", b"\n")).hexdigest(),
             )
             live_tools = {
                 item["name"]: item

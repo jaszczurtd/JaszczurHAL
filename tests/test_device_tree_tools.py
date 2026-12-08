@@ -280,35 +280,6 @@ class Workflow(unittest.TestCase):
                                                use_local_state=False)
         self.assertEqual(("esp32s3", "esp32s3-zero"), Path(config["buildDir"]).parts[-2:])
         self.assertTrue(config["espIdf"]["artifactManifest"].startswith(config["buildDir"]))
-        command = jh_vscode.esp_idf_runner_command(config, directory, "flash")
-        self.assertEqual("esp32s3-zero", command[command.index("--assembly") + 1])
-        self.assertNotIn("--board", command)
-
-    def test_esp_builds_take_the_project_headers_and_archives(self) -> None:
-        directory = WORK / "esp inputs project"
-        copy_library(directory)
-        (directory / ".vscode").mkdir()
-        cache = {"JH_EXTRA_INCLUDES": "${project}/inc;${project}/more inc",
-                 "JH_LINK_LIBRARIES": "${project}/lib/libsecret.a"}
-        write_json(directory / ".vscode" / "jaszczurhal.project.json",
-                   {"project": "esp", "module": "app", "toolchain": "cmake",
-                    "targetProfiles": {"esp32s3": {"cmake": {"cache": cache}}}})
-        config = jh_vscode.load_project_config(directory, assembly_override="esp32s3-zero",
-                                               use_local_state=False)
-        command = jh_vscode.esp_idf_runner_command(config, directory, "flash")
-        pairs = list(zip(command, command[1:]))
-        self.assertIn(("--include-dir", f"{directory}/inc"), pairs)
-        self.assertIn(("--include-dir", f"{directory}/more inc"), pairs)
-        self.assertIn(("--link-library", f"{directory}/lib/libsecret.a"), pairs)
-        # A key the ESP-IDF build cannot honour stops it instead of vanishing.
-        cache["JH_EXTRA_SOURCES"] = "${project}/../common/shared.c"
-        write_json(directory / ".vscode" / "jaszczurhal.project.json",
-                   {"project": "esp", "module": "app", "toolchain": "cmake",
-                    "targetProfiles": {"esp32s3": {"cmake": {"cache": cache}}}})
-        config = jh_vscode.load_project_config(directory, assembly_override="esp32s3-zero",
-                                               use_local_state=False)
-        with self.assertRaisesRegex(ValueError, "JH_EXTRA_SOURCES is not supported by ESP-IDF"):
-            jh_vscode.esp_idf_runner_command(config, directory, "flash")
 
     def test_a_target_overlay_build_dir_is_the_base(self) -> None:
         directory = WORK / "esp overlay project"

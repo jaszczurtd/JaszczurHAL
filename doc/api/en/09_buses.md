@@ -154,6 +154,15 @@ On RP targets, `HAL_RP_I2C_TIMEOUT_US` sets the timeout per read/write phase
 according to the transfer size and allowed clock stretching. A combined
 write/read has two separately bounded phases; waiting for a bus lock is separate.
 
+A master transfer that times out does not leave the bus stuck on RP,
+STM32G474 or ESP32. Before the call returns `HAL_ETIMEOUT`, the backend ends
+the transfer, resets the controller, clears the bus (up to nine SCL pulses and
+a STOP) and starts the controller again with the same pins, clock and
+addressing width, so the next call starts on a fresh controller. On RP this
+adds at most about 1.3 ms at 400 kHz to the timed-out phase: about two byte
+times for the abort and up to 1.2 ms for the bus clear when a device keeps
+stretching SCL. Include it when a caller bounds the whole failed transfer.
+
 ```c
 #include <hal/i2c/hal_i2c.h>
 
@@ -385,8 +394,8 @@ forever and return `HAL_EUNSUPPORTED` when called against a 10-bit bus.
 Switching a bus between modes requires an explicit re-init, which runs the
 normal stop/reset cycle and invalidates state tied to the previous mode.
 
-- **impl/rp2040:** Native Pico SDK `hardware/i2c.h` on I2C0/I2C1 plus `hardware/gpio.h` pin muxing; per-bus mutex guards all transactions. Clock requests above Fast-mode Plus are clamped to 1 MHz because RP2040 I2C does not implement Hs-mode. `hal_i2c_bus_clear()` uses GPIO-level SCL/SDA recovery before restoring the I2C pin function. 10-bit mode sets the DesignWare `IC_CON.IC_10BITADDR_MASTER` bit for the controller's lifetime at init and uses a dedicated low-level FIFO/timeout transfer path (`IC_TAR` carries the full 10-bit address; the stock Pico SDK's `i2c_write_timeout_us()`/`i2c_read_timeout_us()` hard-assert a 7-bit address and cannot be reused).
-- **impl/stm32g474:** Register-level I2C v2 master on I2C1/I2C2. Both controllers explicitly select HSI16 as their kernel source, so the validated 16 MHz TIMINGR presets remain independent of the APB clock. The backend validates SDA/SCL alternate-function mappings, configures GPIO open-drain pull-ups, supports the HAL clock tiers, handles write/read/write-read/is-busy paths on both buses, and performs GPIO-level bus clear with clock-independent microsecond pacing before init. 10-bit mode sets `CR2.ADD10` and puts the raw 10-bit address in `CR2.SADD[9:0]` (7-bit mode keeps the existing `SADD[7:1]` shift); `CR2.HEAD10R` is deliberately never set, matching the mainline Linux `i2c-stm32f7` driver for the same I2C v2 IP, which always sends the complete 10-bit header on every phase.
+- **impl/rp2040:** Native Pico SDK `hardware/i2c.h` on I2C0/I2C1 plus `hardware/gpio.h` pin muxing; per-bus mutex guards all transactions. Clock requests above Fast-mode Plus are clamped to 1 MHz because RP2040 I2C does not implement Hs-mode. `hal_i2c_bus_clear()` drives SCL/SDA at GPIO level as open drain and waits up to 100 us for a stretched SCL to rise. The Pico SDK returns from a timeout without ABORT or STOP, which can leave the master holding SCL low; after a timeout the backend sets `IC_ENABLE.ABORT`, resets the I2C block, runs the same bus clear on the bus's pins and calls `i2c_init()` again. 10-bit mode sets the DesignWare `IC_CON.IC_10BITADDR_MASTER` bit for the controller's lifetime at init and uses a dedicated low-level FIFO/timeout transfer path (`IC_TAR` carries the full 10-bit address; the stock Pico SDK's `i2c_write_timeout_us()`/`i2c_read_timeout_us()` hard-assert a 7-bit address and cannot be reused).
+- **impl/stm32g474:** Register-level I2C v2 master on I2C1/I2C2. Both controllers explicitly select HSI16 as their kernel source, so the validated 16 MHz TIMINGR presets remain independent of the APB clock. The backend validates SDA/SCL alternate-function mappings, configures GPIO open-drain pull-ups, supports the HAL clock tiers, handles write/read/write-read/is-busy paths on both buses, and performs GPIO-level bus clear with clock-independent microsecond pacing before init. After a timeout it requests `CR2.STOP`, clears `CR1.PE` (a software reset that releases SCL/SDA), runs the bus clear on the bus's pins and configures the controller again. 10-bit mode sets `CR2.ADD10` and puts the raw 10-bit address in `CR2.SADD[9:0]` (7-bit mode keeps the existing `SADD[7:1]` shift); `CR2.HEAD10R` is deliberately never set, matching the mainline Linux `i2c-stm32f7` driver for the same I2C v2 IP, which always sends the complete 10-bit header on every phase.
 - **impl/esp32:** ESP-IDF's master/controller API on I2C0/I2C1 with
   generated board-pin validation, internal pull-ups, cached device handles,
   a 100 ms transfer/probe timeout, and controller reset after a timeout. Clock

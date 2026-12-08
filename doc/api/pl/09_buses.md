@@ -179,6 +179,16 @@ lub zapisu (domyślnie 100000 us, zakres 1..1000000). Ustaw go w
 Operacja write/read ma dwie osobno ograniczone fazy; oczekiwanie na blokadę
 magistrali jest liczone oddzielnie.
 
+Na RP, STM32G474 i ESP32 timeout transferu master nie blokuje magistrali.
+Zanim funkcja zwróci `HAL_ETIMEOUT`, backend kończy transfer, resetuje
+kontroler, czyści magistralę (do dziewięciu impulsów SCL i STOP) i ponownie
+uruchamia kontroler z tymi samymi pinami, zegarem i trybem adresowania.
+Następne wywołanie zaczyna więc od świeżego kontrolera. Na RP wydłuża to fazę
+z timeoutem najwyżej o około 1,3 ms przy 400 kHz: około dwóch czasów bajtu na
+przerwanie transferu i do 1,2 ms na czyszczenie, gdy urządzenie trzyma
+rozciągnięty SCL. Uwzględnij ten czas, jeśli ograniczasz cały nieudany
+transfer.
+
 ```c
 #include <hal/i2c/hal_i2c.h>
 
@@ -426,6 +436,11 @@ zatrzymania/resetu i unieważnia stan związany z poprzednim trybem.
   Fast-mode Plus jest ograniczana do 1 MHz, ponieważ kontroler I2C w RP2040
   nie obsługuje Hs-mode. Przed przywróceniem pinom funkcji I2C
   `hal_i2c_bus_clear()` próbuje odblokować linie SCL/SDA w trybie GPIO.
+  Steruje nimi jak wyjściami open-drain i do 100 us czeka, aż rozciągnięty
+  SCL wróci do stanu wysokiego. Pico SDK wraca z timeoutu bez ABORT i STOP,
+  więc master może dalej trzymać SCL nisko. Po timeoucie backend ustawia
+  `IC_ENABLE.ABORT`, resetuje blok I2C, wykonuje to samo czyszczenie na
+  pinach magistrali i ponownie wywołuje `i2c_init()`.
   W trybie 10-bitowym inicjalizacja ustawia bit DesignWare
   `IC_CON.IC_10BITADDR_MASTER`, który pozostaje aktywny przez cały runtime
   kontrolera. Transfer korzysta wtedy z osobnej, niskopoziomowej obsługi FIFO
@@ -440,7 +455,10 @@ zatrzymania/resetu i unieważnia stan związany z poprzednim trybem.
   magistralach obsługuje wszystkie poziomy częstotliwości HAL oraz operacje
   zapisu, odczytu, zapisu z odczytem i sprawdzania zajętości. Przed
   inicjalizacją może również odblokować magistralę w trybie GPIO, używając
-  mikrosekundowych opóźnień niezależnych od częstotliwości zegara.
+  mikrosekundowych opóźnień niezależnych od częstotliwości zegara. Po
+  timeoucie zgłasza `CR2.STOP`, zeruje `CR1.PE` (reset programowy, który
+  zwalnia SCL i SDA), czyści magistralę na jej pinach i ponownie konfiguruje
+  kontroler.
   Tryb 10-bitowy ustawia `CR2.ADD10` i zapisuje adres bez przesunięcia
   w `CR2.SADD[9:0]`; tryb 7-bitowy zachowuje dotychczasowe przesunięcie do
   `SADD[7:1]`. Bit `CR2.HEAD10R` celowo pozostaje wyzerowany. Sterownik

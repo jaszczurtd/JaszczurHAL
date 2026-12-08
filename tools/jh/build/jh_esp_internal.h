@@ -12,6 +12,8 @@
 #include <jb/json_writer.h>
 #include <stdio.h>
 
+#define JH_ESP_MANIFEST "jh_esp_idf_artifacts.json"
+#define JH_ESP_FLASH_LOG "flash.log"
 #define JH_ESP_GENERATED_DIR "generated/jaszczurhal"
 #define JH_ESP_MAX_BYTES (64u * 1024u * 1024u)
 
@@ -99,6 +101,8 @@ bool esp_file_size(const char *path, uint64_t *size);
 /* Files: bounded reads, write_text() publication, SHA-256. */
 bool esp_read(jh_esp_t *e, const char *path, jb_file_data_t *out);
 bool esp_write_text(jh_esp_t *e, const char *path, jb_json_span_t content);
+bool esp_manifest_text(jh_esp_t *e, const char *path, jb_json_span_t content,
+                       const char *expected, char digest[65]);
 bool esp_sha256_file(jh_esp_t *e, const char *path, char out[65]);
 bool esp_remove(jh_esp_t *e, const char *path);
 
@@ -228,7 +232,18 @@ bool esp_sdkconfig_defaults(jh_esp_t *e, jb_vector_t *paths);
 
 /* ---- Artifacts (jh_esp_artifacts.c) ---- */
 bool esp_collect_toolchain(jh_esp_t *e);
-bool esp_validate_artifacts(jh_esp_t *e, size_t *flash_images);
+/* expected == NULL publishes a manifest; otherwise compare the regenerated
+ * file bytes with the saved digest without changing the saved evidence. */
+bool esp_validate_artifacts(jh_esp_t *e, size_t *flash_images,
+                            const char *expected, char digest[65]);
+/* Borrow the last KEY=value in sdkconfig; NULL data means absent. */
+jb_json_span_t esp_sdkconfig_value(jb_json_span_t input, const char *key);
+bool esp_clean_log(jh_esp_t *e, const char *path);
+/* Empty tmp/ of the build directory for one run of SDK tools and set their
+ * TMPDIR in environment. Returns the directory, which the caller removes
+ * after the run, or NULL when it could not be created. */
+const char *esp_temporary(jh_esp_t *e, jb_vector_t *environment);
+bool esp_flash(jh_esp_t *e, const char *manifest_sha256);
 /* _idf_environment of environment (NULL: this process). */
 bool esp_idf_environment(jh_esp_t *e, const jb_vector_t *environment,
                          jb_vector_t *out);

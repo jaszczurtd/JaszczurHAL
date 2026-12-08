@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "description": "Sources and component dependencies of the jaszczurhal ESP-IDF component. The native backend (jh esp build/artifacts) and scripts/build_esp_idf.py read this file; it is their only copy. baseSources always build; targetSources and featureDependencies apply for each resolved HAL feature, in feature name order; managedDependencies map a dependency of config/features to ESP-IDF components; managedFrameworks map a feature to its component manager id and include directories below the repository root; compilerTools name the tools.json compiler of each ESP-IDF target.",
+  "description": "Sources and component dependencies of the jaszczurhal ESP-IDF component. jh esp reads these tables for firmware builds, validation and flash. baseSources always build; targetSources and featureDependencies apply for each resolved HAL feature, in feature name order; managedDependencies map a dependency of config/features to ESP-IDF components; managedFrameworks map a feature to its component manager id and include directories below the repository root; compilerTools name the tools.json compiler of each ESP-IDF target.",
   "baseSources": [
     "src/hal/analog/hal_adc_utils.cpp",
     "src/hal/codecs/hal_image.cpp",

@@ -62,7 +62,7 @@ Użyj stabilnego aliasu `/dev/serial/by-id/...` płytki na Linuksie (lub jej
 portu COM na Windows) zarówno dla flashowania, jak i weryfikacji:
 
 ```bash
-python3 scripts/build_esp_idf.py flash \
+scripts/jh esp flash --root . \
   --project tests/hardware/esp32s3_phase2 \
   --assembly esp32s3-zero \
   --name jh_esp32_phase2_hardware \
