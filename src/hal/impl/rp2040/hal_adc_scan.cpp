@@ -12,6 +12,7 @@
 #include <hardware/clocks.h>
 #include <hardware/dma.h>
 #include <hardware/irq.h>
+#include <hardware/structs/dma_debug.h>
 #include <hardware/sync.h>
 
 namespace {
@@ -260,6 +261,10 @@ hal_status_t jh_adc_scan_start(const hal_adc_scan_config_t *config,
     adc_set_temp_sensor_enabled(true);
   }
   adc_run(false);
+  // One-shot conversions made before this scan must leave nothing behind: a
+  // sample still in the FIFO, or a transfer request it raised, would put one
+  // sample too many at the head of the stream and shift every frame.
+  adc_fifo_setup(false, false, 1u, false, false);
   adc_fifo_drain();
   adc_set_clkdiv(jh_rp_adc_scan_clkdiv(cycles));
   adc_set_round_robin(mask);
@@ -276,6 +281,10 @@ hal_status_t jh_adc_scan_start(const hal_adc_scan_config_t *config,
   configure_channel(s.channel[1], s.control[0], half(1u));
   configure_control(s.control[0], s.channel[0], &s.reload_target[0]);
   configure_control(s.control[1], s.channel[1], &s.reload_target[1]);
+  // A channel aborted in mid-block may still hold a transfer request it had
+  // counted; it would fetch one sample before the converter delivers any.
+  dma_debug_hw->ch[(uint)s.channel[0]].dbg_ctdreq = 0u;
+  dma_debug_hw->ch[(uint)s.channel[1]].dbg_ctdreq = 0u;
   rp2040_adc_set_scan_reader(scan_reader);
   dma_channel_start((uint)s.channel[0]);
   adc_run(true);
@@ -291,15 +300,40 @@ hal_status_t jh_adc_scan_stop(void) {
     adc_run(false);
     rp2040_adc_set_scan_reader(NULL);
   }
+  // The four channels trigger one another. Aborted one by one, a channel
+  // that ends hands over to the next, which stays armed after the stop and
+  // takes samples of the next scan. So each channel is first disabled and
+  // unchained, then all are aborted together.
+  uint32_t ring = 0u;
   for (uint8_t b = 0u; b < 2u; ++b) {
-    if (s.channel[b] >= 0) {
-      dma_channel_set_irq0_enabled((uint)s.channel[b], false);
-      dma_channel_abort((uint)s.channel[b]);
-      dma_hw->ints0 = 1u << (uint)s.channel[b];
+    const int members[2] = {s.channel[b], s.control[b]};
+    for (const int member : members) {
+      if (member < 0) {
+        continue;
+      }
+      const uint channel = (uint)member;
+      dma_channel_set_irq0_enabled(channel, false);
+      hw_write_masked(&dma_hw->ch[channel].al1_ctrl,
+                      channel << DMA_CH0_CTRL_TRIG_CHAIN_TO_LSB,
+                      DMA_CH0_CTRL_TRIG_CHAIN_TO_BITS |
+                          DMA_CH0_CTRL_TRIG_EN_BITS);
+      ring |= 1u << channel;
     }
-    if (s.control[b] >= 0) {
-      dma_channel_abort((uint)s.control[b]);
+  }
+  if (ring != 0u) {
+    dma_hw->abort = ring;
+    for (uint channel = 0u; channel < NUM_DMA_CHANNELS; ++channel) {
+      if ((ring & (1u << channel)) == 0u) {
+        continue;
+      }
+      // The busy flag clears once in-flight transfers have retired.
+      while ((dma_hw->ch[channel].ctrl_trig & DMA_CH0_CTRL_TRIG_BUSY_BITS) !=
+             0u) {
+        tight_loop_contents();
+      }
+      dma_debug_hw->ch[channel].dbg_ctdreq = 0u;
     }
+    dma_hw->ints0 = ring;
   }
   if (s.irq_owned) {
     irq_set_enabled(DMA_IRQ_0, false);
@@ -317,6 +351,9 @@ hal_status_t jh_adc_scan_stop(void) {
     }
   }
   if (s.started) {
+    // FIFO and transfer requests off again: one-shot conversions between two
+    // scans then neither fill the FIFO nor raise requests to idle channels.
+    adc_fifo_setup(false, false, 1u, false, false);
     adc_fifo_drain();
     adc_set_round_robin(0u);
     if ((s.input_mask & (uint8_t)(1u << kTemperatureInput)) != 0u) {

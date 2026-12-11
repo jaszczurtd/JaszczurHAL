@@ -43,7 +43,7 @@ if(NOT _draft STREQUAL "https://json-schema.org/draft/2020-12/schema")
     message(FATAL_ERROR "The board descriptor schema is not draft 2020-12: ${_draft}")
 endif()
 run_jh(_validated board validate --root "${JH_ROOT}")
-if(NOT _validated STREQUAL "validated 7 targets and 12 boards\n")
+if(NOT _validated STREQUAL "validated 7 targets and 13 boards\n")
     message(FATAL_ERROR "Unexpected registry size: ${_validated}")
 endif()
 run_jh(_listing board list --root "${JH_ROOT}")
@@ -54,7 +54,7 @@ list(TRANSFORM _boards REPLACE "^board " "")
 if(NOT _targets STREQUAL "esp32;esp32s3;mock;rp2040;rp2350-arm;rp2350-riscv;stm32g474")
     message(FATAL_ERROR "Unexpected targets: ${_targets}")
 endif()
-if(NOT _boards STREQUAL "esp32-devkitc-v4;host-mock;nucleo-g474re;pico;pico2;pico2w;picow;rp2040-lora-lf;rp2040-plus-4mb;rp2040-zero;rp2350-plus-4mb;waveshare-esp32-s3-zero")
+if(NOT _boards STREQUAL "esp32-devkitc-v4;host-mock;nucleo-g474re;pico;pico2;pico2w;picow;rp2040-lora-lf;rp2040-plus-4mb;rp2040-zero;rp2350-plus-4mb;rp2350-zero;waveshare-esp32-s3-zero")
     message(FATAL_ERROR "Unexpected boards: ${_boards}")
 endif()
 
@@ -90,6 +90,19 @@ string(JSON _flash GET "${_resolved}" flashBytes)
 if(NOT _flash EQUAL 4194304)
     message(FATAL_ERROR "RP2350-Plus flash changed: ${_flash}")
 endif()
+
+# RP2350-Zero: the RP2040-Zero layout on an RP2350 with 4 MB flash; its WS2812
+# status LED is no GPIO LED either.
+board_config(rp2350-arm rp2350-zero)
+string(JSON _flash GET "${_resolved}" flashBytes)
+if(NOT _flash EQUAL 4194304)
+    message(FATAL_ERROR "RP2350-Zero flash changed: ${_flash}")
+endif()
+string(JSON _profile GET "${_resolved}" profileId)
+if(NOT _profile EQUAL 17)
+    message(FATAL_ERROR "RP2350-Zero profile id changed: ${_profile}")
+endif()
+lacks("${_header}" "HAL_LED_BUILTIN" "RP2350-Zero exposes a GPIO LED")
 
 # The LoRa board: an SX1262 on hard-reserved pins, an XTAL without TCXO, and
 # the compatible Pico SDK board definition.

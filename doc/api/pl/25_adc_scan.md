@@ -105,6 +105,10 @@ zamiast konwertować; pin spoza skanu czyta w tym czasie 0, tak jak pod DACless.
 Na ESP32-S3 skan trzyma ADC1 w trybie ciągłym, a `hal_adc_read()` skanowanego
 pinu jest obsługiwane tak samo.
 
+Skan można zatrzymać na konwersje jednorazowe innych pinów i uruchomić
+ponownie. Każdy skan zaczyna się od pierwszej pozycji ramki: na RP zatrzymanie
+nie zostawia próbki w FIFO przetwornika ani uzbrojonego kanału DMA.
+
 ## Ograniczenia backendów
 
 | Target | Okres | Piny | Uwagi |

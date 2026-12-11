@@ -106,6 +106,10 @@ sample instead of converting; a pin outside the scan reads 0 for the duration,
 as it does under DACless. On ESP32-S3 the scan keeps ADC1 in continuous mode
 and `hal_adc_read()` of a scanned pin is served the same way.
 
+A scan may be stopped for one-shot conversions of other pins and started
+again. Every scan begins with the first frame position: on RP the stop leaves
+no sample in the converter FIFO and no armed DMA channel behind.
+
 ## Backend limits
 
 | Target | Period | Pins | Notes |
