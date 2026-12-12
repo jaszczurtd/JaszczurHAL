@@ -56,6 +56,8 @@ typedef enum {
   opt_serial,
   opt_port,
   opt_tool,
+  opt_probe_interface,
+  opt_probe_target,
   opt_address,
   opt_size,
   opt_reset,
@@ -142,6 +144,7 @@ typedef enum {
   cmd_project_build,
   cmd_project_cmake,
   cmd_firmware,
+  cmd_firmware_upload,
   cmd_hardware_list,
   cmd_hardware_select,
   cmd_hardware_resolve,
@@ -251,6 +254,7 @@ int jh_cli_defaults(jh_cli_t *ctx);
 int jh_cli_features(jh_cli_t *ctx);
 int jh_cli_repository(jh_cli_t *ctx);
 int jh_cli_firmware(jh_cli_t *ctx);
+int jh_cli_firmware_upload(jh_cli_t *ctx);
 int jh_cli_hardware(jh_cli_t *ctx, jh_command_id_t command);
 bool jh_cli_install_cancellation(jh_cli_t *ctx);
 bool jh_cli_canceled(void *user);

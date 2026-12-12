@@ -48,6 +48,11 @@ hal_status_t jh_process_user_home(const char *user, jb_string_t *out,
 hal_status_t jh_process_executable(const char *name, const char *base,
                                    bool absolute_entries_only, jb_string_t *out,
                                    jh_failure_t *failure);
+/** Check a resolved path before launch. The file must be regular and allow
+ * execution on POSIX or be a Win32/Win64 executable on Windows. On failure,
+ * record the path and the filesystem or executable-type status. */
+hal_status_t jh_process_check_executable(const char *path,
+                                         jh_failure_t *failure);
 /** Create an owned scratch directory beneath the OS temporary directory.
  * POSIX falls back to /tmp if TMPDIR cannot hold a temporary directory.
  * out must point to NULL. Release with jb_temp_dir_remove. */

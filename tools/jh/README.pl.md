@@ -19,6 +19,7 @@ projektów. `jh board` sprawdza i wypisuje rejestr płytek oraz zapisuje
 konfigurację jednej kompilacji, a `jh clock` sprawdza i wypisuje rejestr drzew
 zegarów.
 `jh firmware read` zapisuje kopię całego flash wybranego urządzenia do ponownego reflasha.
+`jh firmware upload` wgrywa plik ELF do STM32G474 przez OpenOCD.
 `jh ota discover` wyświetla urządzenia odpowiadające na żądania wykrywania OTA
 JaszczurHAL. Domyślnie rozsyła zapytanie po lokalnych interfejsach IPv4.
 `--host <nazwa|IPv4>` wskazuje adres docelowy. `--port` i `--listen-port`
@@ -366,6 +367,24 @@ korzystają z `cmake/jh_hardware_config.cmake`, w tym
 `jh_resolve_hardware_header()` dla wczesnego nagłówka w buildzie hostowym mocka.
 [Specyfikacja device tree](../../doc/pl/device_tree_format.md) opisuje wybór,
 generowane interfejsy i wejścia tożsamości.
+
+## Wgrywanie na STM32G474
+
+`jh firmware upload` wgrywa istniejący plik ELF do STM32G474 przez SWD.
+Poniższe polecenie wybiera konfigurację Nucleo-G474RE i programator ST-LINK.
+
+```sh
+scripts/jh firmware upload --file path/to/firmware.elf \
+  --interface interface/stlink.cfg --target-config target/stm32g4x.cfg \
+  --serial PROBE_SERIAL --json
+```
+
+Domyślnie `jh` szuka `openocd` w PATH. Opcja `--tool` wskazuje inny plik
+wykonywalny, a `--serial` wybiera konkretny programator. Bez `--serial`
+programator wybiera OpenOCD. Domyślne `--timeout-ms 0` czeka na zakończenie
+OpenOCD. Polecenie przygotowuje prywatną kopię pliku ELF, weryfikuje zapisane
+dane i po powodzeniu restartuje układ. Z opcją `--json` OpenOCD zapisuje log
+na stderr, a wynik polecenia trafia na stdout.
 
 ## Kopia całego flash
 

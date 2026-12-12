@@ -102,6 +102,7 @@ target_include_directories(jh_bootsel_platform PUBLIC "${CMAKE_CURRENT_SOURCE_DI
 target_link_libraries(jh_bootsel_platform PUBLIC jh_files)
 jh_tool_target(jh_bootsel_platform)
 add_library(jh_device STATIC device/jh_firmware_build.c device/jh_firmware_read.c
+  device/jh_firmware_upload.c
   device/jh_build_metadata.c device/jh_ota_discovery.c device/jh_ota_upload.c
   device/jh_bootsel.c
   device/jh_serial_ports.c device/jh_serial_identity.c

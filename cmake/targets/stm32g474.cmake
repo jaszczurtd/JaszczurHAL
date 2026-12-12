@@ -17,7 +17,7 @@
 #
 # Optional manifest cache inputs (target-unaware, declared by the project):
 #   JH_EXTRA_INCLUDES  extra include dirs (';'-separated)
-#   OPENOCD_BIN / OPENOCD_INTERFACE / OPENOCD_TARGET
+#   OPENOCD_BIN / OPENOCD_INTERFACE / OPENOCD_TARGET / OPENOCD_SERIAL
 # Compile definitions come only from hal_project_config.h and its variant.
 # ─────────────────────────────────────────────────────────────────────────────
 
@@ -37,6 +37,7 @@ set(JH_LINK_LIBRARIES "" CACHE STRING "Precompiled static archives or CMake libr
 set(OPENOCD_BIN "openocd" CACHE STRING "OpenOCD executable")
 set(OPENOCD_INTERFACE "interface/stlink.cfg" CACHE STRING "OpenOCD interface script")
 set(OPENOCD_TARGET "target/stm32g4x.cfg" CACHE STRING "OpenOCD target script")
+set(OPENOCD_SERIAL "" CACHE STRING "Optional exact OpenOCD probe serial")
 
 jh_resolve_project_sources(_sources)
 
@@ -193,6 +194,7 @@ jh_stm32g474_add_openocd_upload(firmware_upload
     OPENOCD_BIN "${OPENOCD_BIN}"
     OPENOCD_INTERFACE "${OPENOCD_INTERFACE}"
     OPENOCD_TARGET "${OPENOCD_TARGET}"
+    OPENOCD_SERIAL "${OPENOCD_SERIAL}"
 )
 
 message(STATUS "jh-firmware[stm32g474]: sources=${JH_PROJECT_DIR} extra_inc=${JH_EXTRA_INCLUDES} link_libs=${JH_LINK_LIBRARIES}")

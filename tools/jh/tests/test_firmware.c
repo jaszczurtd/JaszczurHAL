@@ -1,7 +1,9 @@
 #include "hal/core/jh_endian.h"
 #include "jh_firmware_read.h"
+#include "jh_firmware_upload.h"
 #include <jb/filesystem.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 #ifdef _WIN32
@@ -18,6 +20,61 @@ static void expect(bool condition, const char *message) {
     (void)fprintf(stderr, "firmware: %s\n", message);
     ++failures;
   }
+}
+
+static const unsigned char upload_elf[52] = {0x7f, 'E', 'L',      'F',      1,
+                                             1,    1,   [16] = 2, [18] = 40};
+static const char upload_source[] = "source firmware.elf";
+#ifndef _WIN32
+static const char upload_tmp_name[] = "tcl $[]\"\\ path";
+#endif
+
+static int fake_openocd_upload(int argc, char **argv) {
+  const bool selected = argc == 13;
+  if ((!selected && argc != 11) ||
+      strcmp(argv[8],
+             "reset_config srst_only srst_nogate connect_assert_srst") ||
+      strcmp(argv[6], "fixture target.cfg"))
+    return 73;
+  if (selected && strcmp(argv[10], "adapter serial PROBE-1"))
+    return 74;
+  const char *script = argv[argc - 1];
+  static const char prefix[] = "set image \"";
+  if (strncmp(script, prefix, sizeof prefix - 1) ||
+      strstr(script, upload_source) || !strstr(script, "reset init;") ||
+      !strstr(script, "flash write_image erase $image;") ||
+      !strstr(script, "verify_image $image;") || !strstr(script, "reset run") ||
+      !strstr(script, "shutdown error"))
+    return 75;
+  char file[4096];
+  size_t used = 0;
+  const char *part = script + sizeof prefix - 1;
+  for (; *part && *part != '"' && used < sizeof file - 1; ++part) {
+    if (*part == '\\') {
+      ++part;
+      if (!*part || !strchr("\\\"$[]", *part))
+        return 76;
+    } else if (strchr("$[]", *part)) {
+      return 76;
+    }
+    file[used++] = *part;
+  }
+  if (strncmp(part, "\"; if {[catch", sizeof "\"; if {[catch" - 1))
+    return 76;
+  file[used] = '\0';
+#ifndef _WIN32
+  const char *tmp = getenv("TMPDIR");
+  if (tmp != NULL && strstr(tmp, upload_tmp_name) != NULL &&
+      strncmp(file, tmp, strlen(tmp)) != 0)
+    return 76;
+#endif
+  jb_file_data_t image = {0};
+  const bool matches =
+      jb_file_read(file, sizeof upload_elf, &image) == HAL_OK &&
+      image.length == sizeof upload_elf &&
+      memcmp(image.data, upload_elf, sizeof upload_elf) == 0;
+  jb_file_release(&image);
+  return matches ? 0 : 77;
 }
 
 /* A deliberately strict substitute for the three external readers. Independent
@@ -154,6 +211,40 @@ static void write_bytes(const char *file, const void *bytes, size_t length) {
 static void write_text(const char *file, const char *text) {
   write_bytes(file, text, strlen(text));
 }
+
+static void check_upload(jb_vector_t *strings, const char *directory,
+                         const char *tool) {
+  const char *source = path(strings, directory, upload_source);
+  write_bytes(source, upload_elf, sizeof upload_elf);
+  jh_firmware_upload_options_t options = {.base = directory,
+                                          .file = source,
+                                          .tool = tool,
+                                          .interface_file = "fixture probe.cfg",
+                                          .target_file = "fixture target.cfg",
+                                          .serial = "PROBE-1",
+                                          .timeout_ms = 5000};
+  jh_failure_t failure;
+  jb_process_result_t process;
+  jh_failure_init(&failure);
+  expect(jh_firmware_upload(&options, &process, &failure) == HAL_OK &&
+             process.exited && process.exit_code == 0,
+         "OpenOCD verifies a private copy for the selected probe");
+  options.serial = NULL;
+  expect(jh_firmware_upload(&options, &process, &failure) == HAL_OK,
+         "default probe selection works without an adapter serial");
+  options.target_file = "fail program.cfg";
+  expect(jh_firmware_upload(&options, &process, &failure) == HAL_EIO &&
+             process.exited && process.exit_code == 73,
+         "OpenOCD failure propagates to the caller");
+  jh_failure_destroy(&failure);
+  jh_failure_init(&failure);
+  options.target_file = "fixture target.cfg";
+  write_text(source, "bad ELF");
+  expect(jh_firmware_upload(&options, &process, &failure) == HAL_EINVAL &&
+             !process.started,
+         "invalid firmware is refused before starting OpenOCD");
+  jh_failure_destroy(&failure);
+}
 static void cache(jb_vector_t *strings, const char *build, const char *project,
                   const char *target, const char *tool) {
   jb_string_t text = {0};
@@ -286,12 +377,126 @@ static hal_status_t cli_output(void *context, jb_process_stream_t stream,
   return jb_string_append(text, (const char *)data, length);
 }
 
+typedef struct {
+  const char *elf, *probe, *status, *diagnostic, *name;
+  uint32_t exit_code;
+} upload_cli_case_t;
+
+static void run_upload_cli(const char *jh, const char *directory,
+                           const upload_cli_case_t *test,
+                           const char *const *environment) {
+  const char *args[] = {"firmware",        "upload",
+                        "--file",          test->elf,
+                        "--tool",          test->probe,
+                        "--interface",     "fixture probe.cfg",
+                        "--target-config", "fixture target.cfg",
+                        "--timeout-ms",    "5000",
+                        "--json",          NULL};
+  jb_string_t text = {0};
+  (void)jb_string_init(&text, jb_heap_allocator());
+  const jb_process_options_t process = {
+      jh, args, directory, environment, 10000, cli_output, NULL, &text};
+  jb_process_result_t child;
+  expect(jb_process_run(&process, &child) == HAL_OK && child.exited &&
+             child.exit_code == test->exit_code,
+         test->name);
+  jb_json_tree_t *tree = NULL;
+  jb_json_tree_view_t root = {0};
+  expect(jh_json_tree_from_text(jh_string_span(&text), &tree) == HAL_OK &&
+             jb_json_tree_root(tree, &root) == HAL_OK,
+         "upload CLI emits a JSON result");
+  jb_json_span_t status = {0}, state = {0};
+  expect(jb_json_tree_text(jh_json_field(root, "status"), &status) == HAL_OK &&
+             jh_span_equal(status, jh_span(test->status)),
+         test->name);
+  expect(jb_json_tree_text(jh_json_field(root, "deviceState"), &state) ==
+                 HAL_OK &&
+             jh_span_equal(state,
+                           jh_span(test->exit_code ? "unchanged" : "running")),
+         "upload CLI reports device state");
+  if (test->exit_code != 0) {
+    expect(strstr(jb_string_data(&text), test->diagnostic) != NULL, test->name);
+    expect(jh_json_field(root, "started").tree == NULL,
+           "upload CLI reports no process for preflight failure");
+  }
+  jb_json_tree_destroy(tree);
+  jb_string_destroy(&text);
+}
+
+static void check_upload_cli(jb_vector_t *strings, const char *directory,
+                             const char *jh, const char *probe) {
+  const char *source = path(strings, directory, upload_source);
+  const char *malformed = path(strings, directory, "truncated.elf");
+  const char *foreign = path(strings, directory, "foreign.elf");
+  const char *missing_image = path(strings, directory, "absent-image.elf");
+  const char *missing_tool = path(strings, directory, "absent-probe.exe");
+  const char *unusable_tool = path(strings, directory, "plain-probe.exe");
+  write_bytes(source, upload_elf, sizeof upload_elf);
+  write_text(malformed, "bad ELF");
+  unsigned char other_machine[sizeof upload_elf];
+  memcpy(other_machine, upload_elf, sizeof other_machine);
+  jh_store_le16(other_machine + 18, 3); /* EM_386 */
+  write_bytes(foreign, other_machine, sizeof other_machine);
+  write_text(unusable_tool, "not a program");
+  const upload_cli_case_t cases[] = {
+      {malformed, probe, "HAL_EINVAL",
+       "expected a little-endian ARM executable ELF",
+       "malformed ELF is a configuration error", 2},
+      {foreign, probe, "HAL_EINVAL",
+       "expected a little-endian ARM executable ELF",
+       "machine type must be ARM", 2},
+      {missing_image, probe, "HAL_ENOENT", "absent-image.elf",
+       "missing ELF names its path", 3},
+      {source, missing_tool, "HAL_ENOENT", "absent-probe.exe",
+       "absent explicit probe never starts", 3},
+      {source, "jh-test-absent-openocd", "HAL_ENOENT",
+       "executable not found: jh-test-absent-openocd",
+       "missing probe on PATH has a distinct diagnostic", 3},
+#ifdef _WIN32
+      {source, unusable_tool, "HAL_ETYPE", "plain-probe.exe",
+       "file must be a Windows executable", 3},
+#else
+      {source, unusable_tool, "HAL_EPERM", "plain-probe.exe",
+       "file must allow execution", 3},
+#endif
+  };
+  for (size_t i = 0; i < COUNTOF(cases); ++i)
+    run_upload_cli(jh, directory, &cases[i], NULL);
+#ifndef _WIN32
+  const char *tmp = path(strings, directory, upload_tmp_name);
+  expect(jb_fs_mkdir(tmp, false) == HAL_OK, "create a Tcl-sensitive TMPDIR");
+  jb_string_t setting = {0};
+  (void)jb_string_init(&setting, jb_heap_allocator());
+  expect(jh_join(&setting, JH_PARTS(jh_span("TMPDIR="), jh_span(tmp))) ==
+             HAL_OK,
+         "configure a Tcl-sensitive TMPDIR");
+  const char *environment[] = {jb_string_data(&setting), NULL};
+  const upload_cli_case_t escaped = {
+      source, probe, "HAL_OK", NULL, "Tcl quotes the staged path", 0};
+  run_upload_cli(jh, directory, &escaped, environment);
+  jb_string_destroy(&setting);
+#endif
+}
+
+typedef enum {
+  CLI_READ_OK,
+  CLI_READER_FAILURE,
+  CLI_MISSING_READER
+} read_cli_case_t;
+
+static const char missing_reader_name[] = "missing-reader.exe";
+
 static void check_cli(const char *tool, const jh_firmware_options_t *options,
-                      bool success) {
+                      read_cli_case_t test) {
+  const bool success = test == CLI_READ_OK;
   const char *args[] = {
-      "firmware",   "read",          "--project", options->project,
-      "--assembly", "fixture",       "--serial",  success ? "OK" : "FAIL",
-      "--output",   options->output, "--json",    NULL};
+      "firmware",    "read",
+      "--project",   options->project,
+      "--assembly",  "fixture",
+      "--serial",    test == CLI_READER_FAILURE ? "FAIL" : "OK",
+      "--output",    options->output,
+      "--json",      options->tool ? "--tool" : NULL,
+      options->tool, NULL};
   jb_string_t text = {0};
   (void)jb_string_init(&text, jb_heap_allocator());
   const jb_process_options_t process = {
@@ -306,9 +511,12 @@ static void check_cli(const char *tool, const jh_firmware_options_t *options,
          "CLI emits JSON without tool diagnostics on stdout");
   expect(jb_json_tree_root(tree, &root) == HAL_OK, "CLI result root");
   jb_json_span_t state = {0};
+  const char *expected_state = success                      ? "bootsel"
+                               : test == CLI_READER_FAILURE ? "unknown"
+                                                            : "unchanged";
   expect(jb_json_tree_text(jh_json_field(root, "deviceState"), &state) ==
                  HAL_OK &&
-             jh_span_equal(state, jh_span(success ? "bootsel" : "unknown")),
+             jh_span_equal(state, jh_span(expected_state)),
          "CLI device state");
   if (success) {
     bool complete = false;
@@ -320,6 +528,19 @@ static void check_cli(const char *tool, const jh_firmware_options_t *options,
     expect(jb_json_tree_text(jh_json_field(root, "size"), &size) == HAL_OK &&
                jh_span_equal(size, jh_span("256")),
            "CLI includes storage beyond app region");
+  }
+  if (test == CLI_MISSING_READER) {
+    jb_json_span_t status = {0};
+    expect(jb_json_tree_text(jh_json_field(root, "status"), &status) ==
+                   HAL_OK &&
+               jh_span_equal(status, jh_span("HAL_ENOENT")),
+           "missing reader status");
+    const char *json = jb_string_data(&text);
+    expect(strstr(json, "executable not found: ") &&
+               strstr(json, missing_reader_name),
+           "missing reader diagnostic names the executable");
+    expect(jh_json_field(root, "started").tree == NULL,
+           "missing reader is refused before starting a process");
   }
   jb_json_tree_destroy(tree);
   jb_string_destroy(&text);
@@ -378,6 +599,9 @@ static void check_esp_cli(const char *tool,
 }
 
 int main(int argc, char **argv) {
+  if (argc > 4 && !strcmp(argv[1], "-c") &&
+      !strcmp(argv[4], "fixture probe.cfg"))
+    return fake_openocd_upload(argc, argv);
   if (argc > 1 && (!strcmp(argv[1], "save") || !strcmp(argv[1], "-c") ||
                    !strcmp(argv[1], "-m")))
     return reader(argc, argv);
@@ -390,6 +614,8 @@ int main(int argc, char **argv) {
   jb_vector_t strings = {0};
   (void)jh_list_init(&strings);
   const char *project = jb_temp_dir_path(temporary);
+  check_upload(&strings, project, argv[2]);
+  check_upload_cli(&strings, project, argv[3], argv[2]);
   const char *build = path(&strings, project, ".build/rp/fixture");
   const char *output = path(&strings, project, "output ż.bin");
   cache(&strings, build, project, "rp2040", argv[2]);
@@ -447,7 +673,7 @@ int main(int argc, char **argv) {
          "mapped storage can be read separately");
   options.address = NULL;
   options.size = NULL;
-  check_cli(argv[3], &options, true);
+  check_cli(argv[3], &options, CLI_READ_OK);
   const char *targets[] = {"rp2350-arm", "rp2350-riscv", "stm32g474"};
   for (size_t i = 0; i < COUNTOF(targets); ++i) {
     cache(&strings, build, project, targets[i], argv[2]);
@@ -455,9 +681,17 @@ int main(int argc, char **argv) {
     expect(result.target && !strcmp(result.target, targets[i]),
            "reader selected from target");
   }
-  cache(&strings, build, project, "rp2040", argv[2]);
   write_text(output, "previous");
-  check_cli(argv[3], &options, false);
+  const char *missing_reader = path(&strings, project, missing_reader_name);
+  options.tool = missing_reader;
+  check_cli(argv[3], &options, CLI_MISSING_READER);
+  unchanged(output);
+  options.tool = NULL;
+  cache(&strings, build, project, "stm32g474", missing_reader);
+  check_cli(argv[3], &options, CLI_MISSING_READER);
+  unchanged(output);
+  cache(&strings, build, project, "rp2040", argv[2]);
+  check_cli(argv[3], &options, CLI_READER_FAILURE);
   unchanged(output);
   const char *modes[] = {"FAIL", "SHORT", "LONG", "WAIT"};
   const hal_status_t statuses[] = {HAL_EIO, HAL_EIO, HAL_EOVERFLOW,

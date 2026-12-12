@@ -18,6 +18,7 @@ checks the feature requests of project headers and manifests. `jh board`
 validates and lists the board registry and writes the configuration of one
 build, and `jh clock` checks and lists the clock tree registry.
 `jh firmware read` backs up a selected device's complete flash for reflashing.
+`jh firmware upload` programs an STM32G474 ELF over OpenOCD.
 `jh ota discover` lists devices that respond to JaszczurHAL OTA discovery.
 It broadcasts on local IPv4 interfaces by default. Pass `--host <name|IPv4>`
 for an explicit destination. `--port` and `--listen-port` default to UDP/8266.
@@ -353,6 +354,24 @@ fields. CMake builds use `cmake/jh_hardware_config.cmake`, including
 `jh_resolve_hardware_header()` for the early header in host mock builds.
 The [device tree specification](../../doc/en/device_tree_format.md) describes
 selection, generated interfaces and identity inputs.
+
+## STM32G474 upload
+
+`jh firmware upload` programs an existing STM32G474 ELF over SWD. The
+following command uses the Nucleo-G474RE configuration and an ST-LINK probe.
+
+```sh
+scripts/jh firmware upload --file path/to/firmware.elf \
+  --interface interface/stlink.cfg --target-config target/stm32g4x.cfg \
+  --serial PROBE_SERIAL --json
+```
+
+By default, `jh` looks for `openocd` on PATH. Use `--tool` to select another
+executable and `--serial` to select a specific probe. Without `--serial`,
+OpenOCD selects the probe. `--timeout-ms 0` is the default and waits for
+OpenOCD to finish. The command stages a private copy of the ELF, verifies
+the programmed data and restarts the target on success. Under `--json`,
+OpenOCD logs go to stderr and the result goes to stdout.
 
 ## Full flash backup
 

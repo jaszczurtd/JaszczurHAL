@@ -187,6 +187,8 @@ hal_status_t jh_process_user_home(const char *user, jb_string_t *out,
   return status;
 }
 
+static hal_status_t executable_file_status(const char *path, bool check_access);
+
 hal_status_t jh_process_executable(const char *name, const char *base,
                                    bool absolute_entries_only, jb_string_t *out,
                                    jh_failure_t *failure) {
@@ -217,6 +219,7 @@ hal_status_t jh_process_executable(const char *name, const char *base,
     status = jh_process_environment("PATH", &environment, &path_set);
 #ifdef _WIN32
   const char separator = ';';
+  const bool check_path_access = false;
   const size_t length = strlen(name);
   if (status == HAL_OK &&
       (length < 4 || _stricmp(name + length - 4, ".exe") != 0))
@@ -225,6 +228,7 @@ hal_status_t jh_process_executable(const char *name, const char *base,
   if (status == HAL_OK && !path_set && !absolute_entries_only)
     status = jh_append(&environment, "/bin:/usr/bin");
   const char separator = ':';
+  const bool check_path_access = !absolute_entries_only;
 #endif
   jb_json_span_t remaining = jh_string_span(&environment);
   bool found = false;
@@ -254,16 +258,9 @@ hal_status_t jh_process_executable(const char *name, const char *base,
       status =
           jh_unresolved_path(jb_string_data(&executable),
                              jb_string_data(&directory), &candidate, failure);
-    jb_fs_info_t info;
-    bool executable_file =
-        status == HAL_OK && use &&
-        jb_fs_status(jb_string_data(&candidate), true, &info) == HAL_OK &&
-        info.kind == JB_FS_REGULAR;
-#ifndef _WIN32
-    if (executable_file && !absolute_entries_only)
-      executable_file = access(jb_string_data(&candidate), X_OK) == 0;
-#endif
-    if (executable_file) {
+    if (status == HAL_OK && use &&
+        executable_file_status(jb_string_data(&candidate), check_path_access) ==
+            HAL_OK) {
       found = true;
       status = jb_string_assign(out, jb_string_data(&candidate),
                                 jb_string_size(&candidate));
@@ -435,6 +432,49 @@ static hal_status_t publish_entry(const char *from, const char *path,
   return status;
 }
 #endif
+
+static hal_status_t executable_file_status(const char *path,
+                                           bool check_access) {
+  jb_fs_info_t info;
+  const hal_status_t status = jb_fs_status(path, true, &info);
+  if (status != HAL_OK)
+    return status;
+  if (info.kind != JB_FS_REGULAR)
+    return HAL_ETYPE;
+  if (!check_access)
+    return HAL_OK;
+#ifdef _WIN32
+  wchar_t *wide = NULL;
+  hal_status_t executable = jh_win_wide_path(path, &wide);
+  if (executable == HAL_OK) {
+    DWORD type;
+    if (GetBinaryTypeW(wide, &type)) {
+      if (type != SCS_32BIT_BINARY && type != SCS_64BIT_BINARY)
+        executable = HAL_ETYPE;
+    } else {
+      const DWORD error = GetLastError();
+      executable =
+          error == ERROR_BAD_EXE_FORMAT ? HAL_ETYPE : windows_status(error);
+    }
+  }
+  free(wide);
+  return executable;
+#else
+  return access(path, X_OK) == 0 ? HAL_OK : errno_status(errno);
+#endif
+}
+
+hal_status_t jh_process_check_executable(const char *path,
+                                         jh_failure_t *failure) {
+  if (path == NULL || *path == '\0' || failure == NULL)
+    return jh_fail_arguments(failure);
+  const hal_status_t status = executable_file_status(path, true);
+  if (status == HAL_OK)
+    return HAL_OK;
+  const char *message =
+      status == HAL_ENOENT ? "executable not found: " : "cannot execute file: ";
+  return jh_fail(failure, status, 3, JH_PARTS(jh_span(message), jh_span(path)));
+}
 
 hal_status_t jh_process_publish_new(const char *path, const void *data,
                                     size_t length, bool *created) {

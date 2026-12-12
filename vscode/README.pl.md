@@ -258,6 +258,11 @@ firmware_upload
 firmware_compile_db
 ```
 
+We wspólnym buildzie STM32G474 cel `firmware_upload` buduje plik ELF
+i wywołuje `jh firmware upload`, które wgrywa i weryfikuje obraz przez OpenOCD,
+a następnie restartuje układ. Pole `cmake.cache.OPENOCD_SERIAL` w konfiguracji
+projektu pozwala wybrać programator po numerze seryjnym.
+
 Domyślnie `jh compile` konfiguruje CMake z generatorem Ninja, eksportuje bazę
 poleceń kompilacji i jawnie przekazuje aktualnie używany interpreter Pythona.
 Wygenerowane i zmigrowane projekty ustawiają `cmake.sourceDir` w

@@ -5,7 +5,7 @@
 #include <stdio.h>
 #include <string.h>
 
-static bool serial_valid(const char *serial) {
+bool jh_firmware_serial_valid(const char *serial) {
   if (serial == NULL || *serial == '\0' || strlen(serial) > 128)
     return false;
   for (const char *c = serial; *c; ++c)
@@ -93,7 +93,7 @@ hal_status_t jh_firmware_read(const jh_firmware_options_t *o,
   }
   if ((esp && (o->port == NULL || !*o->port || o->port[0] == '-' ||
                o->serial != NULL)) ||
-      (!esp && (!serial_valid(o->serial) || o->port != NULL))) {
+      (!esp && (!jh_firmware_serial_valid(o->serial) || o->port != NULL))) {
     status = jh_fail_text(
         failure, HAL_EINVAL, 2,
         "ESP requires --port only; RP/STM require an ASCII --serial only");
@@ -129,7 +129,7 @@ hal_status_t jh_firmware_read(const jh_firmware_options_t *o,
                                &required);
   if (status != HAL_OK)
     goto done;
-  if (!serial_valid(name)) {
+  if (!jh_firmware_serial_valid(name)) {
     status = HAL_ECONFIG;
     goto done;
   }

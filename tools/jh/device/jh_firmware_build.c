@@ -610,5 +610,5 @@ hal_status_t jh_firmware_prepare(jh_firmware_plan_t *p) {
       !require(p, absolute ? HAL_OK : HAL_EINVAL,
                "tool must be absolute; set --tool to its executable path"))
     return p->failure->status;
-  return p->failure->status;
+  return jh_process_check_executable(p->tool, p->failure);
 }

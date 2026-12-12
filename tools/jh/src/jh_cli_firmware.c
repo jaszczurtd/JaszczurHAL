@@ -1,11 +1,58 @@
 #include "jh_cli_internal.h"
 #include "jh_firmware_read.h"
+#include "jh_firmware_upload.h"
 
 static hal_status_t firmware_log(void *user, jb_process_stream_t stream,
                                  const unsigned char *data, size_t length) {
   (void)user;
   (void)stream;
   return fwrite(data, 1, length, stderr) == length ? HAL_OK : HAL_EIO;
+}
+
+int jh_cli_firmware_upload(jh_cli_t *ctx) {
+  if (!jh_cli_value(ctx, opt_file, "firmware upload requires --file") ||
+      !jh_cli_value(ctx, opt_probe_interface,
+                    "firmware upload requires --interface") ||
+      !jh_cli_value(ctx, opt_probe_target,
+                    "firmware upload requires --target-config"))
+    return 0;
+  const jh_arguments_t *a = &ctx->args;
+  const jh_firmware_upload_options_t options = {
+      .base = ctx->base,
+      .file = jh_cli_path(ctx, a->values[opt_file], ctx->base, false),
+      .tool = a->present[opt_tool] ? a->values[opt_tool] : "openocd",
+      .interface_file = a->values[opt_probe_interface],
+      .target_file = a->values[opt_probe_target],
+      .serial = a->present[opt_serial] ? a->values[opt_serial] : NULL,
+      .timeout_ms = (uint32_t)jh_cli_count(
+          ctx, opt_timeout_ms, 0, UINT32_MAX,
+          "--timeout-ms requires an integer between 0 and 4294967295"),
+      .log = firmware_log,
+      .canceled = jh_cli_canceled};
+  if (ctx->failure.status != HAL_OK || !jh_cli_install_cancellation(ctx))
+    return 0;
+  const hal_status_t status =
+      jh_firmware_upload(&options, &ctx->process, &ctx->failure);
+  ctx->process_attempted = ctx->process.started;
+  ctx->device_state = ctx->process.exited && ctx->process.exit_code == 0 &&
+                              ctx->process.term_signal == 0
+                          ? "running"
+                      : ctx->process.started ? "unknown"
+                                             : "unchanged";
+  if (!jh_cli_ok(ctx, status))
+    return 0;
+  if (ctx->json) {
+    jh_result_begin(ctx, jh_cli_list_bytes(&ctx->strings) + 1024, 16);
+    jh_result_text(ctx, "command", "firmware.upload");
+    jh_result_text(ctx, "status", "HAL_OK");
+    jh_result_text(ctx, "file", options.file);
+    jh_result_text(ctx, "deviceState", ctx->device_state);
+    if (options.serial != NULL)
+      jh_result_text(ctx, "deviceSerial", options.serial);
+    jh_result_process(ctx);
+    (void)jh_result_finish(ctx);
+  }
+  return 0;
 }
 
 int jh_cli_firmware(jh_cli_t *ctx) {

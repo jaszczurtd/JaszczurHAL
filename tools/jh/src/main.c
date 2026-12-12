@@ -92,7 +92,9 @@ static const option_spec_t options[] = {
     {"serial", "<id>", "Exact picotool device or OpenOCD probe serial"},
     {"port", "<path|port>",
      "Serial device (ESP flash/read, monitor) or OTA UDP destination port"},
-    {"tool", "<path>", "Reader executable override (ESP: ESP-IDF Python)"},
+    {"tool", "<path>", "Device tool executable (ESP read: ESP-IDF Python)"},
+    {"interface", "<script>", "OpenOCD probe interface configuration"},
+    {"target-config", "<script>", "OpenOCD target configuration"},
     {"address", "<number>",
      "Flash start address, decimal or 0x; requires --size"},
     {"size", "<number>",
@@ -273,6 +275,11 @@ static const jh_command_spec_t commands[] = {
      {opt_project, opt_assembly, opt_variant_option, opt_build_dir, opt_output,
       opt_serial, opt_port, opt_tool, opt_address, opt_size, opt_reset,
       opt_timeout_ms, opt_baud, opt_count}},
+    {"firmware",
+     "upload",
+     "firmware.upload",
+     {opt_file, opt_tool, opt_probe_interface, opt_probe_target, opt_serial,
+      opt_timeout_ms, opt_count}},
     {"hardware",
      "list",
      "hardware.list",
@@ -424,6 +431,8 @@ static const char usage[] =
     " --config-dir <path> [options]\n"
     "       jh firmware read --project <path> --assembly <name> --output "
     "<path> [options]\n"
+    "       jh firmware upload --file <ELF> --interface <script> "
+    "--target-config <script> [options]\n"
     "       jh json validate --file <path> --schema <path> [--json]\n"
     "       jh generate device-defaults --root <path> (--check | --write)"
     " [options]\n"
@@ -769,6 +778,8 @@ static int dispatch(jh_cli_t *ctx, size_t argc, const char *const *argv) {
     return jh_cli_project_build(ctx, true);
   case cmd_firmware:
     return jh_cli_firmware(ctx);
+  case cmd_firmware_upload:
+    return jh_cli_firmware_upload(ctx);
   case cmd_hardware_list:
   case cmd_hardware_select:
   case cmd_hardware_resolve:
@@ -865,11 +876,12 @@ static int report_failure(jh_cli_t *ctx) {
                    ctx->command == NULL ? "jh" : ctx->command->name);
     jh_result_text(ctx, "status", hal_status_to_string(error.status));
     jh_result_string(ctx, "message", jh_string_span(&error.message));
-    if (ctx->command == &commands[cmd_firmware]) {
+    if (ctx->command == &commands[cmd_firmware] ||
+        ctx->command == &commands[cmd_firmware_upload])
       jh_result_text(ctx, "deviceState",
                      ctx->device_state ? ctx->device_state : "unchanged");
+    if (ctx->command == &commands[cmd_firmware])
       jh_result_boolean(ctx, "changed", ctx->firmware_published);
-    }
     if (ctx->command == &commands[cmd_project_build] ||
         ctx->command == &commands[cmd_project_cmake])
       jh_result_boolean(ctx, "configurationRejected",

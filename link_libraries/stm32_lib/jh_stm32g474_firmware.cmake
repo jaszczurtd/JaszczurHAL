@@ -259,7 +259,8 @@ endfunction()
 # jh_stm32g474_add_openocd_upload(<upload_target> ELF_TARGET <exe> [OPENOCD_BIN ...] ...)
 # Adds a custom target that flashes the built ELF over SWD (default: on-board ST-Link).
 function(jh_stm32g474_add_openocd_upload UPLOAD_TARGET)
-    cmake_parse_arguments(ARG "" "ELF_TARGET;OPENOCD_BIN;OPENOCD_INTERFACE;OPENOCD_TARGET" "" ${ARGN})
+    cmake_parse_arguments(PARSE_ARGV 1 ARG ""
+        "ELF_TARGET;OPENOCD_BIN;OPENOCD_INTERFACE;OPENOCD_TARGET;OPENOCD_SERIAL" "")
     if(NOT ARG_ELF_TARGET)
         message(FATAL_ERROR "jh_stm32g474_add_openocd_upload(${UPLOAD_TARGET}): ELF_TARGET is required")
     endif()
@@ -276,10 +277,19 @@ function(jh_stm32g474_add_openocd_upload UPLOAD_TARGET)
         set(ARG_OPENOCD_TARGET "target/stm32g4x.cfg")
     endif()
 
+    get_filename_component(_jh_root "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../.." ABSOLUTE)
+    include("${_jh_root}/cmake/jh_project_config.cmake")
+    set(_scratch "${CMAKE_CURRENT_BINARY_DIR}/generated")
+    file(MAKE_DIRECTORY "${_scratch}")
+    jh_project_config_tool(_jh "${_jh_root}" "${_scratch}")
+    set(_serial_arg)
+    if(NOT "${ARG_OPENOCD_SERIAL}" STREQUAL "")
+        string(REPLACE ";" "\\;" _serial_arg "--serial=${ARG_OPENOCD_SERIAL}")
+    endif()
     add_custom_target(${UPLOAD_TARGET}
-        COMMAND "${ARG_OPENOCD_BIN}" -f "${ARG_OPENOCD_INTERFACE}" -f "${ARG_OPENOCD_TARGET}"
-                -c "reset_config srst_only srst_nogate connect_assert_srst"
-                -c "program $<TARGET_FILE:${ARG_ELF_TARGET}> verify reset exit"
+        COMMAND "${_jh}" firmware upload "--file=$<TARGET_FILE:${ARG_ELF_TARGET}>"
+                "--tool=${ARG_OPENOCD_BIN}" "--interface=${ARG_OPENOCD_INTERFACE}"
+                "--target-config=${ARG_OPENOCD_TARGET}" ${_serial_arg}
         DEPENDS ${ARG_ELF_TARGET}
         USES_TERMINAL
         VERBATIM

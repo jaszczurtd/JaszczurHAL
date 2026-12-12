@@ -241,6 +241,11 @@ firmware_upload
 firmware_compile_db
 ```
 
+For the shared STM32G474 build, `firmware_upload` builds the ELF and invokes
+`jh firmware upload` to program, verify and restart the device through OpenOCD.
+To select a specific probe for this target, set `cmake.cache.OPENOCD_SERIAL`
+to its serial number in the project configuration.
+
 By default, `jh compile` configures CMake with Ninja, exports compile commands,
 and passes the currently running Python interpreter explicitly. Generated and
 migrated projects set `cmake.sourceDir` in `.vscode/jaszczurhal.project.json`
