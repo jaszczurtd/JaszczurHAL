@@ -26,7 +26,12 @@ void jh_fake_dma_schedule_feed(uint32_t access_index, uint32_t samples);
 void jh_fake_dma_reset_access_count(void);
 uint32_t jh_fake_dma_access_count(void);
 
+/* Abort of a single busy channel whose enable bit is set and whose chain
+ * points elsewhere triggers that chain target, as the RP2350-E5 erratum
+ * describes; a write to the abort register with every member of a chain
+ * disabled and unchained triggers nothing. */
 uint32_t jh_fake_dma_claimed_channels(void);
+bool jh_fake_dma_channel_enabled(unsigned int channel);
 uint32_t jh_fake_dma_channel_triggers(unsigned int channel);
 
 uint32_t jh_fake_irq_handler_calls(void);
@@ -34,6 +39,8 @@ bool jh_fake_irq_masked(void);
 bool jh_fake_irq_enabled(void);
 
 bool jh_fake_adc_running(void);
+bool jh_fake_adc_fifo_enabled(void);
+bool jh_fake_adc_fifo_dreq_enabled(void);
 unsigned int jh_fake_adc_round_robin(void);
 float jh_fake_adc_clkdiv(void);
 bool jh_fake_adc_temperature_enabled(void);

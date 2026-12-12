@@ -5,9 +5,14 @@
  * DMA between any two accesses of the code under test. Registers hold a
  * whole host pointer where the chip holds a 32-bit address. */
 
+#include "pico/platform.h"
+
 #include <stdint.h>
 
 #define NUM_DMA_CHANNELS 12u
+#define DMA_CH0_CTRL_TRIG_EN_BITS 0x00000001u
+#define DMA_CH0_CTRL_TRIG_CHAIN_TO_LSB 11u
+#define DMA_CH0_CTRL_TRIG_CHAIN_TO_BITS 0x00007800u
 #define DMA_CH0_CTRL_TRIG_BUSY_BITS 0x01000000u
 
 struct jh_fake_dma_reg {
@@ -35,11 +40,23 @@ typedef struct {
   jh_fake_dma_reg al3_read_addr_trig;
 } dma_channel_hw_t;
 
+/* al1_ctrl reads back the enable bit and the chain target of the channel;
+ * a write sets both without triggering it. A write to abort stops every
+ * channel of its mask at once. */
 typedef struct {
   dma_channel_hw_t ch[NUM_DMA_CHANNELS];
   jh_fake_dma_reg inte0;
   jh_fake_dma_reg ints0;
+  jh_fake_dma_reg abort;
 } dma_hw_t;
 
 extern dma_hw_t jh_fake_dma_hw;
 #define dma_hw (&jh_fake_dma_hw)
+
+/* Read-modify-write of the bits in write_mask, as the SDK does through the
+ * atomic XOR alias. */
+static inline void hw_write_masked(jh_fake_dma_reg *addr, uint32_t values,
+                                   uint32_t write_mask) {
+  const uintptr_t current = *addr;
+  *addr = (current & ~(uintptr_t)write_mask) | ((uintptr_t)values & write_mask);
+}

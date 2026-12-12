@@ -11,6 +11,7 @@
 #include "hal/system/hal_system.h"
 #include "hardware/dma.h"
 #include "hardware/irq.h"
+#include "hardware/structs/dma_debug.h"
 #include "hardware/sync.h"
 #include "rp2040_dma_fake.h"
 #include "utils/unity.h"
@@ -236,6 +237,75 @@ void test_each_block_is_published_once_and_the_ring_wraps_on_its_own(void) {
   TEST_ASSERT_EQUAL_UINT32(0u, jh_fake_adc_samples_dropped());
 }
 
+// RP2350-E5: aborted one at a time, a ring channel in the middle of a block
+// hands over to the next one, which stays armed after the stop and takes the
+// samples of the next scan.
+void test_a_stop_in_mid_block_leaves_no_ring_channel_armed(void) {
+  start();
+  jh_fake_adc_feed(BLOCK + 2u);
+  TEST_ASSERT_EQUAL_INT(HAL_OK, jh_adc_scan_stop());
+  for (uint channel = 0u; channel < NUM_DMA_CHANNELS; ++channel) {
+    TEST_ASSERT_FALSE(dma_channel_is_busy(channel));
+  }
+  const uint32_t dropped = jh_fake_adc_samples_dropped();
+  jh_fake_adc_feed(PINS);
+  TEST_ASSERT_EQUAL_UINT32(dropped + PINS, jh_fake_adc_samples_dropped());
+  assert_guards_intact();
+}
+
+// A data channel aborted in mid-block may keep a transfer request it had
+// counted; the next scan would take one sample before the converter's first.
+void test_stop_and_start_clear_counted_transfer_requests(void) {
+  start();
+  // The fake hands out the lowest free channels: data 0 and 1, then the two
+  // control channels.
+  for (uint channel = 0u; channel < 4u; ++channel) {
+    jh_fake_dma_debug_hw.ch[channel].dbg_ctdreq = 1u;
+  }
+  TEST_ASSERT_EQUAL_INT(HAL_OK, jh_adc_scan_stop());
+  for (uint channel = 0u; channel < 4u; ++channel) {
+    TEST_ASSERT_EQUAL_UINT32(0u, jh_fake_dma_debug_hw.ch[channel].dbg_ctdreq);
+  }
+
+  jh_fake_dma_debug_hw.ch[0].dbg_ctdreq = 1u;
+  jh_fake_dma_debug_hw.ch[1].dbg_ctdreq = 1u;
+  start();
+  TEST_ASSERT_EQUAL_UINT32(0u, jh_fake_dma_debug_hw.ch[0].dbg_ctdreq);
+  TEST_ASSERT_EQUAL_UINT32(0u, jh_fake_dma_debug_hw.ch[1].dbg_ctdreq);
+}
+
+// One-shot conversions between two scans must neither fill the FIFO nor
+// raise transfer requests.
+void test_the_fifo_and_its_requests_stay_off_between_scans(void) {
+  start();
+  TEST_ASSERT_TRUE(jh_fake_adc_fifo_enabled());
+  TEST_ASSERT_TRUE(jh_fake_adc_fifo_dreq_enabled());
+  TEST_ASSERT_EQUAL_INT(HAL_OK, jh_adc_scan_stop());
+  TEST_ASSERT_FALSE(jh_fake_adc_fifo_enabled());
+  TEST_ASSERT_FALSE(jh_fake_adc_fifo_dreq_enabled());
+}
+
+// A scan started after one stopped in mid-block begins its first block with
+// the converter's first sample of the new scan.
+void test_a_scan_after_a_mid_block_stop_starts_clean(void) {
+  start();
+  jh_fake_adc_feed(BLOCK + 2u);
+  TEST_ASSERT_EQUAL_INT(HAL_OK, jh_adc_scan_stop());
+  const uint32_t first = jh_fake_adc_samples_fed();
+  start();
+  hal_adc_scan_block_t block = {};
+  jh_fake_adc_feed(BLOCK);
+  TEST_ASSERT_TRUE(jh_adc_scan_completed(&block));
+  TEST_ASSERT_EQUAL_UINT32(1u, block.sequence);
+  TEST_ASSERT_EQUAL_PTR(&s_memory.ring[0], block.samples);
+  assert_block_holds(block.samples, first);
+  jh_fake_adc_feed(BLOCK);
+  TEST_ASSERT_TRUE(jh_adc_scan_completed(&block));
+  TEST_ASSERT_EQUAL_UINT32(2u, block.sequence);
+  assert_block_holds(block.samples, first + BLOCK);
+  assert_guards_intact();
+}
+
 void test_masked_interrupts_lose_blocks_but_never_the_buffer(void) {
   start();
   hal_adc_scan_block_t block = {};
@@ -386,6 +456,10 @@ int main(void) {
   RUN_TEST(test_temperature_and_pin_order_follow_the_converter_inputs);
   RUN_TEST(test_start_without_channels_or_with_a_taken_interrupt_cleans_up);
   RUN_TEST(test_each_block_is_published_once_and_the_ring_wraps_on_its_own);
+  RUN_TEST(test_a_stop_in_mid_block_leaves_no_ring_channel_armed);
+  RUN_TEST(test_stop_and_start_clear_counted_transfer_requests);
+  RUN_TEST(test_the_fifo_and_its_requests_stay_off_between_scans);
+  RUN_TEST(test_a_scan_after_a_mid_block_stop_starts_clean);
   RUN_TEST(test_masked_interrupts_lose_blocks_but_never_the_buffer);
   RUN_TEST(test_latest_never_serves_an_unwritten_or_stale_sample);
   RUN_TEST(test_latest_reads_the_block_in_progress_and_falls_back_to_the_other);

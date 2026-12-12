@@ -65,3 +65,8 @@ reason = "2026-11-04: HID host report descriptor parser, compiled on no target; 
 [[IgnoredVulns]]
 id = "CVE-2026-129490"
 reason = "2026-11-16: v1 image migration, LFS_MIGRATE set on no target; not_affected"
+
+# ESP-IDF 6.0.2 (7101770): components/openthread/openthread at a98813b.
+[[IgnoredVulns]]
+id = "CVE-2026-146831"
+reason = "2026-12-11: OpenThread TCPlp TCP input, compiled on no target; not_affected"

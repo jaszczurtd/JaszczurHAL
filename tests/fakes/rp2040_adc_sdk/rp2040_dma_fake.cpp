@@ -10,6 +10,7 @@
 #include "hardware/clocks.h"
 #include "hardware/dma.h"
 #include "hardware/irq.h"
+#include "hardware/structs/dma_debug.h"
 #include "hardware/sync.h"
 #include "pico/stdlib.h"
 
@@ -17,12 +18,14 @@
 
 adc_hw_t jh_fake_adc_hw = {};
 dma_hw_t jh_fake_dma_hw = {};
+dma_debug_hw_t jh_fake_dma_debug_hw = {};
 
 namespace {
 
 struct channel_t {
   bool claimed;
   bool busy;
+  bool enabled;
   dma_channel_config config;
   uint reload;
   uint32_t triggers;
@@ -34,6 +37,8 @@ struct adc_t {
   float clkdiv;
   bool temperature;
   uint selected;
+  bool fifo;
+  bool fifo_dreq;
 };
 
 channel_t s_channel[NUM_DMA_CHANNELS] = {};
@@ -137,7 +142,7 @@ void run_forced(uint channel) {
 
 void trigger(uint channel) {
   channel_t &ch = s_channel[channel];
-  if (ch.busy) {
+  if (ch.busy || !ch.enabled) {
     return;
   }
   ch.busy = true;
@@ -151,7 +156,8 @@ void trigger(uint channel) {
 
 int fifo_reader(void) {
   for (uint channel = 0u; channel < NUM_DMA_CHANNELS; ++channel) {
-    if (s_channel[channel].busy && s_channel[channel].config.dreq == DREQ_ADC &&
+    if (s_channel[channel].busy && s_channel[channel].enabled &&
+        s_channel[channel].config.dreq == DREQ_ADC &&
         jh_fake_dma_hw.ch[channel].read_addr.value ==
             (uintptr_t)&jh_fake_adc_hw.fifo) {
       return (int)channel;
@@ -188,6 +194,38 @@ void feed(uint32_t samples) {
   s_feeding = nested;
 }
 
+uintptr_t control_image(const channel_t &ch) {
+  return (ch.enabled ? (uintptr_t)DMA_CH0_CTRL_TRIG_EN_BITS : 0u) |
+         ((uintptr_t)ch.config.chain_to << DMA_CH0_CTRL_TRIG_CHAIN_TO_LSB);
+}
+
+void stop_channel(uint channel) {
+  s_channel[channel].busy = false;
+  jh_fake_dma_hw.ch[channel].ctrl_trig.value &=
+      ~(uintptr_t)DMA_CH0_CTRL_TRIG_BUSY_BITS;
+}
+
+// An aborted channel that was moving data may still hand over to its chain
+// target (RP2350-E5).
+void abort_channel(uint channel) {
+  const channel_t &ch = s_channel[channel];
+  const bool hands_over =
+      ch.busy && ch.enabled && ch.config.chain_to != channel;
+  stop_channel(channel);
+  if (hands_over) {
+    trigger(ch.config.chain_to);
+  }
+}
+
+int channel_of_control_alias(const jh_fake_dma_reg *reg) {
+  for (uint channel = 0u; channel < NUM_DMA_CHANNELS; ++channel) {
+    if (reg == &jh_fake_dma_hw.ch[channel].al1_ctrl) {
+      return (int)channel;
+    }
+  }
+  return -1;
+}
+
 } // namespace
 
 jh_fake_dma_reg::operator uintptr_t() const {
@@ -199,8 +237,31 @@ jh_fake_dma_reg &jh_fake_dma_reg::operator=(uintptr_t next) {
   on_access();
   if (this == &jh_fake_dma_hw.ints0) {
     value &= ~next; /* write-1-to-clear, as on the chip */
-  } else {
-    value = next;
+    return *this;
+  }
+  if (this == &jh_fake_dma_hw.abort) {
+    // Every channel of the mask stops; a hand-over to a channel that is
+    // itself in the mask is stopped with it.
+    for (uint channel = 0u; channel < NUM_DMA_CHANNELS; ++channel) {
+      if ((next & (1u << channel)) != 0u) {
+        abort_channel(channel);
+      }
+    }
+    for (uint channel = 0u; channel < NUM_DMA_CHANNELS; ++channel) {
+      if ((next & (1u << channel)) != 0u) {
+        stop_channel(channel);
+      }
+    }
+    value = 0u;
+    return *this;
+  }
+  value = next;
+  const int channel = channel_of_control_alias(this);
+  if (channel >= 0) {
+    channel_t &ch = s_channel[(uint)channel];
+    ch.enabled = (next & DMA_CH0_CTRL_TRIG_EN_BITS) != 0u;
+    ch.config.chain_to = (uint)((next & DMA_CH0_CTRL_TRIG_CHAIN_TO_BITS) >>
+                                DMA_CH0_CTRL_TRIG_CHAIN_TO_LSB);
   }
   return *this;
 }
@@ -216,6 +277,7 @@ dma_channel_config dma_channel_get_default_config(uint channel) {
   config.dreq = DREQ_FORCE;
   config.chain_to = channel;
   config.irq_quiet = false;
+  config.enable = true;
   return config;
 }
 
@@ -225,7 +287,9 @@ void dma_channel_configure(uint channel, const dma_channel_config *config,
                            bool trigger_now) {
   channel_t &ch = s_channel[channel];
   ch.config = *config;
+  ch.enabled = config->enable;
   ch.reload = transfer_count;
+  jh_fake_dma_hw.ch[channel].al1_ctrl.value = control_image(ch);
   jh_fake_dma_hw.ch[channel].write_addr.value = (uintptr_t)write_addr;
   jh_fake_dma_hw.ch[channel].read_addr.value = (uintptr_t)read_addr;
   jh_fake_dma_hw.ch[channel].transfer_count.value = transfer_count;
@@ -257,11 +321,7 @@ void dma_channel_unclaim(uint channel) { s_channel[channel].claimed = false; }
 
 void dma_channel_start(uint channel) { trigger(channel); }
 
-void dma_channel_abort(uint channel) {
-  s_channel[channel].busy = false;
-  jh_fake_dma_hw.ch[channel].ctrl_trig.value &=
-      ~(uintptr_t)DMA_CH0_CTRL_TRIG_BUSY_BITS;
-}
+void dma_channel_abort(uint channel) { abort_channel(channel); }
 
 bool dma_channel_is_busy(uint channel) {
   on_access();
@@ -322,8 +382,8 @@ void adc_set_clkdiv(float clkdiv) { s_adc.clkdiv = clkdiv; }
 void adc_set_round_robin(uint input_mask) { s_adc.round_robin = input_mask; }
 void adc_fifo_setup(bool en, bool dreq_en, uint16_t dreq_thresh,
                     bool err_in_fifo, bool byte_shift) {
-  (void)en;
-  (void)dreq_en;
+  s_adc.fifo = en;
+  s_adc.fifo_dreq = dreq_en;
   (void)dreq_thresh;
   (void)err_in_fifo;
   (void)byte_shift;
@@ -335,6 +395,7 @@ void adc_fifo_setup(bool en, bool dreq_en, uint16_t dreq_thresh,
 
 void jh_fake_dma_reset(void) {
   memset(&jh_fake_dma_hw, 0, sizeof(jh_fake_dma_hw));
+  memset(&jh_fake_dma_debug_hw, 0, sizeof(jh_fake_dma_debug_hw));
   memset(&jh_fake_adc_hw, 0, sizeof(jh_fake_adc_hw));
   for (uint channel = 0u; channel < NUM_DMA_CHANNELS; ++channel) {
     s_channel[channel] = channel_t{};
@@ -382,6 +443,10 @@ uint32_t jh_fake_dma_claimed_channels(void) {
   return count;
 }
 
+bool jh_fake_dma_channel_enabled(unsigned int channel) {
+  return channel < NUM_DMA_CHANNELS && s_channel[channel].enabled;
+}
+
 uint32_t jh_fake_dma_channel_triggers(unsigned int channel) {
   return channel < NUM_DMA_CHANNELS ? s_channel[channel].triggers : 0u;
 }
@@ -391,6 +456,8 @@ bool jh_fake_irq_masked(void) { return s_masked; }
 bool jh_fake_irq_enabled(void) { return s_irq_enabled; }
 
 bool jh_fake_adc_running(void) { return s_adc.running; }
+bool jh_fake_adc_fifo_enabled(void) { return s_adc.fifo; }
+bool jh_fake_adc_fifo_dreq_enabled(void) { return s_adc.fifo_dreq; }
 unsigned int jh_fake_adc_round_robin(void) { return s_adc.round_robin; }
 float jh_fake_adc_clkdiv(void) { return s_adc.clkdiv; }
 bool jh_fake_adc_temperature_enabled(void) { return s_adc.temperature; }

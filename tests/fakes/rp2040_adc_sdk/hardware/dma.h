@@ -24,6 +24,7 @@ typedef struct {
   uint dreq;
   uint chain_to;
   bool irq_quiet;
+  bool enable;
 } dma_channel_config;
 
 dma_channel_config dma_channel_get_default_config(uint channel);
