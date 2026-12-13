@@ -357,12 +357,25 @@ static void check_credentials_configure(const char *work) {
   concurrent_base = work;
   concurrent_name = "CredentialsData.local.h";
   concurrent_status = HAL_OK;
-  expect(write_text(jb_string_data(&file), "MacHostMapping.example.cpp") &&
-             configure(p, work, true, &failure) &&
-             concurrent_status == HAL_ETIMEOUT &&
+#ifndef _WIN32
+  const mode_t mask = umask(0002);
+#endif
+  const bool configured =
+      write_text(jb_string_data(&file), "MacHostMapping.example.cpp") &&
+      configure(p, work, true, &failure);
+#ifndef _WIN32
+  (void)umask(mask);
+#endif
+  expect(configured && concurrent_status == HAL_ETIMEOUT &&
              file_is(d, "CredentialsData.test.h") &&
              file_is(m, "MacHostMapping.test.cpp"),
          "configure in another process waits for a --test run");
+#ifndef _WIN32
+  struct stat info;
+  expect(stat(d, &info) == 0 && (info.st_mode & 0777) == 0600 &&
+             stat(m, &info) == 0 && (info.st_mode & 0777) == 0600,
+         "Credentials local files are private under a shared umask");
+#endif
   concurrent_name = NULL;
 done:
   jh_failure_destroy(&failure);

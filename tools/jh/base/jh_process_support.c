@@ -495,8 +495,8 @@ hal_status_t jh_process_publish_new(const char *path, const void *data,
   jh_put(&staged, &status, suffix);
   bool changed = false;
   if (status == HAL_OK)
-    status = jb_file_write_atomic(jb_string_data(&staged), data, length, false,
-                                  &changed);
+    status = jb_file_write_atomic_mode(jb_string_data(&staged), data, length,
+                                       false, 0600, &changed);
   if (status == HAL_OK) {
     status = publish_entry(jb_string_data(&staged), path, created);
     /* A link leaves the staged name; a move consumed it. */
