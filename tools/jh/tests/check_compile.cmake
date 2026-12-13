@@ -296,6 +296,40 @@ set(key "proj-${digest}")
 invoke(0 ${base_args} --dry-run --json)
 text_at("${work}/winroot/${key}/cmake/rp2040/pico" "buildRoot tree" plan cmakeBuildDir)
 text_at("${work}/winroot" "managed root" plan configureEnvironment JH_MANAGED_BUILD_ROOT)
+
+# The data uploader must validate the completed managed build rather than
+# a stale cache under the project's .build. An explicit path still wins.
+set(managed_tree "${work}/winroot/${key}/cmake/rp2040/pico")
+set(local_tree "${project}/.build/stale-flash-data")
+function(flash_data_build directory address)
+  file(MAKE_DIRECTORY "${directory}")
+  file(WRITE "${directory}/CMakeCache.txt"
+    "JH_PROJECT_DIR:PATH=${project}\nJH_ASSEMBLY:STRING=pico\nJH_TARGET:STRING=rp2040\n")
+  file(WRITE "${directory}/firmware.elf.map" [=[Memory Configuration
+FLASH 0x10000000 0x3fe000 xr
+Linker script and memory map
+0x10000000 __jh_flash_device_start = __flash_binary_start
+0x00400000 __jh_flash_device_size = 0x400000
+0x10080020 PROVIDE (__flash_binary_end = .)
+]=])
+  file(WRITE "${directory}/jh_flash_data.json"
+    "{\"file\":\"fixture.whx\",\"address\":${address},\"flashSize\":4194304,\"reservedTailSize\":8192}\n")
+endfunction()
+flash_data_build("${managed_tree}" 270536704)
+flash_data_build("${local_tree}" 270532608)
+file(WRITE "${project}/fixture.whx" "flash data fixture")
+set(write_args firmware write --root "${root}" --project "${project}"
+  --assembly pico --tool "${JH}" --dry-run --json)
+invoke(0 ${write_args})
+text_at(270536704 "flash data address from managed build" address)
+invoke(0 ${write_args} --build-dir "${local_tree}")
+text_at(270532608 "flash data address from explicit build" address)
+file(REMOVE_RECURSE "${managed_tree}")
+invoke(2 ${write_args})
+text_at("HAL_ENOENT" "missing managed build does not use a stale project build" status)
+file(REMOVE_RECURSE "${local_tree}")
+file(REMOVE "${project}/fixture.whx")
+
 invoke(0 ${base_args} --variant EXTRA --neutral-identity --dry-run --json)
 text_at("${work}/winroot/${key}/cmake/neutral_identity/variants/EXTRA/rp2040/pico"
   "neutral managed tree" plan cmakeBuildDir)

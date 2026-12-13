@@ -1,5 +1,6 @@
 #include "jh_build_metadata.h"
 #include "jh_cli_internal.h"
+#include "jh_compile.h"
 #include "jh_firmware_internal.h"
 #include "jh_json_digest.h"
 #include "jh_process_support.h"
@@ -375,8 +376,16 @@ int jh_cli_firmware_write(jh_cli_t *ctx) {
   jb_json_tree_view_t profile = {0};
   jb_file_data_t bytes = {0};
   jb_temp_dir_t *scratch = NULL;
+  jb_string_t managed_search = {0};
   if (!*options.assembly)
     options.assembly = selected_assembly(ctx, options.project);
+  if (!options.build_directory &&
+      jh_cli_ok(ctx, jb_string_init(&managed_search, jb_heap_allocator())) &&
+      jh_cli_ok(
+          ctx, jh_compile_managed_cmake_root(root, ctx->base, options.project,
+                                             &managed_search, &ctx->failure)) &&
+      jb_string_size(&managed_search) != 0)
+    plan.search_directory = jb_string_data(&managed_search);
   if (!jh_cli_require(ctx, *options.assembly ? HAL_OK : HAL_ECONFIG, 2,
                       "select the completed build with --assembly") ||
       !jh_cli_ok(ctx, jh_list_init(&plan.strings)) ||
@@ -432,6 +441,7 @@ done:
   if (scratch != NULL)
     (void)jh_cli_ok(ctx, jb_temp_dir_remove(&scratch));
   jb_file_release(&bytes);
+  jb_string_destroy(&managed_search);
   jb_json_tree_destroy(tree);
   jh_list_destroy(&plan.strings);
   return 0;

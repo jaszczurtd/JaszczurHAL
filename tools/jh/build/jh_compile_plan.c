@@ -182,6 +182,15 @@ static const char *project_build_key(jh_compile_ctx_t *c) {
 
 /* ---- Directories ---- */
 
+static const char *managed_cmake_root(jh_compile_ctx_t *c) {
+  const char *managed = managed_root(c);
+  if (managed == NULL)
+    return NULL;
+  return cc_path_join(
+      c, cc_path_join(c, esp_expand_user(&c->e, managed), project_build_key(c)),
+      "cmake");
+}
+
 /* get_build_dir: the artifact directory. */
 static const char *artifact_dir(jh_compile_ctx_t *c,
                                 jb_json_tree_view_t config) {
@@ -251,13 +260,8 @@ static const char *source_dir(jh_compile_ctx_t *c, jb_json_tree_view_t config) {
 /* get_cmake_build_dir, with the variant below a Windows buildRoot. */
 static const char *cmake_base_dir(jh_compile_ctx_t *c,
                                   jb_json_tree_view_t config, bool project) {
-  const char *managed = managed_root(c);
-  const char *dir = NULL;
-  if (managed != NULL) {
-    dir = cc_path_join(
-        c,
-        cc_path_join(c, esp_expand_user(&c->e, managed), project_build_key(c)),
-        "cmake");
+  const char *dir = managed_cmake_root(c);
+  if (dir != NULL) {
     if (!project && c->options->neutral_identity)
       dir = cc_path_join(c, dir, NEUTRAL_IDENTITY);
     const char *variant = config_text(c, config, "variant");
@@ -1067,6 +1071,28 @@ bool cc_plan(jh_compile_ctx_t *c, jb_json_tree_t *config,
 }
 
 /* ---- Entry ---- */
+
+hal_status_t jh_compile_managed_cmake_root(const char *root, const char *base,
+                                           const char *project,
+                                           jb_string_t *out,
+                                           jh_failure_t *failure) {
+  if (!root || !base || !project || !out || !failure)
+    return jh_fail_arguments(failure);
+  jh_compile_ctx_t c = {.root = root, .base = base, .project_dir = project};
+  c.esp_options.root = root;
+  c.esp_options.base = base;
+  c.e.options = &c.esp_options;
+  c.e.failure = failure;
+  jb_string_clear(out);
+  if (esp_list_init(&c.e, &c.e.strings) && load_host(&c)) {
+    const char *directory = managed_cmake_root(&c);
+    if (directory != NULL && cc_ok(&c))
+      (void)cc_storage(&c, jb_string_assign(out, directory, strlen(directory)));
+  }
+  jb_json_tree_destroy(c.host);
+  jh_list_destroy(&c.e.strings);
+  return failure->status;
+}
 
 void jh_compile_init(jh_compile_t *compile) {
   if (compile != NULL)

@@ -77,6 +77,15 @@ typedef struct {
 void jh_compile_init(jh_compile_t *compile);
 void jh_compile_destroy(jh_compile_t *compile);
 
+/** Resolve the project's CMake tree under the configured Windows buildRoot.
+ * root, base and project are resolved absolute directories. out must be
+ * initialized and is left empty if the host has no managed build root.
+ * This uses the same host environment and project key as jh_compile_plan. */
+hal_status_t jh_compile_managed_cmake_root(const char *root, const char *base,
+                                           const char *project,
+                                           jb_string_t *out,
+                                           jh_failure_t *failure);
+
 /** Compute the model and the plan without starting processes or changing
  * files. A configuration error fails with exit code 2 and the message
  * jh-vscode prints after "error: "; a build jh-vscode does not implement (an

@@ -15,6 +15,7 @@ typedef struct {
   jb_vector_t strings;
   size_t string_bytes;
   const char *directory, *tool, *target, *interface_file, *target_file;
+  const char *search_directory;
   bool locate_only, data_write;
   jh_flash_region_t regions[96];
   jh_flash_region_t program;

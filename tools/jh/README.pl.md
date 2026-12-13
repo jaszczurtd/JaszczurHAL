@@ -404,6 +404,8 @@ scripts/jh firmware write --root . --project path/to/project \
 adres wgrywania, a `--no-reboot` pozostawia układ w BOOTSEL po weryfikacji.
 Bez `--assembly` polecenie sprawdza lokalne ustawienia projektu VS Code,
 a następnie manifest projektu.
+W zarządzanym środowisku Windows przeszukuje drzewo CMake projektu pod
+skonfigurowanym `buildRoot`. Opcja `--build-dir` wskazuje inny ukończony build.
 
 ## Kopia całego flash
 

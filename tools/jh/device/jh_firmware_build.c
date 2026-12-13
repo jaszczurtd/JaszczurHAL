@@ -581,8 +581,10 @@ hal_status_t jh_firmware_load_build(jh_firmware_plan_t *p) {
       (void)require(p, HAL_ENOENT, "--build-dir has no CMakeCache.txt");
   } else {
     size_t visited = 0;
-    search_t search = {p, jh_firmware_path(p, o->project, ".build"), 0,
-                       &visited};
+    const char *root = p->search_directory != NULL
+                           ? p->search_directory
+                           : jh_firmware_path(p, o->project, ".build");
+    search_t search = {p, root, 0, &visited};
     /* Find every match before loading one: a second matching build must be
      * reported whichever candidate comes first or has broken metadata. */
     p->locate_only = true;

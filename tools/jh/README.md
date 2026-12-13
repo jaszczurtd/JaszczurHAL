@@ -391,6 +391,8 @@ Use `--file` or a positional path to choose a different data file,
 `--address` to change the destination, and `--no-reboot` to leave the device
 in BOOTSEL after verification. Without `--assembly`, `jh` checks the local
 VS Code project settings before the project manifest.
+On a managed Windows host, it searches the project's CMake tree under the
+configured `buildRoot`. Pass `--build-dir` to select another completed build.
 
 ## Full flash backup
 
