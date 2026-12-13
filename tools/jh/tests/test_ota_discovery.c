@@ -67,10 +67,10 @@ static void test_parser(void) {
       "JHOTA 1 node rp2040 8266 1024 5 5",
       "JHOTA 1 node rp2040 8266 1024 5 1\r",
       "JHOTA 1 no\033de rp2040 8266 1024 5 1",
-      "JHOTA 1 no\xc2\x85"
-      "de rp2040 8266 1024 5 1",
-      "JHOTA 1 no\xc5"
-      "de rp2040 8266 1024 5 1",
+      ("JHOTA 1 no\xc2\x85"
+       "de rp2040 8266 1024 5 1"),
+      ("JHOTA 1 no\xc5"
+       "de rp2040 8266 1024 5 1"),
       "JHOTA 1 node rp\xc5\xbc 8266 1024 5 1",
       "JHOTA 1 node rp2040 8266 1024 5 1 "};
   for (size_t i = 0; i < COUNTOF(invalid); ++i)
@@ -115,8 +115,8 @@ static bool answer_query(void *user) {
          "send an oversized datagram before the valid answers");
   static const char *const responses[] = {
       "JHOTA 1 zeta rp2040 8266 1024 1 1",
-      "JHOTA 1 alpha \xc5\xbc"
-      "uraw esp32s3 8267 2048 4 0\n",
+      ("JHOTA 1 alpha \xc5\xbc"
+       "uraw esp32s3 8267 2048 4 0\n"),
       "JHOTA 1 zeta rp2040 8266 1024 2 0\r\n"};
   for (size_t i = 0; i < COUNTOF(responses); ++i)
     expect(hal_udp_socket_sendto_ex(server->socket, responses[i],
