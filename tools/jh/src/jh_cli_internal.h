@@ -119,6 +119,13 @@ typedef enum {
   opt_verified,
   opt_require_available,
   opt_verbose,
+  opt_boot,
+  opt_application,
+  opt_start,
+  opt_end,
+  opt_program_offset,
+  opt_generation,
+  opt_image_version,
   opt_machine,
   opt_json_version,
   opt_help,
@@ -173,7 +180,10 @@ typedef enum {
   cmd_bootsel_list,
   cmd_bootsel_validate,
   cmd_bootsel_upload,
-  cmd_monitor
+  cmd_monitor,
+  cmd_artifact_package_ota,
+  cmd_artifact_merge_uf2,
+  cmd_artifact_check_uf2_range
 } jh_command_id_t;
 
 typedef struct {
@@ -295,6 +305,7 @@ int jh_cli_bootsel_list(jh_cli_t *ctx);
 int jh_cli_bootsel_validate(jh_cli_t *ctx);
 int jh_cli_bootsel_upload(jh_cli_t *ctx);
 int jh_cli_monitor(jh_cli_t *ctx);
+int jh_cli_artifact(jh_cli_t *ctx, jh_command_id_t command);
 
 const char *jh_cli_load_boards(jh_cli_t *ctx, const char *command,
                                jh_board_registry_t *registry);

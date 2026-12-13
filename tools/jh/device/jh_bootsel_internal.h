@@ -17,9 +17,13 @@ const jh_bootsel_volume_t *jh_bootsel_current(const jb_vector_t *records,
 
 /* The independently discovered block and mountpoint inventories are combined
  * in host_scan. The resolved selection is checked again for mount and copy. */
-extern const char *const jh_bootsel_labels[3];
+typedef struct {
+  const char *name;
+  jh_bootsel_chip_t chip;
+} jh_bootsel_label_t;
+extern const jh_bootsel_label_t jh_bootsel_labels[3];
 /* Return the accepted ROM label matching the complete text. */
-const char *jh_bootsel_label(const char *text, size_t length);
+const jh_bootsel_label_t *jh_bootsel_label(const char *text, size_t length);
 hal_status_t jh_bootsel_host_scan(const jh_bootsel_control_t *control,
                                   jb_vector_t *records);
 hal_status_t jh_bootsel_host_mount(const jh_bootsel_control_t *control,

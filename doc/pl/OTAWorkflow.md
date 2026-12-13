@@ -864,9 +864,8 @@ Jeśli wykrywanie urządzeń lub wgrywanie zawiedzie, sprawdź kolejno:
    artefaktów.
 2. Firmware zbudowano z `HAL_ENABLE_OTA`; `firmware.ota` i scalony
    `firmware.uf2` znajdują się poniżej wyznaczonego `buildDir`.
-   Na RP2040 każdy sektor zawierający dane przed ostatnią stroną UF2 musi
-   mieć wszystkie szesnaście stron po 256 bajtów; wymusza to
-   `test_rp_ota_artifacts`.
+   Na RP2040 `jh artifact merge-uf2` uzupełnia brakujące strony sektorów
+   zawierających dane przed ostatnią stroną UF2 przeznaczoną do zapisu.
 3. Urządzenie połączyło się z WiFi, `hal_ota_begin()` zwróciło true, a
    `hal_ota_handle()` nadal działa.
 4. Firmware i host używają tego samego portu, nazwy hosta i dokładnie

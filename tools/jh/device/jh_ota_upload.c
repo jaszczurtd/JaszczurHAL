@@ -1,9 +1,10 @@
 #include "jh_ota_upload.h"
+#include "jh_failure.h"
+#include "jh_rp_ota_target.h"
 
 #include "hal/core/jh_endian.h"
 #include "hal/network/hal_tcp.h"
 #include "hal/network/hal_udp.h"
-#include "hal/network/ota/jh_ota_image.h"
 #include "hal/network/ota/jh_ota_protocol.h"
 #include "hal/security/hal_crypto.h"
 #include "hal/security/jh_secure_random.h"
@@ -71,16 +72,6 @@ static hal_status_t check_canceled(upload_t *upload) {
   return HAL_OK;
 }
 
-static jh_ota_target_t rp_target(const char *name) {
-  if (strcmp(name, "rp2040") == 0)
-    return JH_OTA_TARGET_RP2040;
-  if (strcmp(name, "rp2350-arm") == 0)
-    return JH_OTA_TARGET_RP2350_ARM;
-  if (strcmp(name, "rp2350-riscv") == 0)
-    return JH_OTA_TARGET_RP2350_RISCV;
-  return JH_OTA_TARGET_UNKNOWN;
-}
-
 static int esp_chip_id(const char *name) {
   if (strcmp(name, "esp32s3") == 0)
     return ESP_CHIP_ID_ESP32S3;
@@ -140,9 +131,28 @@ static hal_status_t sign_rp_image(upload_t *upload, jb_file_data_t *image,
                           : status;
 }
 
+static hal_status_t check_image_digest(upload_t *upload,
+                                       const jb_file_data_t *image) {
+  const char *text = upload->options->sha256;
+  uint8_t expected[JH_OTA_SHA256_BYTES], digest[JH_OTA_SHA256_BYTES];
+  if (strlen(text) != 2u * sizeof expected)
+    return failed(upload, "invalid OTA image SHA-256", HAL_EINVAL);
+  for (size_t i = 0; i < sizeof expected; ++i) {
+    const int high = jh_hex_digit(text[2u * i]);
+    const int low = jh_hex_digit(text[2u * i + 1u]);
+    if (high < 0 || low < 0)
+      return failed(upload, "invalid OTA image SHA-256", HAL_EINVAL);
+    expected[i] = (uint8_t)(16 * high + low);
+  }
+  if (!hal_sha256(image->data, image->length, digest) ||
+      memcmp(digest, expected, sizeof digest) != 0)
+    return failed(upload, "OTA image SHA-256 mismatch", HAL_EPROTO);
+  return HAL_OK;
+}
+
 static hal_status_t prepare_image(upload_t *upload, jb_file_data_t *image) {
   const jh_ota_upload_options_t *options = upload->options;
-  const jh_ota_target_t target = rp_target(options->target);
+  const jh_ota_target_t target = jh_rp_ota_target(options->target);
   const int chip_id = esp_chip_id(options->target);
   const bool esp = chip_id != ESP_CHIP_ID_UNKNOWN;
   if (!esp && target == JH_OTA_TARGET_UNKNOWN)
@@ -150,24 +160,29 @@ static hal_status_t prepare_image(upload_t *upload, jb_file_data_t *image) {
   if (esp && options->output)
     return failed(upload, "--output requires an RP OTA container", HAL_EINVAL);
 
+  /* The RP slot holds the payload. The wire size also counts its header and
+   * must fit the 32-bit size in the invitation. */
+  const size_t header_size = esp ? 0u : JH_OTA_IMAGE_HEADER_SIZE;
+  const bool slot_limited =
+      options->slot_size && options->slot_size <= UINT32_MAX - header_size;
+  const size_t limit =
+      slot_limited ? options->slot_size + header_size : UINT32_MAX;
   *upload->operation = "cannot read OTA image";
-  hal_status_t status =
-      jb_file_read(options->file,
-                   options->slot_size ? options->slot_size : UINT32_MAX, image);
-  if (status == HAL_EOVERFLOW && options->slot_size)
-    return failed(upload, "OTA image exceeds the device slot", status);
+  hal_status_t status = jb_file_read(options->file, limit, image);
+  if (status == HAL_EOVERFLOW)
+    return failed(upload,
+                  slot_limited ? "OTA image exceeds the device slot"
+                               : "OTA image exceeds the maximum transfer size",
+                  status);
   if (status != HAL_OK)
     return status;
   if (!image->length)
     return failed(upload, "OTA image is empty", HAL_EINVAL);
 
   if (options->sha256) {
-    char digest[JH_OTA_AUTH_TAG_HEX_BUFFER_SIZE];
-    if (!is_hex(options->sha256, JH_OTA_AUTH_TAG_HEX_CHARS))
-      return failed(upload, "invalid OTA image SHA-256", HAL_EINVAL);
-    if (!hal_sha256_hex(image->data, image->length, digest, sizeof digest) ||
-        !jh_ota_auth_tag_equal(digest, options->sha256))
-      return failed(upload, "OTA image SHA-256 mismatch", HAL_EPROTO);
+    status = check_image_digest(upload, image);
+    if (status != HAL_OK)
+      return status;
   }
   if (esp)
     return validate_esp_image(upload, image, chip_id);

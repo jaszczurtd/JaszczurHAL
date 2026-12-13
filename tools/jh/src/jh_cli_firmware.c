@@ -1,6 +1,7 @@
 #include "jh_cli_internal.h"
 #include "jh_firmware_read.h"
 #include "jh_firmware_upload.h"
+#include "jh_process_support.h"
 
 static hal_status_t firmware_log(void *user, jb_process_stream_t stream,
                                  const unsigned char *data, size_t length) {
@@ -55,6 +56,20 @@ int jh_cli_firmware_upload(jh_cli_t *ctx) {
   return 0;
 }
 
+static const char *reader_override(jh_cli_t *ctx) {
+  if (!ctx->args.present[opt_tool] ||
+      !jh_cli_value(ctx, opt_tool, "--tool requires a reader executable"))
+    return NULL;
+  jb_string_t executable = {0};
+  const char *result = NULL;
+  if (jh_cli_ok(ctx, jb_string_init(&executable, jb_heap_allocator())) &&
+      jh_process_executable(ctx->args.values[opt_tool], ctx->base, false,
+                            &executable, &ctx->failure) == HAL_OK)
+    result = jh_cli_text(ctx, JH_PARTS(jh_string_span(&executable)));
+  jb_string_destroy(&executable);
+  return result;
+}
+
 int jh_cli_firmware(jh_cli_t *ctx) {
   if (!jh_cli_value(ctx, opt_project, "firmware read requires --project") ||
       !jh_cli_value(ctx, opt_assembly, "firmware read requires --assembly") ||
@@ -68,8 +83,7 @@ int jh_cli_firmware(jh_cli_t *ctx) {
   if (a->present[opt_build_dir])
     options.build_directory =
         jh_cli_path(ctx, a->values[opt_build_dir], ctx->base, true);
-  if (a->present[opt_tool])
-    options.tool = jh_cli_path(ctx, a->values[opt_tool], ctx->base, true);
+  options.tool = reader_override(ctx);
   options.variant =
       a->present[opt_variant_option] ? a->values[opt_variant_option] : NULL;
   options.serial = a->present[opt_serial] ? a->values[opt_serial] : NULL;

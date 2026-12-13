@@ -1155,18 +1155,20 @@ przychodzącą wyłącznie po uzyskaniu zgody przez główny skrypt. Mechanizm
 uruchamiania poleceń można zastąpić w testach, a cały moduł pozostaje wewnętrzny
 względem publicznego punktu wejścia.
 
-### `scripts/rp_ota_artifacts.py`
+### `jh artifact`
 
-Wewnętrzne narzędzie do pakowania natywnego firmware RP używany przez CMake.
-`package` dodaje do pliku BIN aplikacji wersjonowany nagłówek OTA JaszczurHAL z
-targetem, przesunięciem ładowania, generacją, wersją i skrótem SHA-256 danych.
-Pole HMAC pozostaje niepodpisane, dopóki akcja wgrywania VS Code nie
-zastosuje hasła projektu. `merge-uf2` łączy UF2 aplikatora rozruchu
-kopiującego do RAM z UF2 aplikacji, odrzucając konfliktujące bloki adresów i
-porządkując numerację bloków. Artefakty kompilacji pozostają w wyznaczonym
-katalogu `.build/`. Zobacz
-[Natywny proces OTA](../../pl/OTAWorkflow.md), gdzie opisano pełny sposób pracy
-z tymi artefaktami.
+CMake wywołuje `jh artifact package-ota`, żeby dodać nagłówek OTA
+JaszczurHAL do pliku BIN aplikacji. Nagłówek zawiera identyfikator platformy,
+przesunięcie we flash, generację, wersję i skrót SHA-256 danych. Polecenie
+`jh ota upload` podpisuje gotowy kontener hasłem projektu. Pakowanie
+przyjmuje pliki BIN aplikacji o rozmiarze do 32 MiB.
+
+`jh artifact check-uf2-range` sprawdza, czy obraz zaczyna się na początku
+swojego obszaru flash i mieści się w jego granicach. `jh artifact merge-uf2`
+łączy bootloader i aplikację, odrzuca sprzeczne strony i numeruje bloki
+według adresów. Każdy plik UF2 może mieć do 128 MiB. Wyniki kompilacji
+trafiają pod skonfigurowany katalog `.build/`.
+Zobacz [Natywny proces OTA](../../pl/OTAWorkflow.md).
 
 ### `scripts/vscode_library_workspace.py`
 

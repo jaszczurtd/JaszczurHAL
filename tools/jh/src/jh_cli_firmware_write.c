@@ -72,9 +72,11 @@ static const char *selected_assembly(jh_cli_t *ctx, const char *project) {
   return "";
 }
 
-static uint64_t number(jh_cli_t *ctx, jb_json_span_t value, const char *name) {
+static uint64_t number(jh_cli_t *ctx, jb_json_span_t value, const char *name,
+                       const char *source) {
   uint64_t result = 0;
-  if (!jh_metadata_unsigned(value, &result))
+  if (!jh_metadata_unsigned(value, &result) &&
+      (source == NULL || jh_cli_source(ctx, source)))
     (void)jh_cli_error(ctx, HAL_EINVAL, 2,
                        JH_PARTS(jh_span("invalid flash data "), jh_span(name)));
   return result;
@@ -84,7 +86,7 @@ static uint64_t object_number(jh_cli_t *ctx, jb_json_tree_view_t object,
                               const char *name) {
   jb_json_span_t text = {0};
   (void)jb_json_tree_text(jh_json_field(object, name), &text);
-  return number(ctx, text, name);
+  return number(ctx, text, name, NULL);
 }
 
 static const char *environment(jh_cli_t *ctx, const char *name) {
@@ -118,44 +120,46 @@ static bool reboot_setting(const char *value) {
 static bool data_image(jh_cli_t *ctx, jb_json_tree_view_t profile,
                        const char *project, data_image_t *image) {
   const jh_arguments_t *a = &ctx->args;
-  const bool positional = jb_vector_size(&a->command) == 3;
-  if (!jh_cli_require(ctx,
-                      positional && a->present[opt_file] ? HAL_EINVAL : HAL_OK,
-                      2, "give one data file as an argument or with --file") ||
-      !jh_cli_require(ctx,
-                      a->present[opt_reboot] && a->present[opt_no_reboot]
-                          ? HAL_EINVAL
-                          : HAL_OK,
-                      2, "choose --reboot or --no-reboot"))
-    return false;
-  const char *file = positional ? jb_string_data(jh_list_at(&a->command, 2))
-                                : a->values[opt_file];
-  image->file = *file ? jh_cli_path(ctx, file, ctx->base, true)
-                      : jh_cli_path(ctx, object_text(ctx, profile, "file"),
-                                    project, true);
-  const char *address =
-      a->present[opt_address]
-          ? a->values[opt_address]
-          : environment(ctx, object_text(ctx, profile, "addressEnv"));
-  image->address = *address || a->present[opt_address]
-                       ? number(ctx, jh_span(address), "address")
-                       : object_number(ctx, profile, "address");
-  image->capacity =
-      a->present[opt_flash_size]
-          ? number(ctx, jh_span(a->values[opt_flash_size]), "flash size")
-          : object_number(ctx, profile, "flashSize");
+  const bool explicit_address = a->present[opt_address];
+  const char *address_source =
+      explicit_address ? "--address" : object_text(ctx, profile, "addressEnv");
+  const char *address = explicit_address ? a->values[opt_address]
+                                         : environment(ctx, address_source);
+  image->address =
+      *address || explicit_address
+          ? number(ctx, jh_span(address), "address", address_source)
+          : object_number(ctx, profile, "address");
+  image->capacity = a->present[opt_flash_size]
+                        ? number(ctx, jh_span(a->values[opt_flash_size]),
+                                 "flash size", "--flash-size")
+                        : object_number(ctx, profile, "flashSize");
   const uint64_t minimum = object_number(ctx, profile, "reservedTailSize");
   image->tail = a->present[opt_reserved_tail_size]
                     ? number(ctx, jh_span(a->values[opt_reserved_tail_size]),
-                             "reserved tail size")
+                             "reserved tail size", "--reserved-tail-size")
                     : minimum;
   image->reboot = a->present[opt_reboot] ||
                   (!a->present[opt_no_reboot] &&
                    reboot_setting(environment(
                        ctx, object_text(ctx, profile, "rebootEnv"))));
-  return jh_cli_require(
-      ctx, image->tail >= minimum ? HAL_OK : HAL_EINVAL, 2,
-      "reserved tail size cannot be smaller than the build configuration");
+  if (image->tail < minimum) {
+    (void)jh_cli_source(ctx, "--reserved-tail-size");
+    return jh_cli_require(
+        ctx, HAL_EINVAL, 2,
+        "reserved tail size cannot be smaller than the build configuration");
+  }
+  const char *file = jb_vector_size(&a->command) == 3
+                         ? jb_string_data(jh_list_at(&a->command, 2))
+                         : a->values[opt_file];
+  if (*file) {
+    if (!jh_cli_source(ctx, file))
+      return false;
+    image->file = jh_cli_path(ctx, file, ctx->base, true);
+  } else {
+    image->file =
+        jh_cli_path(ctx, object_text(ctx, profile, "file"), project, true);
+  }
+  return ctx->failure.status == HAL_OK;
 }
 
 static bool check_range(jh_cli_t *ctx, const jh_firmware_plan_t *plan,
@@ -195,42 +199,102 @@ static bool check_range(jh_cli_t *ctx, const jh_firmware_plan_t *plan,
                         "leaves the program region");
 }
 
-static const char *managed_tool(jh_cli_t *ctx, const char *file) {
-  if (!file || !*file || ctx->failure.status != HAL_OK)
+static const char *managed_tool(jh_cli_t *ctx, const char *file,
+                                jh_json_location_t *location,
+                                jh_failure_t *failure) {
+  jb_json_tree_t *tree = NULL;
+  jb_json_tree_view_t root = {0};
+  const char *tool = "";
+  const hal_status_t status = jh_json_read_value(
+      location, file, JH_FIRMWARE_METADATA_BYTES, &tree, failure);
+  if (status == HAL_OK) {
+    jb_json_span_t name = {0};
+    if (jb_json_tree_root(tree, &root) == HAL_OK &&
+        jh_json_string(jh_json_field(jh_json_field(root, "tools"), "picotool"),
+                       &name) &&
+        name.length != 0 && memchr(name.data, '\0', name.length) == NULL)
+      tool = jh_cli_text(ctx, JH_PARTS(name));
+    else
+      (void)jh_fail(failure, HAL_ECONFIG, 2,
+                    JH_PARTS(jh_span("missing or invalid tools.picotool in "),
+                             jh_span(file)));
+  } else if (failure == &ctx->failure && !location->located &&
+             jb_string_size(&failure->message) != 0) {
+    (void)jh_fail(failure, status, failure->exit_code,
+                  JH_PARTS(jh_string_span(&failure->message), jh_span(": "),
+                           jh_span(file)));
+  }
+  jb_json_tree_destroy(tree);
+  return tool;
+}
+
+static const char *optional_managed_tool(jh_cli_t *ctx, const char *file) {
+  if (!*file || ctx->failure.status != HAL_OK)
     return "";
   jh_json_location_t location;
   jh_json_location_init(&location);
   jh_failure_t failure;
   jh_failure_init(&failure);
-  jb_json_tree_t *tree = NULL;
-  jb_json_tree_view_t root = {0};
-  const char *tool = "";
-  if (jh_json_read_value(&location, file, JH_FIRMWARE_METADATA_BYTES, &tree,
-                         &failure) == HAL_OK &&
-      jb_json_tree_root(tree, &root) == HAL_OK) {
-    jb_json_span_t name = {0};
-    if (jh_json_string(jh_json_field(jh_json_field(root, "tools"), "picotool"),
-                       &name) &&
-        memchr(name.data, '\0', name.length) == NULL)
-      tool = jh_cli_text(ctx, JH_PARTS(name));
-  }
-  jb_json_tree_destroy(tree);
+  const char *tool = managed_tool(ctx, file, &location, &failure);
+  if (failure.status == HAL_ENOMEM)
+    (void)jh_cli_ok(ctx, failure.status);
   jh_failure_destroy(&failure);
   jh_json_location_destroy(&location);
   return tool;
 }
 
+static const char *resolve_tool(jh_cli_t *ctx, const char *name,
+                                jh_failure_t *failure) {
+  jb_string_t resolved = {0};
+  const char *tool = "";
+  if (jh_cli_ok(ctx, jb_string_init(&resolved, jb_heap_allocator())) &&
+      jh_process_executable(name, ctx->base, false, &resolved, failure) ==
+          HAL_OK &&
+      jh_process_check_executable(jb_string_data(&resolved), failure) == HAL_OK)
+    tool = jh_cli_text(ctx, JH_PARTS(jh_string_span(&resolved)));
+  jb_string_destroy(&resolved);
+  return tool;
+}
+
+static const char *explicit_picotool(jh_cli_t *ctx) {
+  const jh_arguments_t *a = &ctx->args;
+  const char *tool = "";
+  if (a->present[opt_host_environment]) {
+    if (!jh_cli_source(ctx, "--host-environment") ||
+        !jh_cli_value(ctx, opt_host_environment,
+                      "--host-environment requires a file"))
+      return "";
+    const char *file =
+        jh_cli_path(ctx, a->values[opt_host_environment], ctx->base, false);
+    if (ctx->failure.status != HAL_OK)
+      return "";
+    const char *name = managed_tool(ctx, file, &ctx->location, &ctx->failure);
+    if (ctx->failure.status != HAL_OK)
+      return "";
+    tool = resolve_tool(ctx, name, &ctx->failure);
+  }
+  if (a->present[opt_tool]) {
+    const char *name = a->values[opt_tool];
+    if (jh_cli_source(ctx, *name ? name : "--tool") &&
+        jh_cli_value(ctx, opt_tool, "--tool requires a picotool executable"))
+      tool = resolve_tool(ctx, name, &ctx->failure);
+  }
+  return tool;
+}
+
 static const char *picotool(jh_cli_t *ctx, const char *root,
                             const char *build_tool) {
+  if (ctx->args.present[opt_tool] || ctx->args.present[opt_host_environment])
+    return explicit_picotool(ctx);
+  if (!jh_cli_source(ctx, "picotool"))
+    return "";
   const char *windows =
       jh_cli_path(ctx, ".build/windows/host-environment.json", root, false);
   const char *names[] = {
-      ctx->args.values[opt_tool],
       environment(ctx, "JH_PICOTOOL_EXECUTABLE"),
       environment(ctx, "PICOTOOL"),
-      managed_tool(ctx, ctx->args.values[opt_host_environment]),
-      managed_tool(ctx, environment(ctx, "JH_HOST_ENVIRONMENT")),
-      managed_tool(ctx, windows),
+      optional_managed_tool(ctx, environment(ctx, "JH_HOST_ENVIRONMENT")),
+      optional_managed_tool(ctx, windows),
       build_tool,
       jh_cli_path(ctx,
                   ".build/tools/picotool/picotool"
@@ -241,26 +305,19 @@ static const char *picotool(jh_cli_t *ctx, const char *root,
                   root, false),
       "picotool",
       "picotool.exe"};
-  jb_string_t resolved = {0};
-  (void)jh_cli_ok(ctx, jb_string_init(&resolved, jb_heap_allocator()));
   const char *found = "";
   for (size_t i = 0; i < COUNTOF(names) && ctx->failure.status == HAL_OK; ++i) {
     if (names[i] == NULL || !*names[i])
       continue;
     jh_failure_t lookup;
     jh_failure_init(&lookup);
-    if (jh_process_executable(names[i], ctx->base, false, &resolved, &lookup) ==
-            HAL_OK &&
-        jh_process_check_executable(jb_string_data(&resolved), &lookup) ==
-            HAL_OK)
-      found = jh_cli_text(ctx, JH_PARTS(jh_string_span(&resolved)));
-    else if (lookup.status == HAL_ENOMEM)
+    found = resolve_tool(ctx, names[i], &lookup);
+    if (lookup.status == HAL_ENOMEM)
       (void)jh_cli_ok(ctx, lookup.status);
     jh_failure_destroy(&lookup);
     if (*found)
       break;
   }
-  jb_string_destroy(&resolved);
   (void)jh_cli_require(
       ctx, *found ? HAL_OK : HAL_ENOENT, 2,
       "picotool was not found; run JaszczurHAL setup or pass --tool");
@@ -286,23 +343,30 @@ static hal_status_t tool_log(void *context, jb_process_stream_t stream,
 }
 
 static bool run(jh_cli_t *ctx, const char *tool, const char *const *arguments,
-                uint32_t timeout) {
+                uint32_t timeout, const char *device_state) {
+  if (!jh_cli_source(ctx, tool))
+    return false;
   const jb_process_options_t process = {
       tool,    arguments, ctx->base,       NULL,
       timeout, tool_log,  jh_cli_canceled, ctx};
   const hal_status_t status = jb_process_run(&process, &ctx->process);
   ctx->process_attempted = ctx->process.started;
-  if (!jh_cli_require(ctx, status, status == HAL_ECANCELED ? 130 : 3,
-                      "could not run picotool"))
-    return false;
+  if (device_state != NULL && ctx->process.started)
+    ctx->device_state = "unknown";
+  if (status != HAL_OK)
+    return jh_cli_error(
+        ctx, status, status == HAL_ECANCELED ? 130 : 3,
+        JH_PARTS(jh_span("could not run picotool "), jh_span(arguments[0])));
   const uint32_t exit_code = ctx->process.exit_code;
-  return jh_cli_require(
-      ctx,
-      ctx->process.exited && !ctx->process.term_signal && exit_code == 0
-          ? HAL_OK
-          : HAL_EIO,
-      exit_code > 0 && exit_code <= INT_MAX ? (int)exit_code : 3,
-      "picotool failed");
+  if (!ctx->process.exited || ctx->process.term_signal || exit_code != 0)
+    return jh_cli_error(ctx, HAL_EIO,
+                        exit_code > 0 && exit_code <= INT_MAX ? (int)exit_code
+                                                              : 3,
+                        JH_PARTS(jh_span("picotool "), jh_span(arguments[0]),
+                                 jh_span(" failed")));
+  if (device_state != NULL)
+    ctx->device_state = device_state;
+  return true;
 }
 
 static void result(jh_cli_t *ctx, const data_image_t *image, const char *tool,
@@ -324,6 +388,8 @@ static void result(jh_cli_t *ctx, const data_image_t *image, const char *tool,
     jh_result_number(ctx, "reservedTailSize", (size_t)image->tail);
     jh_result_text(ctx, "sha256", digest);
     jh_result_boolean(ctx, "dryRun", dry_run);
+    jh_result_text(ctx, "deviceState",
+                   ctx->device_state ? ctx->device_state : "unchanged");
     if (dry_run) {
       jh_result_array(ctx, "commands");
       const char *const *steps[] = {command->load, command->verify,
@@ -350,6 +416,17 @@ int jh_cli_firmware_write(jh_cli_t *ctx) {
       !jh_cli_value(ctx, opt_root, "firmware write requires --root"))
     return 0;
   const jh_arguments_t *a = &ctx->args;
+  if (!jh_cli_require(ctx,
+                      jb_vector_size(&a->command) == 3 && a->present[opt_file]
+                          ? HAL_EINVAL
+                          : HAL_OK,
+                      2, "give one data file as an argument or with --file") ||
+      !jh_cli_require(ctx,
+                      a->present[opt_reboot] && a->present[opt_no_reboot]
+                          ? HAL_EINVAL
+                          : HAL_OK,
+                      2, "choose --reboot or --no-reboot"))
+    return 0;
   const char *root = jh_cli_checkout(ctx);
   jh_firmware_options_t options = {
       .project = jh_cli_path(ctx, a->values[opt_project], ctx->base, true),
@@ -388,6 +465,8 @@ int jh_cli_firmware_write(jh_cli_t *ctx) {
     plan.search_directory = jb_string_data(&managed_search);
   if (!jh_cli_require(ctx, *options.assembly ? HAL_OK : HAL_ECONFIG, 2,
                       "select the completed build with --assembly") ||
+      !jh_cli_source(ctx,
+                     options.build_directory ? options.build_directory : "") ||
       !jh_cli_ok(ctx, jh_list_init(&plan.strings)) ||
       !jh_cli_ok(ctx, jh_firmware_load_build(&plan)) ||
       !jh_cli_require(ctx,
@@ -406,12 +485,14 @@ int jh_cli_firmware_write(jh_cli_t *ctx) {
   const hal_status_t read_status =
       jb_file_read(image.file, JH_FIRMWARE_MAX_BYTES, &bytes);
   if (read_status != HAL_OK) {
+    (void)jh_cli_source(ctx, image.file);
     (void)jh_cli_error(
         ctx, read_status, 2,
         JH_PARTS(jh_span("cannot read payload: "), jh_span(image.file)));
     goto done;
   }
-  if (!check_range(ctx, &plan, &image, bytes.length))
+  /* The range combines the command inputs, payload and build layout. */
+  if (!jh_cli_source(ctx, "") || !check_range(ctx, &plan, &image, bytes.length))
     goto done;
   const char *tool = picotool(ctx, root, plan.tool);
   if (ctx->failure.status != HAL_OK)
@@ -421,21 +502,23 @@ int jh_cli_firmware_write(jh_cli_t *ctx) {
   jh_sha256_data_hex(bytes.data, bytes.length, digest);
   const char *file = image.file;
   if (!dry_run) {
-    if (!jh_cli_install_cancellation(ctx) ||
+    if (!jh_cli_source(ctx, "") || !jh_cli_install_cancellation(ctx) ||
         !jh_cli_ok(ctx, jh_process_scratch(&scratch, &ctx->failure)))
       goto done;
     file = jh_cli_path(ctx, "payload.bin", jb_temp_dir_path(scratch), false);
     bool changed = false;
-    if (ctx->failure.status != HAL_OK ||
+    if (!jh_cli_source(ctx, file) ||
         !jh_cli_ok(ctx, jb_file_write_atomic(file, bytes.data, bytes.length,
                                              false, &changed)))
       goto done;
   }
   const data_commands_t command = commands(file, address, serial);
-  if (dry_run || (run(ctx, tool, command.load, timeout) &&
-                  run(ctx, tool, command.verify, timeout) &&
-                  (!image.reboot || run(ctx, tool, command.reboot, timeout)) &&
-                  jh_cli_ok(ctx, jb_temp_dir_remove(&scratch))))
+  if (dry_run ||
+      (run(ctx, tool, command.load, timeout, "bootsel") &&
+       run(ctx, tool, command.verify, timeout, NULL) &&
+       (!image.reboot || run(ctx, tool, command.reboot, timeout, "running")) &&
+       jh_cli_source(ctx, jb_temp_dir_path(scratch)) &&
+       jh_cli_ok(ctx, jb_temp_dir_remove(&scratch))))
     result(ctx, &image, tool, address, digest, bytes.length, &command, dry_run);
 done:
   if (scratch != NULL)

@@ -185,6 +185,27 @@ file(READ "${wait_build}/esp-wait.log" progress)
 contains("${progress}" "waiting for another build" "held build lock announced")
 file(READ "${component_log}" requests)
 contains("${requests}" "component\tbearssl\t" "project changed while the build waited")
+
+# Adding a device tree switches the default build key from the board to the
+# assembly. Flash must report the change against the directory it locked.
+include("${JH_HAL_SOURCE}/scripts/jh_tool_inputs.cmake")
+foreach(input IN LISTS JH_TOOL_INPUTS)
+  get_filename_component(directory "${input}" DIRECTORY)
+  file(COPY "${JH_HAL_SOURCE}/${input}" DESTINATION "${cold}/${directory}")
+endforeach()
+set(locked_flash "${fw}/.build/esp-idf/esp32s3/waveshare-esp32-s3-zero")
+set(new_flash "${fw}/.build/esp-idf/esp32s3/esp32s3-zero")
+file(REMOVE "${component_log}")
+execute_process(COMMAND ${model} esp-wait-flash "${cold}" "${fw}" "${locked_flash}" esp32s3
+  "${fw}/device_tree.json" "${JH_HAL_SOURCE}/tests/fixtures/device_tree/hal/library/device_tree.json"
+  RESULT_VARIABLE rc OUTPUT_QUIET ERROR_VARIABLE err)
+if(NOT rc EQUAL 1 OR EXISTS "${component_log}" OR EXISTS "${new_flash}")
+  message(FATAL_ERROR "Flash after the lock wait: exit ${rc}, ${err}")
+endif()
+contains("${err}" "the build directory changed while waiting for the build lock" "flash build changed")
+file(READ "${locked_flash}/jh_esp_idf_failure.txt" diagnostic)
+contains("${diagnostic}" "the build directory changed while waiting for the build lock" "locked build diagnostic")
+file(REMOVE "${fw}/device_tree.json")
 set(ENV{JH_COMPONENT_PYTHON} "${saved_python}")
 unset(ENV{JH_TEST_COMPONENT_LOG})
 unset(ENV{JH_TEST_COMPONENT_EXIT})

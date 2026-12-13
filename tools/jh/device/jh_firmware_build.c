@@ -532,13 +532,18 @@ static hal_status_t search_builds(search_t *search) {
                "build discovery limit reached; select --build-dir"))
     return p->failure->status;
   if (select_build(p, search->directory, false)) {
-    /* Variant builds live beside CMake's generated files. */
-    const char *variants = jh_firmware_path(p, search->directory, "variants");
-    jb_fs_info_t info;
-    if (jb_fs_status(variants, false, &info) == HAL_OK &&
-        info.kind == JB_FS_DIRECTORY) {
-      search_t child = {p, variants, search->depth + 1, search->visited};
-      return search_builds(&child);
+    /* Debug and variant builds can live beside CMake's generated files. */
+    const char *const subtrees[] = {"debug", "variants"};
+    for (size_t i = 0; i < COUNTOF(subtrees) && p->failure->status == HAL_OK;
+         ++i) {
+      const char *directory =
+          jh_firmware_path(p, search->directory, subtrees[i]);
+      jb_fs_info_t info;
+      if (jb_fs_status(directory, false, &info) == HAL_OK &&
+          info.kind == JB_FS_DIRECTORY) {
+        search_t child = {p, directory, search->depth + 1, search->visited};
+        (void)search_builds(&child);
+      }
     }
     return p->failure->status;
   }

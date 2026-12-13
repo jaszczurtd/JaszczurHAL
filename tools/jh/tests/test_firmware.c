@@ -1,6 +1,9 @@
-#include "hal/core/jh_endian.h"
+#ifndef _WIN32
+#define _XOPEN_SOURCE 700 /* symlink */
+#endif
 #include "jh_firmware_read.h"
 #include "jh_firmware_upload.h"
+#include <jb/endian.h>
 #include <jb/filesystem.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -11,6 +14,7 @@
 #include <windows.h>
 #else
 #include <sys/stat.h>
+#include <unistd.h>
 #endif
 
 static unsigned failures;
@@ -85,14 +89,17 @@ static int fake_picotool_write(int argc, char **argv) {
       (verify && argc != 9) || strcmp(argv[argc - 2], "--ser"))
     return 78;
   const bool fail_verify = strcmp(argv[argc - 1], "VERIFY-FAIL") == 0;
-  if (!fail_verify && strcmp(argv[argc - 1], "PROBE-1"))
+  const bool fail_load = strcmp(argv[argc - 1], "LOAD-FAIL") == 0;
+  const bool fail_reboot = strcmp(argv[argc - 1], "REBOOT-FAIL") == 0;
+  if (!fail_verify && !fail_load && !fail_reboot &&
+      strcmp(argv[argc - 1], "PROBE-1"))
     return 79;
   const char *marker = load ? "ran-load" : verify ? "ran-verify" : "ran-reboot";
   FILE *trace = fopen(marker, "wb");
   if (trace == NULL || fclose(trace) != 0)
     return 80;
   if (!load && !verify)
-    return 0;
+    return fail_reboot ? 9 : 0;
   if (load && (strcmp(argv[2], "--ignore-partitions") || strcmp(argv[3], "-v")))
     return 81;
   const int file = load ? 4 : 2;
@@ -108,7 +115,7 @@ static int fake_picotool_write(int argc, char **argv) {
   jb_file_release(&image);
   if (!matches)
     return 83;
-  return verify && fail_verify ? 7 : 0;
+  return verify && fail_verify ? 7 : load && fail_load ? 8 : 0;
 }
 
 /* A deliberately strict substitute for the three external readers. Independent
@@ -152,6 +159,9 @@ static int reader(int argc, char **argv) {
         strcmp(argv[9], "-c") || strcmp(argv[10], stm_command))
       return 62;
   } else if (strcmp(argv[1], "-m") == 0) {
+    const char *entrypoint = getenv("JH_TEST_ESP_READER_PATH");
+    if (entrypoint != NULL && strcmp(argv[0], entrypoint) != 0)
+      return 68;
     const int shift = argc == 17 ? 2 : 0;
     if (argc == 15 || argc == 17)
       filename = argv[14 + shift];
@@ -224,9 +234,14 @@ static int reader(int argc, char **argv) {
   return strcmp(mode, "FAIL") == 0 ? 69 : 0;
 }
 
-static const char *owned(jb_vector_t *strings, jb_json_span_t text) {
-  expect(jh_list_push(strings, text) == HAL_OK, "store test path");
+static const char *owned_parts(jb_vector_t *strings,
+                               const jb_json_span_t *parts, size_t count) {
+  expect(jh_list_push_parts(strings, parts, count) == HAL_OK,
+         "store test text");
   return jb_string_data(jh_list_at(strings, jb_vector_size(strings) - 1));
+}
+static const char *owned(jb_vector_t *strings, jb_json_span_t text) {
+  return owned_parts(strings, &text, 1);
 }
 static const char *path(jb_vector_t *strings, const char *base,
                         const char *name) {
@@ -273,6 +288,14 @@ static void check_upload(jb_vector_t *strings, const char *directory,
   jh_failure_destroy(&failure);
   jh_failure_init(&failure);
   options.target_file = "fixture target.cfg";
+  options.serial = "probe serial";
+  expect(jh_firmware_upload(&options, &process, &failure) == HAL_EINVAL &&
+             !process.started &&
+             strstr(jb_string_data(&failure.message), "ASCII probe serial"),
+         "invalid probe serial is rejected before OpenOCD starts");
+  jh_failure_destroy(&failure);
+  jh_failure_init(&failure);
+  options.serial = "PROBE-1";
   write_text(source, "bad ELF");
   expect(jh_firmware_upload(&options, &process, &failure) == HAL_EINVAL &&
              !process.started,
@@ -411,6 +434,77 @@ static hal_status_t cli_output(void *context, jb_process_stream_t stream,
   return jb_string_append(text, (const char *)data, length);
 }
 
+enum { RAN_LOAD = 1, RAN_VERIFY = 2, RAN_REBOOT = 4 };
+
+typedef struct {
+  const char *options[4];
+  const char *diagnostic, *state;
+  uint32_t exit_code;
+  unsigned invoked;
+  const char *serial, *source;
+} write_case_t;
+
+static void check_write_case(jb_vector_t *strings, const char *jh,
+                             const char *project, const write_case_t *test) {
+  const char *const markers[] = {"ran-load", "ran-verify", "ran-reboot"};
+  const char *files[COUNTOF(markers)];
+  for (size_t i = 0; i < COUNTOF(markers); ++i) {
+    files[i] = path(strings, project, markers[i]);
+    (void)jb_fs_remove(files[i], false);
+  }
+  const char *args[] = {
+      "firmware",       "write",
+      "--root",         project,
+      "--project",      project,
+      "--serial",       test->serial ? test->serial : "PROBE-1",
+      "--json",         test->options[0],
+      test->options[1], test->options[2],
+      test->options[3], NULL};
+  jb_string_t text = {0};
+  (void)jb_string_init(&text, jb_heap_allocator());
+  const jb_process_options_t process = {jh,    args,       project, NULL,
+                                        10000, cli_output, NULL,    &text};
+  jb_process_result_t child;
+  const bool success = jb_process_run(&process, &child) == HAL_OK &&
+                       child.exited && child.exit_code == test->exit_code;
+  const bool diagnostic =
+      strstr(jb_string_data(&text), test->diagnostic) != NULL;
+  if (!success || !diagnostic)
+    (void)fprintf(stderr, "flash data: expected %u and %s, got %u and %s\n",
+                  test->exit_code, test->diagnostic, child.exit_code,
+                  jb_string_data(&text));
+  expect(success && diagnostic, "flash data CLI exit code and diagnostic");
+  jb_json_tree_t *tree = NULL;
+  jb_json_tree_view_t root = {0};
+  expect(jh_json_tree_from_text(jh_string_span(&text), &tree) == HAL_OK &&
+             jb_json_tree_root(tree, &root) == HAL_OK,
+         "flash data CLI emits a JSON result");
+  jb_json_span_t state = {0}, source = {0};
+  expect(jb_json_tree_text(jh_json_field(root, "deviceState"), &state) ==
+                 HAL_OK &&
+             jh_span_equal(state, jh_span(test->state)),
+         "flash data CLI reports device state");
+  if (test->source) {
+    const jb_json_tree_view_t field = jh_json_field(root, "source");
+    expect(*test->source ? jb_json_tree_text(field, &source) == HAL_OK &&
+                               jh_span_equal(source, jh_span(test->source))
+                         : field.tree == NULL,
+           "flash data CLI reports the source only when attributable");
+  }
+  if (test->exit_code != 0)
+    expect((jh_json_field(root, "started").tree != NULL) ==
+               (test->invoked != 0),
+           "flash data CLI reports the process only if it started");
+  for (size_t i = 0; i < COUNTOF(markers); ++i) {
+    jb_fs_info_t info;
+    expect(jb_fs_status(files[i], false, &info) ==
+               ((test->invoked & (1u << i)) ? HAL_OK : HAL_ENOENT),
+           markers[i]);
+  }
+  jb_json_tree_destroy(tree);
+  jb_string_destroy(&text);
+}
+
 static void check_data_cli(jb_vector_t *strings, const char *work,
                            const char *tool, const char *jh) {
   const char *project = path(strings, work, "flash data project");
@@ -422,74 +516,226 @@ static void check_data_cli(jb_vector_t *strings, const char *work,
   write_text(manifest, "{\"assembly\":\"different-default\"}");
   write_text(local,
              "{\n // Select the completed build\n \"assembly\":\"fixture\"}\n");
-  write_text(path(strings, build, "firmware.elf.map"),
+  const char *map = path(strings, build, "firmware.elf.map");
+  const char release_map[] =
+      "Memory Configuration\n"
+      "FLASH 0x10000000 0x3e0000 xr\n"
+      "HAL_LITTLEFS_FLASH 0x103e0000 0x1e000 xr\n"
+      "Linker script and memory map\n"
+      "0x10000000 __jh_flash_device_start = __flash_binary_start\n"
+      "0x00400000 __jh_flash_device_size = 0x400000\n"
+      "0x10080020 PROVIDE (__flash_binary_end = .)\n";
+  const char settings[] =
+      "{\"address\":270532608,\"flashSize\":4194304,"
+      "\"reservedTailSize\":8192,\"file\":\"fixture data.whx\"}";
+  write_text(map, release_map);
+  const char *profile = path(strings, build, "jh_flash_data.json");
+  write_text(profile, settings);
+  write_text(path(strings, project, "fixture data.whx"), flash_data);
+  write_text(path(strings, project, "empty.bin"), "");
+  write_text(path(strings, project, "wrong tool.json"),
+             "{\"tools\":{\"picotool\":\"./not-a-picotool\"}}");
+  write_text(path(strings, project, "no tool.json"), "{}");
+  jb_string_t normalized_tool = {0};
+  jh_failure_t failure;
+  jh_failure_init(&failure);
+  expect(jb_string_init(&normalized_tool, jb_heap_allocator()) == HAL_OK &&
+             jh_unresolved_path(tool, project, &normalized_tool, &failure) ==
+                 HAL_OK,
+         "normalize picotool path for error source comparison");
+  jh_failure_destroy(&failure);
+  const char *source = jb_string_data(&normalized_tool);
+  check_write_case(
+      strings, jh, project,
+      &(write_case_t){.options = {"--dry-run"}, "\"reboot\"", "unchanged"});
+  expect(jb_fs_remove(local, false) == HAL_OK, "remove local assembly");
+  write_text(manifest, "{\"assembly\":\"fixture\"}");
+  const char *empty_build = path(strings, project, "empty build");
+  expect(jb_fs_mkdir(empty_build, false) == HAL_OK,
+         "create an unbuilt directory");
+  const write_case_t cases[] = {
+      {.options = {"--build-dir", empty_build},
+       "--build-dir has no CMakeCache.txt",
+       "unchanged",
+       2,
+       .source = empty_build},
+      {.options = {"--address=0x10080021"},
+       "overlaps the firmware image",
+       "unchanged",
+       2,
+       .source = ""},
+      {.options = {"--address=wrong"},
+       "invalid flash data address",
+       "unchanged",
+       2,
+       .source = "--address"},
+      {.options = {"--address=0x103e0000"},
+       "leaves the program region",
+       "unchanged",
+       2},
+      {.options = {"--address=0x103c0000", "--reserved-tail-size=262048"},
+       "overlaps the reserved tail",
+       "unchanged",
+       2},
+      {.options = {"--reserved-tail-size=4096"},
+       "cannot be smaller",
+       "unchanged",
+       2},
+      {.options = {"--flash-size=4194305"},
+       "exceeds the build layout",
+       "unchanged",
+       2},
+      {.options = {"--flash-size=8192", "--reserved-tail-size=8193"},
+       "exceeds the build layout",
+       "unchanged",
+       2},
+      {.options = {"--flash-size=2097152"},
+       "beyond the flash range",
+       "unchanged",
+       2},
+      {.options = {"--address=0x0fffffff"},
+       "beyond the flash range",
+       "unchanged",
+       2},
+      {.options = {"--address=0xffffffffffffffff", "--dry-run"},
+       "beyond the flash range",
+       "unchanged",
+       2},
+      {.options = {"--file=empty.bin"}, "payload is empty", "unchanged", 2},
+      {.options = {"--address=0x10081000", "--dry-run"},
+       "\"0x10081000\"",
+       "unchanged"},
+      {.options = {"--address=0x103dffe0", "--dry-run"},
+       "\"0x103dffe0\"",
+       "unchanged"},
+      {.options = {"--address=0x103bffe0", "--reserved-tail-size=262144",
+                   "--dry-run"},
+       "\"0x103bffe0\"",
+       "unchanged"},
+      {.options = {"--tool="},
+       "--tool requires a picotool executable",
+       "unchanged",
+       2,
+       .source = "--tool"},
+      {.options = {"--host-environment="},
+       "--host-environment requires a file",
+       "unchanged",
+       2,
+       .source = "--host-environment"},
+      {.options = {"--tool=./not-a-picotool"},
+       "executable not found",
+       "unchanged",
+       3,
+       0,
+       NULL,
+       "./not-a-picotool"},
+      {.options = {"--tool=./fixture data.whx"},
+       "cannot execute file",
+       "unchanged",
+       3},
+      {.options = {"--tool", tool, "--host-environment=missing tool.json"},
+       "missing tool.json",
+       "unchanged",
+       3},
+      {.options = {"--host-environment=no tool.json"},
+       "tools.picotool",
+       "unchanged",
+       2},
+      {.options = {"--host-environment=wrong tool.json"},
+       "not-a-picotool",
+       "unchanged",
+       3},
+      {{NULL},
+       "picotool load failed",
+       "unknown",
+       8,
+       RAN_LOAD,
+       "LOAD-FAIL",
+       source},
+      {{NULL},
+       "picotool verify failed",
+       "bootsel",
+       7,
+       RAN_LOAD | RAN_VERIFY,
+       "VERIFY-FAIL",
+       source},
+      {{NULL},
+       "picotool reboot failed",
+       "unknown",
+       9,
+       RAN_LOAD | RAN_VERIFY | RAN_REBOOT,
+       "REBOOT-FAIL",
+       source},
+      {.options = {"--no-reboot"},
+       "\"status\":\"HAL_OK\"",
+       "bootsel",
+       0,
+       RAN_LOAD | RAN_VERIFY},
+      {.diagnostic = "\"status\":\"HAL_OK\"",
+       "running",
+       0,
+       RAN_LOAD | RAN_VERIFY | RAN_REBOOT}};
+  for (size_t i = 0; i < COUNTOF(cases); ++i)
+    check_write_case(strings, jh, project, &cases[i]);
+  jb_string_destroy(&normalized_tool);
+
+  write_text(profile,
+             "{\"address\":\"wrong\",\"flashSize\":4194304,"
+             "\"reservedTailSize\":8192,\"file\":\"fixture data.whx\"}");
+  check_write_case(strings, jh, project,
+                   &(write_case_t){.diagnostic = "invalid flash data address",
+                                   "unchanged",
+                                   2,
+                                   .source = profile});
+
+  write_text(profile, "{\"address\":270532608,\"flashSize\":0,"
+                      "\"reservedTailSize\":0,\"file\":\"fixture data.whx\"}");
+  check_write_case(strings, jh, project,
+                   &(write_case_t){.diagnostic = "exceeds the build layout",
+                                   "unchanged",
+                                   2});
+  write_text(map, "Memory Configuration\n"
+                  "FLASH 0x10010000 0x3d0000 xr\n"
+                  "Linker script and memory map\n"
+                  "0x10000000 __jh_flash_device_start = __flash_binary_start\n"
+                  "0x00400000 __jh_flash_device_size = 0x400000\n"
+                  "0x10080020 PROVIDE (__flash_binary_end = .)\n");
+  write_text(profile, settings);
+  check_write_case(strings, jh, project,
+                   &(write_case_t){.diagnostic = "require a non-OTA RP build",
+                                   "unchanged",
+                                   2});
+  write_text(map, release_map);
+  cache(strings, build, project, "stm32g474", tool);
+  check_write_case(strings, jh, project,
+                   &(write_case_t){.diagnostic = "require a non-OTA RP build",
+                                   "unchanged",
+                                   2});
+  cache(strings, build, project, "rp2040", tool);
+  const char *debug = path(strings, build, "debug");
+  cache(strings, debug, project, "rp2040", tool);
+  write_text(path(strings, debug, "firmware.elf.map"),
              "Memory Configuration\n"
-             "FLASH 0x10000000 0x3fe000 xr\n"
+             "FLASH 0x10000000 0x3e0000 xr\n"
              "Linker script and memory map\n"
              "0x10000000 __jh_flash_device_start = __flash_binary_start\n"
              "0x00400000 __jh_flash_device_size = 0x400000\n"
-             "0x10080020 PROVIDE (__flash_binary_end = .)\n");
-  write_text(path(strings, build, "jh_flash_data.json"),
-             "{\"address\":270532608,\"flashSize\":4194304,"
-             "\"reservedTailSize\":8192,\"file\":\"fixture data.whx\"}");
-  write_text(path(strings, project, "fixture data.whx"), flash_data);
-  const char *marker = path(strings, project, "ran-reboot");
-  const char *loaded = path(strings, project, "ran-load");
-  const char *verified = path(strings, project, "ran-verify");
-  struct {
-    const char *serial, *option, *diagnostic;
-    uint32_t exit_code;
-    bool no_usb, reboot;
-  } cases[] = {
-      {"PROBE-1", "--dry-run", "\"reboot\"", 0, true, false},
-      {"PROBE-1", "--address=0x10080021", "overlaps the firmware image", 2,
-       true, false},
-      {"PROBE-1", "--address=0x103fdfff", "overlaps the reserved tail", 2, true,
-       false},
-      {"PROBE-1", "--reserved-tail-size=4096", "cannot be smaller", 2, true,
-       false},
-      {"PROBE-1", "--flash-size=2097152", "beyond the flash range", 2, true,
-       false},
-      {"VERIFY-FAIL", NULL, "picotool failed", 7, false, false},
-      {"PROBE-1", "--no-reboot", "\"status\":\"HAL_OK\"", 0, false, false},
-      {"PROBE-1", NULL, "\"status\":\"HAL_OK\"", 0, false, true}};
-  for (size_t i = 0; i < COUNTOF(cases); ++i) {
-    if (i == 1) {
-      expect(jb_fs_remove(local, false) == HAL_OK, "remove local assembly");
-      write_text(manifest, "{\"assembly\":\"fixture\"}");
-    }
-    (void)jb_fs_remove(marker, false);
-    (void)jb_fs_remove(loaded, false);
-    (void)jb_fs_remove(verified, false);
-    const char *args[] = {
-        "firmware",  "write",         "--root",   project,
-        "--project", project,         "--serial", cases[i].serial,
-        "--json",    cases[i].option, NULL};
-    jb_string_t text = {0};
-    (void)jb_string_init(&text, jb_heap_allocator());
-    const jb_process_options_t process = {jh,    args,       project, NULL,
-                                          10000, cli_output, NULL,    &text};
-    jb_process_result_t child;
-    const hal_status_t status = jb_process_run(&process, &child);
-    const bool success = status == HAL_OK && child.exited &&
-                         child.exit_code == cases[i].exit_code;
-    if (!success || !strstr(jb_string_data(&text), cases[i].diagnostic))
-      (void)fprintf(stderr, "flash data case %zu: %s\n", i,
-                    jb_string_data(&text));
-    expect(success, "flash data CLI exit code");
-    expect(strstr(jb_string_data(&text), cases[i].diagnostic) != NULL,
-           "flash data CLI diagnostics and dry-run plan");
-    jb_fs_info_t info;
-    expect(jb_fs_status(marker, false, &info) ==
-               (cases[i].reboot ? HAL_OK : HAL_ENOENT),
-           "reboot only follows verified writes with reboot enabled");
-    expect(jb_fs_status(loaded, false, &info) ==
-                   (cases[i].no_usb ? HAL_ENOENT : HAL_OK) &&
-               jb_fs_status(verified, false, &info) ==
-                   (cases[i].no_usb ? HAL_ENOENT : HAL_OK),
-           "load and verify are invoked only for an accepted live write");
-    jb_string_destroy(&text);
-  }
+             "0x10210020 PROVIDE (__flash_binary_end = .)\n");
+  write_text(path(strings, debug, "jh_flash_data.json"), settings);
+  check_write_case(strings, jh, project,
+                   &(write_case_t){.diagnostic = "multiple matching builds",
+                                   "unchanged",
+                                   2});
+  check_write_case(strings, jh, project,
+                   &(write_case_t){.options = {"--build-dir", debug},
+                                   "overlaps the firmware image",
+                                   "unchanged",
+                                   2});
+  check_write_case(
+      strings, jh, project,
+      &(write_case_t){.options = {"--build-dir", build, "--dry-run"},
+                      "\"0x10200000\"",
+                      "unchanged"});
 }
 
 typedef struct {
@@ -550,7 +796,7 @@ static void check_upload_cli(jb_vector_t *strings, const char *directory,
   write_text(malformed, "bad ELF");
   unsigned char other_machine[sizeof upload_elf];
   memcpy(other_machine, upload_elf, sizeof other_machine);
-  jh_store_le16(other_machine + 18, 3); /* EM_386 */
+  jb_store_le16(other_machine + 18, 3); /* EM_386 */
   write_bytes(foreign, other_machine, sizeof other_machine);
   write_text(unusable_tool, "not a program");
   const upload_cli_case_t cases[] = {
@@ -663,7 +909,8 @@ static void check_cli(const char *tool, const jh_firmware_options_t *options,
 
 static void check_esp_cli(const char *tool,
                           const jh_firmware_options_t *options,
-                          bool explicit_limits) {
+                          bool explicit_limits,
+                          const char *const *environment) {
   const char *args[] = {"firmware",
                         "read",
                         "--project",
@@ -690,7 +937,7 @@ static void check_esp_cli(const char *tool,
   jb_string_t text = {0};
   (void)jb_string_init(&text, jb_heap_allocator());
   const jb_process_options_t process = {
-      tool, args, options->project, NULL, 5000, cli_output, NULL, &text};
+      tool, args, options->project, environment, 5000, cli_output, NULL, &text};
   jb_process_result_t result;
   expect(jb_process_run(&process, &result) == HAL_OK && result.exited &&
              result.exit_code == 0,
@@ -711,6 +958,47 @@ static void check_esp_cli(const char *tool,
          "CLI distinguishes automatic timeout from explicit zero");
   jb_json_tree_destroy(tree);
   jb_string_destroy(&text);
+}
+
+static void check_esp_reader_override(jb_vector_t *strings, const char *jh,
+                                      jh_firmware_options_t options) {
+  char directory[4096], name[128];
+  size_t required = 0;
+#ifndef _WIN32
+  const char *link = path(strings, options.project, "venv/bin/python");
+  expect(jb_fs_mkdir(path(strings, options.project, "venv/bin"), true) ==
+             HAL_OK,
+         "create interpreter fixture directory");
+  expect(symlink(options.tool, link) == 0, "link the venv interpreter fixture");
+  options.tool = link;
+#endif
+  const bool split =
+      jb_fs_path_parent(options.tool, directory, sizeof directory, &required) ==
+          HAL_OK &&
+      jb_fs_path_filename(options.tool, name, sizeof name, &required) == HAL_OK;
+  expect(split, "split ESP reader path for the PATH fixture");
+  if (!split)
+    return;
+#ifdef _WIN32
+  const char *system_root = getenv("SystemRoot");
+#endif
+  const char *environment[] = {
+      owned_parts(strings, JH_PARTS(jh_span("PATH="), jh_span(directory))),
+#ifdef _WIN32
+      system_root ? owned_parts(strings, JH_PARTS(jh_span("SystemRoot="),
+                                                  jh_span(system_root)))
+                  : NULL,
+#else
+      owned_parts(strings,
+                  JH_PARTS(jh_span("JH_TEST_ESP_READER_PATH="), jh_span(link))),
+#endif
+      NULL};
+#ifndef _WIN32
+  options.tool = "venv/bin/python";
+  check_esp_cli(jh, &options, false, environment);
+#endif
+  options.tool = name;
+  check_esp_cli(jh, &options, false, environment);
 }
 
 int main(int argc, char **argv) {
@@ -891,8 +1179,8 @@ int main(int argc, char **argv) {
              "size\":\"1MB\"}}");
   /* Hash of this independent 32-byte partition fixture is fixed below. */
   unsigned char partition[32] = {0xaa, 0x50};
-  jh_store_le32(partition + 4, 0x21000);
-  jh_store_le32(partition + 8, 0x100);
+  jb_store_le32(partition + 4, 0x21000);
+  jb_store_le32(partition + 8, 0x100);
   write_bytes(path(&strings, build, "partition.bin"), partition,
               sizeof partition);
   write_text(path(&strings, build, "jh_esp_idf_artifacts.json"),
@@ -908,8 +1196,9 @@ int main(int argc, char **argv) {
   expect(result.address == 0 && result.size == 1024 * 1024 && result.complete &&
              !strcmp(result.device_state, "running"),
          "ESP complete flash and reset result");
-  check_esp_cli(argv[3], &options, false);
-  check_esp_cli(argv[3], &options, true);
+  check_esp_cli(argv[3], &options, false, NULL);
+  check_esp_cli(argv[3], &options, true, NULL);
+  check_esp_reader_override(&strings, argv[3], options);
   options.automatic_timeout = true;
   result = run(&options, HAL_OK);
   expect(result.timeout_ms == 242045 && result.baud_rate == 115200,

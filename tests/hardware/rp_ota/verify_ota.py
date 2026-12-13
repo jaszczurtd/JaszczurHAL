@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import argparse
 import ast
-import importlib.util
 import json
 import os
 from pathlib import Path
@@ -26,7 +25,6 @@ from vscode.runtime.serial_io import (  # noqa: E402
     serial_error_types,
 )
 
-ARTIFACT_SCRIPT_PATH = ROOT / "scripts" / "rp_ota_artifacts.py"
 HAL_OK = 1
 HAL_ENOENT = -6
 BOOT_STABLE = 0
@@ -38,15 +36,6 @@ PASSWORD_ENV = "JH_OTA_HARDWARE_PASSWORD"
 
 STATUS_PATTERN = re.compile(rb"^JHOTA-HW1 (.+)\n$")
 CONFIRM_PATTERN = re.compile(rb"^JHOTA-CONFIRM status=(-?\d+)\n$")
-
-
-def load_module(name: str, path: Path):
-    spec = importlib.util.spec_from_file_location(name, path)
-    if spec is None or spec.loader is None:
-        raise RuntimeError(f"cannot load {path}")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
 
 
 SERIAL_ERRORS = serial_error_types()
@@ -348,7 +337,6 @@ def main() -> int:
         return 0
 
     password = ota_password(args.password_env)
-    artifacts = load_module("rp_ota_artifacts", ARTIFACT_SCRIPT_PATH)
     binary = args.artifact_dir / "firmware.bin"
     template = args.artifact_dir / "firmware.ota"
     if not binary.is_file() or not template.is_file():
@@ -379,12 +367,18 @@ def main() -> int:
     image_b = args.artifact_dir / "hardware-B.ota"
     signed_a = args.artifact_dir / "hardware-A.signed.ota"
     signed_b = args.artifact_dir / "hardware-B.signed.ota"
-    artifacts.package_ota(
-        binary, image_a, args.target, program_offset, generation_a, "hw-A"
-    )
-    artifacts.package_ota(
-        binary, image_b, args.target, program_offset, generation_b, "hw-B"
-    )
+    executable = project_config.jh_executable()
+    for image, generation, version in (
+        (image_a, generation_a, "hw-A"),
+        (image_b, generation_b, "hw-B"),
+    ):
+        subprocess.run(
+            [executable, "artifact", "package-ota", "--file", str(binary),
+             "--output", str(image), "--target", args.target,
+             "--program-offset", str(program_offset), "--generation",
+             str(generation), "--image-version", version],
+            check=True,
+        )
     device = wait_for_device(
         args.target,
         expected_hostname,

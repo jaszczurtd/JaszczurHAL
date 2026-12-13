@@ -143,7 +143,7 @@ static void record_identity(jh_bootsel_volume_t *volume) {
 static hal_status_t add_block(jb_vector_t *records,
                               jb_json_tree_view_t device) {
   const jb_json_span_t value = string_value(jh_json_field(device, "label"));
-  const char *label = jh_bootsel_label(value.data, value.length);
+  const jh_bootsel_label_t *label = jh_bootsel_label(value.data, value.length);
   const jb_json_span_t path = string_value(jh_json_field(device, "path"));
   if (!label || !path.length)
     return HAL_OK;
@@ -154,7 +154,8 @@ static hal_status_t add_block(jb_vector_t *records,
       !jh_span_equal(fs, jh_span("fat")) &&
       !jh_span_equal(fs, jh_span("msdos")))
     return HAL_OK;
-  hal_status_t status = jh_bootsel_add(records, NULL, NULL, NULL, label, NULL);
+  hal_status_t status =
+      jh_bootsel_add(records, NULL, NULL, NULL, label->name, NULL);
   if (status == HAL_OK) {
     jh_bootsel_volume_t *v = jb_vector_at(records, jb_vector_size(records) - 1);
     jh_put_span(&v->path, &status, path);
@@ -255,7 +256,7 @@ static hal_status_t scan_root(const char *root, jb_vector_t *records) {
   (void)jb_string_init(&mount, jb_heap_allocator());
   hal_status_t status = HAL_OK;
   for (size_t i = 0; i < COUNTOF(jh_bootsel_labels) && status == HAL_OK; ++i) {
-    status = jh_path_join(root, jh_bootsel_labels[i], &mount);
+    status = jh_path_join(root, jh_bootsel_labels[i].name, &mount);
     if (status != HAL_OK)
       break;
     jb_fs_info_t info;
@@ -276,7 +277,10 @@ static hal_status_t scan_root(const char *root, jb_vector_t *records) {
       status = jh_bootsel_add(records, NULL, jb_string_data(&mount), NULL, NULL,
                               NULL);
       if (status == HAL_OK) {
-        record_identity(jb_vector_at(records, jb_vector_size(records) - 1));
+        jh_bootsel_volume_t *volume =
+            jb_vector_at(records, jb_vector_size(records) - 1);
+        volume->chip = jh_bootsel_labels[i].chip;
+        record_identity(volume);
         if (adopt_mount(records))
           jh_bootsel_volumes_pop(records);
       }

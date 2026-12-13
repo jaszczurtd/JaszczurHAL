@@ -59,10 +59,9 @@ hal_status_t jh_process_check_executable(const char *path,
 hal_status_t jh_process_scratch(jb_temp_dir_t **out, jh_failure_t *failure);
 /** Create the absolute path with exactly length bytes of data unless an entry
  * already exists there. The bytes go to the sibling "<path>.<pid>.jh-new"
- * first (jb_file_write_atomic: private permissions on POSIX), where pid is
- * the process ID. POSIX then links it to path and flushes the parent
- * directory; Windows moves it there without MOVEFILE_REPLACE_EXISTING.
- * A new POSIX file has mode 0600.
+ * with jb_file_write_atomic_mode and mode 0600, where pid is the process ID.
+ * POSIX then links it to path and flushes the parent directory. Windows moves
+ * it there without MOVEFILE_REPLACE_EXISTING.
  * Readers never see partial contents, and an entry another process creates
  * meanwhile, a link included, stays.
  * created is true when this call created path and false for an existing

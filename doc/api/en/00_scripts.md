@@ -1094,17 +1094,20 @@ interface/subnet/port scope, and creates or verifies the persistent inbound
 rule only after the entrypoint has obtained consent. Its command runner is a
 test seam, and the module remains internal to the public entrypoint.
 
-### `scripts/rp_ota_artifacts.py`
+### `jh artifact`
 
-Internal native RP firmware packaging helper used by CMake. `package` wraps an
-application BIN in the versioned JaszczurHAL OTA header with target, load
-offset, generation, version and payload SHA-256. The HMAC field remains
-unsigned until the VS Code upload action applies the project password.
-`merge-uf2` combines the copy-to-RAM boot applier UF2 with the application UF2,
-rejecting conflicting address blocks and normalizing block numbering. Build
-artifacts remain below the resolved `.build/` directory. See
-[Native OTA Workflow](../../en/OTAWorkflow.md) for the complete consumer workflow
-around these artifacts.
+CMake calls `jh artifact package-ota` to wrap the application BIN in the
+JaszczurHAL OTA header. The header records the target, flash offset,
+generation, version and payload SHA-256. `jh ota upload` signs the
+container with the project password. Packaging accepts application BIN
+files up to 32 MiB.
+
+`jh artifact check-uf2-range` checks that the linked image starts at its
+flash region origin and fits within the region. `jh artifact merge-uf2`
+then combines the bootloader and application, rejects conflicting pages
+and numbers the merged blocks in address order. Each UF2 file can be up to
+128 MiB. Build artifacts live below the resolved `.build/` directory.
+See [Native OTA Workflow](../../en/OTAWorkflow.md).
 
 ### `scripts/vscode_library_workspace.py`
 

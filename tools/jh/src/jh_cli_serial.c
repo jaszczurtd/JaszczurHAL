@@ -456,7 +456,9 @@ static hal_status_t open_serial(monitor_t *m, const char *port,
   if (status == HAL_OK)
     status = jh_serial_open_name(m->host.serial, port, &name);
   if (status == HAL_OK)
-    status = jb_serial_open(jb_string_data(&name), m->baud, serial);
+    status = interrupted()
+                 ? HAL_ECANCELED
+                 : jb_serial_open(jb_string_data(&name), m->baud, serial);
   jb_string_destroy(&name);
   if (status != HAL_OK)
     return status;
@@ -485,9 +487,11 @@ static monitor_result_t monitor_port(monitor_t *m, const char *port) {
     if (interrupted())
       return RESULT_QUIT;
     bool free = false;
-    if (!jh_cli_ok(m->ctx,
-                   jh_monitor_lock_policy(&m->host, project, port, m->policy,
-                                          &m->scratch, &free)))
+    const hal_status_t policy = jh_monitor_lock_policy(
+        &m->host, project, port, m->policy, &m->scratch, &free);
+    if (interrupted())
+      return RESULT_QUIT;
+    if (!jh_cli_ok(m->ctx, policy))
       return RESULT_FAILED;
     if (!free) {
       if (!print_text(m, jh_string_span(&m->scratch)))
@@ -498,6 +502,8 @@ static monitor_result_t monitor_port(monitor_t *m, const char *port) {
     const hal_status_t opened = open_serial(m, port, &serial);
     if (opened == HAL_OK)
       break;
+    if (opened == HAL_ECANCELED)
+      return RESULT_QUIT;
     if (opened != HAL_EBUSY) {
       return PRINT(m, jh_span(RED "Cannot open "), jh_span(port),
                    jh_span(": could not open port "), jh_span(port),
@@ -507,9 +513,13 @@ static monitor_result_t monitor_port(monitor_t *m, const char *port) {
     }
     if (!PRINT(m, jh_span(YELLOW "Cannot lock "), jh_span(port),
                jh_span(": Could not exclusively lock port "), jh_span(port),
-               jh_span(": HAL_EBUSY" NC "\n")) ||
-        !jh_cli_ok(m->ctx, jh_monitor_owner_lines(&m->host, project, port,
-                                                  &m->scratch)) ||
+               jh_span(": HAL_EBUSY" NC "\n")))
+      return RESULT_FAILED;
+    const hal_status_t owners =
+        jh_monitor_owner_lines(&m->host, project, port, &m->scratch);
+    if (interrupted())
+      return RESULT_QUIT;
+    if (!jh_cli_ok(m->ctx, owners) ||
         (jb_string_size(&m->scratch) != 0 &&
          (!PRINT(m, jh_span(YELLOW "Port owners:" NC "\n")) ||
           !print_text(m, jh_string_span(&m->scratch)))))

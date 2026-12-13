@@ -1345,11 +1345,6 @@ add_test(NAME test_stm32_host_sanity_build
         ${CMAKE_CURRENT_SOURCE_DIR}/test_stm32_host_sanity_build.py
         ${CMAKE_CURRENT_SOURCE_DIR}/..
 )
-add_test(NAME test_rp_ota_artifacts
-    COMMAND ${Python3_EXECUTABLE}
-        ${CMAKE_CURRENT_SOURCE_DIR}/test_rp_ota_artifacts.py
-        ${CMAKE_CURRENT_SOURCE_DIR}/..
-)
 add_test(NAME test_rp_sdk_support
     COMMAND ${Python3_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/test_rp_sdk_support.py

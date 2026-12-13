@@ -783,7 +783,7 @@ static const char *cache_value(jh_esp_t *e, const jb_file_data_t *cache,
   return ESP_TEXT(e, value);
 }
 
-bool esp_collect_toolchain(jh_esp_t *e) {
+static bool collect_toolchain(jh_esp_t *e, bool verify) {
   jb_json_tree_view_t description = {0}, document = {0};
   jb_json_tree_t *description_tree =
       esp_load_json(e, esp_join(e, e->build_dir, "project_description.json"),
@@ -794,7 +794,6 @@ bool esp_collect_toolchain(jh_esp_t *e) {
   jb_file_data_t cache = {0};
   jb_vector_t versions = {0};
   esp_json_t json = {0};
-  bool json_started = false;
   if (!esp_ok(e) || !esp_list_init(e, &versions))
     goto done;
   jb_json_span_t compiler_text = {0};
@@ -869,7 +868,6 @@ bool esp_collect_toolchain(jh_esp_t *e) {
                  tools_digest) ||
       !esp_json_begin(e, &json))
     goto done;
-  json_started = true;
   esp_json_u64(&json, "schemaVersion", 3);
   esp_json_object(&json, "cCompiler");
   esp_json_string(&json, "name", jh_span(esp_name(compiler)));
@@ -893,14 +891,25 @@ bool esp_collect_toolchain(jh_esp_t *e) {
   esp_json_object_end(&json);
   write_supply_chain(&json, &c, &versions);
   esp_json_end(&json);
-  if (esp_storage(e, json.status))
-    (void)esp_write_text(
-        e,
-        esp_join(e, esp_join(e, e->build_dir, JH_ESP_GENERATED_DIR),
-                 TOOLCHAIN_JSON),
-        jh_span(esp_dumps(e, jh_string_span(&json.text))));
+  if (esp_storage(e, json.status)) {
+    const char *path = esp_join(
+        e, esp_join(e, e->build_dir, JH_ESP_GENERATED_DIR), TOOLCHAIN_JSON);
+    const jb_json_span_t current = jh_string_span(&json.text);
+    if (verify) {
+      jb_json_tree_view_t built = {0}, live = {0};
+      jb_json_tree_t *built_tree = esp_load_json(e, path, true, &built);
+      jb_json_tree_t *live_tree =
+          built_tree != NULL ? esp_parse_text(e, current, &live) : NULL;
+      if (live_tree != NULL && !esp_tree_equal(e, built, live) && esp_ok(e))
+        (void)ESP_FAIL(e, jh_span("ESP-IDF toolchain differs from the verified "
+                                  "build; rebuild before flashing"));
+      jb_json_tree_destroy(live_tree);
+      jb_json_tree_destroy(built_tree);
+    } else {
+      (void)esp_write_text(e, path, jh_span(esp_dumps(e, current)));
+    }
+  }
 done:
-  (void)json_started;
   jb_string_destroy(&json.text);
   jh_list_destroy(&versions);
   jb_file_release(&cache);
@@ -909,6 +918,10 @@ done:
   jb_json_tree_destroy(description_tree);
   return esp_ok(e);
 }
+
+bool esp_collect_toolchain(jh_esp_t *e) { return collect_toolchain(e, false); }
+
+bool esp_verify_toolchain(jh_esp_t *e) { return collect_toolchain(e, true); }
 
 /* ---- Artifact validation ---- */
 

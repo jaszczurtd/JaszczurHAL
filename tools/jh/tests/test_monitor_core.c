@@ -1,9 +1,9 @@
-/* The persistent serial monitor of jh monitor without its terminal loop:
+/* The persistent serial monitor of jh monitor:
  * port selection (the scenarios of the former Python monitor tests), waiting,
- * the preferred port, port owners, lock policies and readline(). Usage:
- * jh_monitor_core_test <work directory> */
+ * the preferred port, port owners, lock policies, readline() and the Linux
+ * terminal loop. Usage: jh_monitor_core_test <work directory> <jh> */
 #ifndef _WIN32
-#define _POSIX_C_SOURCE 200809L /* fork, kill, symlink */
+#define _XOPEN_SOURCE 700 /* fork, kill, symlink, posix_openpt */
 #endif
 #include "jh_failure.h"
 #include "jh_json_file.h"
@@ -16,8 +16,12 @@
 #include <stdlib.h>
 #include <string.h>
 #ifndef _WIN32
+#include <errno.h>
+#include <fcntl.h>
 #include <signal.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
+#include <termios.h>
 #include <unistd.h>
 #endif
 
@@ -1231,9 +1235,13 @@ static void test_readline(void) {
 /* fuser and lsof name a process that holds a file open; with neither on
  * PATH, the file has no owner. */
 static void test_owner_tools(void) {
-  char file[2304];
+  char file[2304], dev[2304], alias[2304];
   (void)at("held", file, sizeof file);
-  if (!expect(write_text("held", "x"), "make the held file"))
+  (void)at("owners/dev", dev, sizeof dev);
+  (void)at("owners/dev/serial/by-id/usb-owned", alias, sizeof alias);
+  if (!expect(write_text("held", "x") && make_dir("owners/dev/serial/by-id") &&
+                  symlink(file, alias) == 0,
+              "make the held file and its by-id alias"))
     return;
   jb_string_t executable = {0};
   jh_failure_t failure;
@@ -1260,8 +1268,7 @@ static void test_owner_tools(void) {
   close(ready[1]);
   const bool started = child > 0 && read(ready[0], &byte, 1) == 1;
   close(ready[0]);
-  static const jh_serial_source_t linux_rules = {JH_SERIAL_LINUX, NULL, NULL,
-                                                 NULL};
+  const jh_serial_source_t linux_rules = {JH_SERIAL_LINUX, dev, NULL, NULL};
   const jh_monitor_host_t host = {.serial = &linux_rules,
                                   .working_directory = root};
   jb_vector_t pids = {0};
@@ -1269,13 +1276,13 @@ static void test_owner_tools(void) {
   if (!tools) {
     fprintf(stderr, "SKIP: neither fuser nor lsof is on PATH\n");
   } else if (expect(started, "start the holder") &&
-             expect(jh_monitor_owner_pids(&host, file, &pids) == HAL_OK,
-                    "ask fuser and lsof")) {
+             expect(jh_monitor_owner_pids(&host, "usb-owned", &pids) == HAL_OK,
+                    "ask fuser and lsof about a bare by-id alias")) {
     bool found = false;
     for (size_t i = 0; i < jb_vector_size(&pids); ++i)
       found = found || *(const uint32_t *)jb_vector_const_at(&pids, i) ==
                            (uint32_t)child;
-    (void)expect(found, "the holder owns the file");
+    (void)expect(found, "the holder owns the file behind the by-id alias");
   }
   const char *path = getenv("PATH");
   char *saved = path != NULL ? strdup(path) : NULL;
@@ -1301,9 +1308,145 @@ static void test_owner_tools(void) {
 }
 #endif
 
+#ifdef __linux__
+static pid_t start_monitor(const char *jh, const char *port, const char *bin,
+                           const char *log_name) {
+  char path[2304], log[2304];
+  (void)at(bin, path, sizeof path);
+  (void)at(log_name, log, sizeof log);
+  const pid_t child = fork();
+  if (child == 0) {
+    if (chdir(root) == 0 && setenv("TMPDIR", root, 1) == 0 &&
+        setenv("PATH", path, 1) == 0 && freopen(log, "w", stdout) != NULL)
+      execl(jh, jh, "monitor", "--port", port, (char *)NULL);
+    _exit(125);
+  }
+  return child;
+}
+
+static bool wait_for_path(const char *path) {
+  for (unsigned attempt = 0; attempt < 400; ++attempt) {
+    if (access(path, F_OK) == 0)
+      return true;
+    jh_monitor_pause(NULL, 10);
+  }
+  return false;
+}
+
+static bool monitor_exited_ok(pid_t child) {
+  for (unsigned attempt = 0; attempt < 400; ++attempt) {
+    int status;
+    const pid_t waited = waitpid(child, &status, WNOHANG);
+    if (waited == child)
+      return WIFEXITED(status) && WEXITSTATUS(status) == 0;
+    if (waited < 0 && errno != EINTR)
+      return false;
+    jh_monitor_pause(NULL, 10);
+  }
+  (void)kill(child, SIGKILL);
+  (void)waitpid(child, NULL, 0);
+  return false;
+}
+
+static bool read_monitor_log(const char *name, char *out, size_t capacity) {
+  char path[2304];
+  FILE *log = fopen(at(name, path, sizeof path), "r");
+  if (log == NULL)
+    return false;
+  const size_t size = fread(out, 1, capacity - 1, log);
+  out[size] = '\0';
+  return fclose(log) == 0 && size != 0;
+}
+
+static void test_monitor_canceled(const char *jh, const char *port, int slave) {
+  /* The owner tool signals that it started, then waits to be canceled. */
+  static const char scanner[] =
+      "#!/bin/sh\n: > owner-scan-started\nexec /bin/sleep 30\n";
+  char fuser[2304], ready[2304], log[4096];
+  struct termios before, after;
+  (void)at("scanner/fuser", fuser, sizeof fuser);
+  (void)at("owner-scan-started", ready, sizeof ready);
+  if (!expect(make_dir("scanner") && write_text("scanner/fuser", scanner) &&
+                  chmod(fuser, 0700) == 0 && tcgetattr(slave, &before) == 0,
+              "prepare an owner scan for a held port"))
+    return;
+  const pid_t child = start_monitor(jh, port, "scanner", "canceled.log");
+  if (!expect(child > 0, "start a monitor to interrupt"))
+    return;
+  if (expect(wait_for_path(ready), "wait for the owner scan to start"))
+    (void)expect(kill(child, SIGINT) == 0, "interrupt the active owner scan");
+  (void)expect(monitor_exited_ok(child), "interrupted monitor exits normally");
+  (void)expect(read_monitor_log("canceled.log", log, sizeof log) &&
+                   strstr(log, "Done.") != NULL &&
+                   strstr(log, "Connected to ") == NULL,
+               "interrupted monitor stops before connecting");
+  (void)expect(
+      tcgetattr(slave, &after) == 0 && after.c_iflag == before.c_iflag &&
+          after.c_oflag == before.c_oflag && after.c_cflag == before.c_cflag &&
+          after.c_lflag == before.c_lflag &&
+          memcmp(after.c_cc, before.c_cc, sizeof before.c_cc) == 0,
+      "interrupted scan leaves the holder's terminal settings intact");
+}
+
+static void test_monitor_replaced(const char *jh, const char *port) {
+  char log[4096];
+  const jh_monitor_host_t host = {.temporary = root};
+  jh_monitor_owner_t owner = {0};
+  bool found = false;
+  if (!expect(make_dir("empty-path") &&
+                  jh_monitor_owner_init(&owner) == HAL_OK &&
+                  jh_monitor_paths(&host, "", port, &owner.marker_path,
+                                   &owner.release_path) == HAL_OK,
+              "prepare the monitored port's ownership paths"))
+    goto done;
+  const pid_t child = start_monitor(jh, port, "empty-path", "replaced.log");
+  if (!expect(child > 0, "start a monitor to replace"))
+    goto done;
+  if (expect(wait_for_path(jb_string_data(&owner.marker_path)) &&
+                 jh_monitor_owner_load(&host, "", port, false, &owner,
+                                       &found) == HAL_OK &&
+                 found && owner.pid == (uint32_t)child,
+             "monitor publishes its ownership marker"))
+    (void)expect(jh_monitor_release_request(
+                     &host, &owner, JH_MONITOR_RELEASE_REPLACE) == HAL_OK,
+                 "request that the running monitor yield its port");
+  (void)expect(monitor_exited_ok(child), "replaced monitor exits normally");
+  (void)expect(read_monitor_log("replaced.log", log, sizeof log) &&
+                   strstr(log, "Monitor replaced by another JaszczurHAL "
+                               "session.") != NULL,
+               "replacement takes the expected terminal-loop result");
+  jb_fs_info_t info = {0};
+  (void)expect(jb_fs_status(jb_string_data(&owner.marker_path), false, &info) ==
+                       HAL_ENOENT &&
+                   jb_fs_status(jb_string_data(&owner.release_path), false,
+                                &info) == HAL_ENOENT,
+               "replaced monitor deletes its marker and release request");
+done:
+  jh_monitor_owner_destroy(&owner);
+}
+
+static void test_monitor_cli(const char *jh) {
+  const int master = posix_openpt(O_RDWR | O_NOCTTY | O_CLOEXEC);
+  if (!expect(master >= 0, "open a pseudoterminal"))
+    return;
+  if (expect(grantpt(master) == 0 && unlockpt(master) == 0,
+             "prepare a pseudoterminal slave")) {
+    const char *port = ptsname(master);
+    const int slave =
+        port != NULL ? open(port, O_RDWR | O_NOCTTY | O_CLOEXEC) : -1;
+    if (expect(slave >= 0, "hold the port open without an exclusive lock")) {
+      test_monitor_canceled(jh, port, slave);
+      (void)close(slave);
+      test_monitor_replaced(jh, port);
+    }
+  }
+  (void)close(master);
+}
+#endif
+
 int main(int argc, char **argv) {
   jb_temp_dir_t *temporary = NULL;
-  if (argc != 2 || jb_temp_dir_create(argv[1], &temporary) != HAL_OK)
+  if (argc != 3 || jb_temp_dir_create(argv[1], &temporary) != HAL_OK)
     return 2;
   (void)snprintf(root, sizeof root, "%s", jb_temp_dir_path(temporary));
   test_names();
@@ -1317,6 +1460,9 @@ int main(int argc, char **argv) {
   test_readline();
 #ifndef _WIN32
   test_owner_tools();
+#endif
+#ifdef __linux__
+  test_monitor_cli(argv[2]);
 #endif
   (void)expect(jb_temp_dir_remove(&temporary) == HAL_OK,
                "remove the work directory");

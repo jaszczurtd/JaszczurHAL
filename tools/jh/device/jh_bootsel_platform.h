@@ -24,12 +24,20 @@ typedef struct {
   void *user;
 } jh_bootsel_control_t;
 
+/** Chip family identified by the BOOTSEL volume label. */
+typedef enum {
+  JH_BOOTSEL_CHIP_UNKNOWN = 0,
+  JH_BOOTSEL_CHIP_RP2040 = 1u << 0,
+  JH_BOOTSEL_CHIP_RP2350 = 1u << 1
+} jh_bootsel_chip_t;
+
 /** Owned UTF-8 fields. An empty field denotes missing metadata. A mount found
- * by name on Linux may have only mount set. Native identity checks at copy
- * time use the device numbers observed during enumeration. */
+ * by name on Linux may have only mount and its inferred chip set. Native
+ * identity checks at copy time use the device numbers from enumeration. */
 typedef struct {
   jb_string_t path, mount, volume_guid, label, filesystem;
   uint64_t device, node, mount_id;
+  jh_bootsel_chip_t chip;
 } jh_bootsel_volume_t;
 
 /** Start a list of jh_bootsel_volume_t. */

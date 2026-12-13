@@ -27,13 +27,16 @@ domyślnie używają UDP/8266. `--listen-port 0` wybiera port tymczasowy. Narzę
 wybiera go także wtedy, gdy stały port jest zajęty lub system odmawia do niego
 dostępu. `--timeout-ms` ustala czas zbierania odpowiedzi i domyślnie wynosi 1000 ms.
 `--json` zwraca wersjonowany obiekt z tablicą `devices`, która jest pusta przy
-braku odpowiedzi.
+braku odpowiedzi. Nazwy hostów w odpowiedziach mogą zawierać spacje i znaki
+UTF-8.
 `jh ota upload --file <ścieżka> --target <id> --host <nazwa|IPv4>` wysyła
 gotowy obraz firmware do wybranego urządzenia. Polecenie podpisuje kontener
 `.ota` dla RP i może go zapisać przez `--output`. Dla ESP-IDF przyjmuje plik
 BIN aplikacji. Przed wysłaniem sprawdza deskryptor aplikacji i identyfikator
-układu. `--sha256` sprawdza plik według manifestu artefaktów, a
-`--slot-size` ogranicza obraz do pojemności podanej przez urządzenie. Hasło
+układu. `--sha256` porównuje plik z sumą z manifestu artefaktów i akceptuje
+wielkie i małe litery w zapisie szesnastkowym. `--slot-size` ogranicza dane
+obrazu RP z pominięciem nagłówka kontenera albo cały BIN ESP-IDF do
+pojemności podanej przez urządzenie. Hasło
 pochodzi ze zmiennej wskazanej przez `--password-env`. Urządzenie z OTA bez
 hasła wymaga jawnego `--allow-empty-password`. Domyślne wartości `--port` i
 `--listen-port` to odpowiednio UDP/8266 i TCP/8266. Po zaakceptowaniu obrazu
@@ -304,16 +307,20 @@ etykietę i system plików. `--bootsel-volume <id>` przyjmuje punkt montowania,
 
 `jh bootsel validate --file firmware.uf2` sprawdza sygnatury bloków, rozmiary
 danych i kompletność numeracji, także dla scalonych obrazów OTA i bloku
-`absolute-ignore` RP2350. Wymaga też co najmniej jednego bloku dla głównej
-pamięci flash. Bloki z flagą `NOT_MAIN_FLASH` lub `FILE_CONTAINER` nie
-spełniają tego warunku. Domyślny limit wejścia to 128 MiB. Przy walidacji
+`absolute-ignore` RP2350. Wymaga danych dla głównej pamięci flash.
+Przy zliczaniu tych danych pomija bloki oznaczone `NOT_MAIN_FLASH`,
+`FILE_CONTAINER` lub RP2-ignore. Domyślny limit wejścia to 128 MiB. Przy walidacji
 i wgrywaniu większych plików można przekazać `--max-bytes`.
 
 `jh bootsel upload --file firmware.uf2` zapisuje sprawdzone bajty na jednym
 woluminie pod nazwą samego pliku i opróżnia bufory pliku przed zgłoszeniem
-sukcesu. Z opcją `--port <port>` zapamiętuje obecne woluminy, żąda BOOTSEL
-przez port przy 1200 bps i czeka do ośmiu sekund na nowy wolumin. Jawny wybór
-`--bootsel-volume` obejmuje także wolumin obecny przed resetem.
+sukcesu. Przed zamontowaniem lub zapisem sprawdza, czy obraz zawiera
+programowalną stronę 256 B z identyfikatorem rodziny wybranego układu.
+W RP2350 o przyjęciu dodatkowych identyfikatorów rodzin decyduje też tablica
+partycji bootloadera. Z opcją `--port <port>` narzędzie zapamiętuje obecne
+woluminy, żąda BOOTSEL przez port przy 1200 bps i czeka do ośmiu sekund na
+nowy wolumin. Jawny wybór `--bootsel-volume` obejmuje także wolumin obecny
+przed resetem.
 `--timeout-ms` określa czas oczekiwania: z portem musi być dodatni, a bez
 portu domyślne zero oznacza jednorazowe sprawdzenie woluminów.
 
@@ -329,6 +336,30 @@ i plik ROM-u `INFO_UF2.TXT`. Gdy płytka wymaga zamontowania, `jh` wywołuje
 `udisksctl` bez pytania o hasło. Jeśli sesja nie ma uprawnień, zamontuj
 płytkę i ponów wgrywanie. Przy util-linux starszym niż 2.37 `jh` odczytuje
 punkty montowania ze starszej kolumny `MOUNTPOINT` programu `lsblk`.
+
+## Artefakty firmware RP
+
+`jh artifact` przygotowuje pliki wynikowe na hoście. CMake wywołuje te
+polecenia po zlinkowaniu aplikacji RP i bootloadera.
+
+```sh
+scripts/jh artifact package-ota --file firmware.bin --output firmware.ota \
+  --target rp2040 --program-offset "$PROGRAM_OFFSET" --generation 1 \
+  --image-version 1.0.0
+scripts/jh artifact check-uf2-range --file application.uf2 \
+  --start "$FLASH_START" --end "$FLASH_END"
+scripts/jh artifact merge-uf2 --boot bootloader.uf2 \
+  --application application.uf2 --output firmware.uf2
+```
+
+`package-ota` przyjmuje BIN aplikacji do 32 MiB dla `rp2040`, `rp2350-arm`
+lub `rp2350-riscv`. Podaj przesunięcie programu z buildu w bajtach od początku
+flash. Polecenie zapisuje niepodpisany kontener OTA, który `jh ota upload`
+podpisuje przed wysłaniem. `check-uf2-range` wymaga pierwszej strony flash
+pod adresem `--start` i sprawdza, czy cały zapis mieści się poniżej `--end`.
+`merge-uf2` łączy obrazy w kolejności adresów i odrzuca sprzeczne nakładające
+się strony. Każdy wejściowy UF2 może mieć do 128 MiB. Układ flash opisuje
+[proces OTA](../../doc/pl/OTAWorkflow.md).
 
 ## Konfiguracja sprzętu
 
@@ -389,23 +420,43 @@ na stderr, a wynik polecenia trafia na stdout.
 ## Zapis danych w pamięci flash RP
 
 `jh firmware write` wgrywa surowy plik danych do flash układu RP w trybie
-BOOTSEL. Wybrany build CMake dostarcza `jh_flash_data.json` z nazwą pliku,
-adresem, pojemnością i rezerwacją końca flash. Mapa linkera określa koniec
-firmware i granice flash. Każdy sektor kasowany przez picotool musi mieścić
-się za firmware i przed zarezerwowanym obszarem. Próba `--dry-run` wypisuje
-polecenia picotool bez dostępu do USB.
+BOOTSEL. Wybierz build bez OTA. Mapa linkera wyznacza koniec firmware i obszar
+programu w pamięci flash. Każdy sektor kasowany przez picotool musi zmieścić
+się w tym obszarze, za firmware i przed zarezerwowanym końcem flash.
+`--dry-run` wypisuje planowane polecenia picotool bez dostępu do USB.
 
 ```sh
 scripts/jh firmware write --root . --project path/to/project \
   --assembly name --serial DEVICE_SERIAL --dry-run --json
 ```
 
-`--file` lub argument pozycyjny wskazuje inny plik danych. `--address` zmienia
-adres wgrywania, a `--no-reboot` pozostawia układ w BOOTSEL po weryfikacji.
 Bez `--assembly` polecenie sprawdza lokalne ustawienia projektu VS Code,
-a następnie manifest projektu.
+a następnie manifest projektu. Jeśli pasują zarówno Release, jak i Debug,
+wskaż przez `--build-dir` ukończony build używany na urządzeniu.
 W zarządzanym środowisku Windows przeszukuje drzewo CMake projektu pod
-skonfigurowanym `buildRoot`. Opcja `--build-dir` wskazuje inny ukończony build.
+skonfigurowanym `buildRoot`.
+
+Plik `jh_flash_data.json` w katalogu wybranego buildu definiuje poniższe
+ustawienia. Wartości liczbowe przyjmują całkowite liczby dziesiętne oraz
+ciągi z liczbami dziesiętnymi lub w zapisie `0x`.
+
+| Klucz | Znaczenie |
+| --- | --- |
+| `file` | Domyślny plik danych względem projektu. `--file` lub argument pozycyjny wskazuje plik względem bieżącego katalogu. |
+| `address` | Domyślny adres docelowy we flash. Opcja `--address` zmienia ten adres. |
+| `addressEnv` | Opcjonalna nazwa zmiennej środowiskowej, której niepusta wartość zastępuje `address`. Opcja `--address` ma pierwszeństwo. |
+| `flashSize` | Limit pojemności flash w bajtach. Opcja `--flash-size` zmienia limit w granicach fizycznej pojemności z mapy linkera. |
+| `reservedTailSize` | Minimalna rezerwa na końcu wybranej pojemności flash w bajtach. Opcja `--reserved-tail-size` może ją zwiększyć. |
+| `rebootEnv` | Opcjonalna nazwa zmiennej środowiskowej. Wartości `0`, `false`, `no` i `off` wyłączają restart niezależnie od wielkości liter i białych znaków na końcach. Opcje `--reboot` i `--no-reboot` mają pierwszeństwo. Domyślnie układ restartuje się po weryfikacji. |
+
+`--tool` wskazuje program po ścieżce lub nazwie w `PATH`. `--host-environment`
+wskazuje plik z programem w polu `tools.picotool`. Każda podana opcja musi
+wskazać działający program, a `--tool` ma pierwszeństwo. Gdy pominięto obie
+opcje, `jh` wyszukuje picotool automatycznie.
+W wyniku `--json` pole `deviceState` przyjmuje `unchanged` przed operacją na
+układzie, `bootsel` po udanym zapisie także wtedy, gdy weryfikacja się nie
+powiedzie, `running` po udanym restarcie i `unknown` po rozpoczętym zapisie
+lub restarcie zakończonym błędem.
 
 ## Kopia całego flash
 
@@ -428,10 +479,12 @@ Automatyczne wyszukiwanie sprawdza `project/.build`. Podaj `--build-dir`,
 gdy build leży gdzie indziej albo pasuje ich kilka, oraz `--variant` dla
 nazwanego wariantu. Build natywny musi odpowiadać projektowi i montażowi;
 build ESP sprawdza też zapisane sumy źródeł projektu. Podczas odczytu nie
-przebudowuj projektu i nie zmieniaj wybranego urządzenia. `--tool` wskazuje
-inny program odczytu, dla ESP jest to Python środowiska ESP-IDF. Bez tej
-opcji komenda korzysta z cache buildu, a samą nazwę programu wyszukuje
-w bezwzględnych katalogach PATH.
+przebudowuj projektu i nie zmieniaj wybranego urządzenia. `--tool` przyjmuje
+ścieżkę względną wobec katalogu wywołania, ścieżkę bezwzględną albo nazwę
+programu z `PATH`. Dla ESP podaj interpreter z wirtualnego środowiska
+ESP-IDF. Polecenie zachowuje dowiązania symboliczne w jego ścieżce.
+Bez `--tool` korzysta z cache buildu i szuka samej nazwy programu tylko
+w bezwzględnych katalogach `PATH`.
 
 Fizyczny zakres pochodzi z wybranego buildu. Build RP zapisuje w
 `firmware.map` symbole `__jh_flash_device_start` i `__jh_flash_device_size`,
@@ -1160,6 +1213,8 @@ Aby wgrać firmware, uruchom `jh esp flash --root <checkout> --project <katalog>
 co przy kompilacji. Polecenie sprawdza opublikowany manifest i zapisuje obrazy
 pod podanymi w nim adresami. Opcją `--sha256 <suma>` wskażesz konkretny
 manifest. `jh esp build --json` zwraca jego sumę w polu `manifestSha256`.
+Przed uruchomieniem `esptool` polecenie porównuje aktualny toolchain z zapisanym
+w manifeście i wymaga przebudowy w razie rozbieżności.
 `--require-available` odrzuca port, którego nie ma, a `--identity-json <json>`
 odrzuca też port o niepasującej tożsamości USB, tak jak `jh serial check`.
 Oba sprawdzenia działają tuż przed otwarciem portu przez `esptool`.

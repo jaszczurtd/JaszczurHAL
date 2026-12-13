@@ -232,6 +232,7 @@ bool esp_sdkconfig_defaults(jh_esp_t *e, jb_vector_t *paths);
 
 /* ---- Artifacts (jh_esp_artifacts.c) ---- */
 bool esp_collect_toolchain(jh_esp_t *e);
+bool esp_verify_toolchain(jh_esp_t *e);
 /* expected == NULL publishes a manifest; otherwise compare the regenerated
  * file bytes with the saved digest without changing the saved evidence. */
 bool esp_validate_artifacts(jh_esp_t *e, size_t *flash_images,

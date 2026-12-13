@@ -1022,14 +1022,14 @@ hal_status_t jh_esp_run(const jh_esp_options_t *options,
                               result->manifest_sha256))
     goto done;
   if (flash) {
+    stage = "verify-flash-toolchain";
+    if (!esp_verify_toolchain(&e))
+      goto done;
     stage = "idf-flash";
     if (!esp_flash(&e, expected))
       goto done;
     stage = "validate-flash-log";
     if (!esp_clean_log(&e, esp_join(&e, e.build_dir, JH_ESP_FLASH_LOG)))
-      goto done;
-    stage = "post-flash-toolchain-provenance";
-    if (!esp_collect_toolchain(&e))
       goto done;
     stage = "post-flash-artifact-validation";
     if (!esp_validate_artifacts(&e, &flash_images, expected,

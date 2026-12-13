@@ -104,7 +104,7 @@ jh_tool_target(jh_bootsel_platform)
 add_library(jh_device STATIC device/jh_firmware_build.c device/jh_firmware_read.c
   device/jh_firmware_upload.c
   device/jh_build_metadata.c device/jh_ota_discovery.c device/jh_ota_upload.c
-  device/jh_bootsel.c
+  device/jh_bootsel.c device/jh_rp_artifacts.c
   device/jh_serial_ports.c device/jh_serial_identity.c
   device/jh_monitor_ownership.c device/jh_monitor.c)
 target_include_directories(jh_device PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/device")
@@ -148,7 +148,7 @@ add_executable(jh src/main.c src/jh_cli_result.c src/jh_cli_json.c
   src/jh_cli_repository.c src/jh_cli_features.c src/jh_cli_boards.c
   src/jh_cli_config.c src/jh_cli_firmware.c src/jh_cli_firmware_write.c src/jh_cli_hardware.c
   src/jh_cli_library.c src/jh_cli_esp.c src/jh_cli_compile.c src/jh_cli_ota.c
-  src/jh_cli_serial.c src/jh_cli_bootsel.c)
+  src/jh_cli_serial.c src/jh_cli_bootsel.c src/jh_cli_artifact.c)
 target_link_libraries(jh PRIVATE jh_host jh_device jh_build)
 target_compile_features(jh PRIVATE c_std_11)
 jh_tool_target(jh)
@@ -179,7 +179,6 @@ if(BUILD_TESTING)
   add_test(NAME jh_schema COMMAND jh_schema_test)
   add_executable(jh_firmware_test tests/test_firmware.c)
   target_link_libraries(jh_firmware_test PRIVATE jh_device)
-  target_include_directories(jh_firmware_test PRIVATE "${_jh_hal_source_root}")
   jh_tool_target(jh_firmware_test)
   add_test(NAME jh_firmware COMMAND jh_firmware_test "${CMAKE_CURRENT_BINARY_DIR}"
     "$<TARGET_FILE:jh_firmware_test>" "$<TARGET_FILE:jh>")
@@ -199,6 +198,12 @@ if(BUILD_TESTING)
   target_include_directories(jh_test_support PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/tests")
   target_link_libraries(jh_test_support PUBLIC jb::host)
   jh_tool_target(jh_test_support)
+  add_executable(jh_rp_artifacts_test tests/test_rp_artifacts.c)
+  target_link_libraries(jh_rp_artifacts_test PRIVATE jh_files jh_test_support)
+  jh_tool_target(jh_rp_artifacts_test)
+  add_test(NAME jh_rp_artifacts COMMAND jh_rp_artifacts_test
+    "${CMAKE_CURRENT_BINARY_DIR}" "$<TARGET_FILE:jh>")
+  set_tests_properties(jh_rp_artifacts PROPERTIES LABELS "cli;memcheck" TIMEOUT 60)
   add_executable(jh_serial_test tests/test_serial.c)
   target_link_libraries(jh_serial_test PRIVATE jh_device jh_test_support)
   jh_tool_target(jh_serial_test)
@@ -213,7 +218,9 @@ if(BUILD_TESTING)
   endforeach()
   if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_link_options(jh_bootsel_platform_test PRIVATE
-      "LINKER:--wrap=stat" "LINKER:--wrap=__xstat" "LINKER:--wrap=statx")
+      "LINKER:--wrap=stat" "LINKER:--wrap=__xstat" "LINKER:--wrap=statx"
+      "LINKER:--wrap=fstat" "LINKER:--wrap=__fxstat" "LINKER:--wrap=fstatfs"
+      "LINKER:--wrap=fsync")
   endif()
   target_include_directories(jh_bootsel_test PRIVATE "${_jh_hal_source_root}")
   # Its own copy of jh_monitor_ownership.c redirects the reads of markers,
@@ -234,7 +241,7 @@ if(BUILD_TESTING)
   target_link_libraries(jh_monitor_core_test PRIVATE jh_device jh_test_support)
   jh_tool_target(jh_monitor_core_test)
   add_test(NAME jh_monitor_core COMMAND jh_monitor_core_test
-    "${CMAKE_CURRENT_BINARY_DIR}")
+    "${CMAKE_CURRENT_BINARY_DIR}" "$<TARGET_FILE:jh>")
   set_tests_properties(jh_monitor_core PROPERTIES LABELS memcheck TIMEOUT 60)
   find_package(Python3 REQUIRED COMPONENTS Interpreter)
   add_test(NAME jh_schema_compat COMMAND "${CMAKE_COMMAND}" -E env
@@ -328,7 +335,7 @@ if(BUILD_TESTING)
   include("${CMAKE_CURRENT_LIST_DIR}/../../cmake/jh_test_memory_limit.cmake")
   jh_limit_test_memory(jh_schema_test jh_firmware_test jh_settings_test jh_settings_probe
     jh_config_test jh_c_layer_test jh_clocks_test jh_cli_failures_test jh_hardware_test
-    jh_library_test jh_ota_discovery_test jh_ota_upload_test jh_serial_test
+    jh_library_test jh_ota_discovery_test jh_ota_upload_test jh_rp_artifacts_test jh_serial_test
     jh_monitor_test jh_monitor_core_test jh_bootsel_test jh_bootsel_platform_test)
   set_tests_properties(jh_schema jh_schema_compat jh_device_defaults jh_settings
     jh_settings_compat jh_config jh_c_layer jh_cli_failures jh_library_api PROPERTIES TIMEOUT 120)

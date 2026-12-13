@@ -729,9 +729,12 @@ static bool lock_wait_canceled(void *context) {
 
 /* esp-wait <root> <project> <output> <target> <board> <header>: jh esp build
  * of a project whose hal_project_config.h becomes the contents of header
- * while the build waits for the build lock this program holds. */
+ * while the build waits for the build lock this program holds.
+ * esp-wait-flash takes the same arguments with a destination and replacement
+ * file instead of board and header. Flash uses the model's default output. */
 static int esp_wait_fixture(char **argv) {
   static const jb_vector_t none = {0};
+  const bool flash = strcmp(argv[1], "esp-wait-flash") == 0;
   jb_string_t lock = {0}, config = {0}, log = {0};
   jb_file_data_t header = {0};
   lock_wait_t wait = {0};
@@ -744,7 +747,9 @@ static int esp_wait_fixture(char **argv) {
       jb_string_init(&config, jb_heap_allocator()) == HAL_OK &&
       jb_string_init(&log, jb_heap_allocator()) == HAL_OK &&
       jh_path_join(argv[4], ".jh-build.lock", &lock) == HAL_OK &&
-      jh_path_join(argv[3], "hal_project_config.h", &config) == HAL_OK &&
+      (flash ? jb_string_assign(&config, argv[6], strlen(argv[6]))
+             : jh_path_join(argv[3], "hal_project_config.h", &config)) ==
+          HAL_OK &&
       jh_path_join(argv[4], "esp-wait.log", &log) == HAL_OK &&
       jb_file_read(argv[7], 4096, &header) == HAL_OK &&
       jb_fs_mkdir(argv[4], true) == HAL_OK &&
@@ -761,16 +766,17 @@ static int esp_wait_fixture(char **argv) {
       wait.text = jb_string_data(&text);
       const jh_esp_options_t options = {.root = argv[2],
                                         .base = argv[2],
-                                        .action = JH_ESP_ACTION_BUILD,
+                                        .action = flash ? JH_ESP_ACTION_FLASH
+                                                        : JH_ESP_ACTION_BUILD,
                                         .project = argv[3],
                                         .target = argv[5],
-                                        .board = argv[6],
+                                        .board = flash ? "" : argv[6],
                                         .assembly = "",
                                         .name = "",
-                                        .output = argv[4],
+                                        .output = flash ? "" : argv[4],
                                         .variant = "",
                                         .idf_dir = "",
-                                        .port = "",
+                                        .port = flash ? "fixture-port" : "",
                                         .project_config = "",
                                         .sources = &none,
                                         .include_dirs = &none,
@@ -803,6 +809,9 @@ static int esp_wait_fixture(char **argv) {
  * staged in TMPDIR. As under idf.py flash, esptool runs in the build
  * directory, where it reads esptool.cfg, and receives ESPPORT and ESPBAUD. */
 static int fixture_esptool_write(int argc, char **argv) {
+  const char *marker = fixture_env("JH_TEST_ESP_FLASH_MARKER");
+  if (marker && !write_text(marker, "esptool write invoked\n"))
+    return 2;
   if (!esp_is_file("sdkconfig"))
     return 5;
   if (strcmp(argv[1], "-m") != 0) {
@@ -873,9 +882,10 @@ static int run_fixture(int argc, char **argv) {
     if (argc == 2 && strcmp(argv[1], "--version") == 0) {
       if (strstr(name, "-gcc") != NULL)
         puts("xtensa-esp-elf-gcc fixture esp-1.2");
-      else if (strncmp(name, "ninja", 5) == 0)
-        puts("1.11.2");
-      else
+      else if (strncmp(name, "ninja", 5) == 0) {
+        const char *version = fixture_env("JH_TEST_NINJA_VERSION");
+        puts(version != NULL ? version : "1.11.2");
+      } else
         puts("Python 3.12.3");
       return 0;
     }
@@ -883,7 +893,8 @@ static int run_fixture(int argc, char **argv) {
       return fixture_esptool_write(argc, argv);
     if (argc == 4 && strcmp(argv[1], "-m") == 0 &&
         strcmp(argv[2], "esptool") == 0) {
-      puts("esptool v5.0.0");
+      const char *version = fixture_env("JH_TEST_ESPTOOL_VERSION");
+      printf("esptool v%s\n", version != NULL ? version : "5.0.0");
       return 0;
     }
     if (argc == 4 && strcmp(argv[1], "-c") == 0 &&
@@ -910,7 +921,8 @@ static int run_fixture(int argc, char **argv) {
       return 0;
     }
   }
-  if (argc == 8 && strcmp(argv[1], "esp-wait") == 0)
+  if (argc == 8 && (strcmp(argv[1], "esp-wait") == 0 ||
+                    strcmp(argv[1], "esp-wait-flash") == 0))
     return esp_wait_fixture(argv);
   if (argc >= 7 && strncmp(argv[1], "esp-", 4) == 0)
     return esp_fixture(argc, argv);

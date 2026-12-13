@@ -831,8 +831,8 @@ If discovery or upload fails, check these in order:
    UDP port, password environment variable name, and artifact paths.
 2. The firmware was built with `HAL_ENABLE_OTA`; `firmware.ota` and the merged
    `firmware.uf2` exist below the resolved `buildDir`.
-   For RP2040, every touched sector before the final UF2 page must contain all
-   sixteen 256-byte pages; `test_rp_ota_artifacts` enforces this layout.
+   For RP2040, `jh artifact merge-uf2` fills missing pages of touched sectors
+   before the final programmable UF2 page.
 3. Firmware has joined WiFi, `hal_ota_begin()` returned true, and
    `hal_ota_handle()` continues to run.
 4. Firmware and host use the same port, hostname, and exact password bytes.

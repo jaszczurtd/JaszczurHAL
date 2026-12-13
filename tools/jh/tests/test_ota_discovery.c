@@ -5,6 +5,8 @@
 #include <string.h>
 
 static unsigned failures;
+static const char named_device[] = "alpha \xc5\xbc"
+                                   "uraw";
 
 static void expect(bool condition, const char *description) {
   if (!condition) {
@@ -24,11 +26,38 @@ static void test_parser(void) {
              parsed.generation == 0 && parsed.boot_mode == 4,
          "preserve response fields");
 
+  static const char spaced[] = "JHOTA 1 sala  \xc5\xbc"
+                               "urawia rp2040 8266 1024 5 1";
+  expect(jh_ota_discovery_parse(spaced, sizeof spaced - 1, &parsed) &&
+             strcmp(parsed.names, "sala  \xc5\xbc"
+                                  "urawia") == 0 &&
+             strcmp(parsed.names + parsed.target_offset, "rp2040") == 0 &&
+             parsed.slot_size == 1024u,
+         "preserve UTF-8 and repeated spaces inside the hostname");
+
+  static const char prefix[] = "JHOTA 1 ";
+  static const char suffix[] = " rp2040 8266 1024 5 1";
+  char largest[JH_OTA_DISCOVERY_PAYLOAD_MAX + 1u];
+  const size_t name_length =
+      sizeof largest - sizeof prefix - sizeof suffix + 1u;
+  memcpy(largest, prefix, sizeof prefix - 1u);
+  memset(largest + sizeof prefix - 1u, 'n', name_length);
+  memcpy(largest + sizeof prefix - 1u + name_length, suffix, sizeof suffix);
+  expect(jh_ota_discovery_parse(largest, sizeof largest - 1u, &parsed) &&
+             parsed.target_offset == name_length + 1u,
+         "parse a reply at the exact datagram limit");
+  largest[sizeof largest - 1u] = '\n';
+  expect(!jh_ota_discovery_parse(largest, sizeof largest, &parsed),
+         "reject a reply above the datagram limit");
+
   static const char *const invalid[] = {
       "JHOTA DISCOVER 1", /* The host's own broadcast query. */
       " JHOTA 1 node rp2040 8266 1024 5 1",
       "JHOTA 2 node rp2040 8266 1024 5 1",
       "JHOTA  1 node rp2040 8266 1024 5 1",
+      "JHOTA 1  rp2040 8266 1024 5 1",
+      "JHOTA 1 node rp2040 8266  1024 5 1",
+      "JHOTA 1 node rp2040 8266 1024 5",
       "JHOTA 1 node rp2040 08266 1024 5 1",
       "JHOTA 1 node rp2040 65536 1024 5 1",
       "JHOTA 1 node rp2040 0 1024 5 1",
@@ -38,6 +67,11 @@ static void test_parser(void) {
       "JHOTA 1 node rp2040 8266 1024 5 5",
       "JHOTA 1 node rp2040 8266 1024 5 1\r",
       "JHOTA 1 no\033de rp2040 8266 1024 5 1",
+      "JHOTA 1 no\xc2\x85"
+      "de rp2040 8266 1024 5 1",
+      "JHOTA 1 no\xc5"
+      "de rp2040 8266 1024 5 1",
+      "JHOTA 1 node rp\xc5\xbc 8266 1024 5 1",
       "JHOTA 1 node rp2040 8266 1024 5 1 "};
   for (size_t i = 0; i < COUNTOF(invalid); ++i)
     expect(!jh_ota_discovery_parse(invalid[i], strlen(invalid[i]), &parsed),
@@ -81,7 +115,8 @@ static bool answer_query(void *user) {
          "send an oversized datagram before the valid answers");
   static const char *const responses[] = {
       "JHOTA 1 zeta rp2040 8266 1024 1 1",
-      "JHOTA 1 alpha esp32s3 8267 2048 4 0\n",
+      "JHOTA 1 alpha \xc5\xbc"
+      "uraw esp32s3 8267 2048 4 0\n",
       "JHOTA 1 zeta rp2040 8266 1024 2 0\r\n"};
   for (size_t i = 0; i < COUNTOF(responses); ++i)
     expect(hal_udp_socket_sendto_ex(server->socket, responses[i],
@@ -134,8 +169,9 @@ static void test_discover(void) {
             jb_vector_const_at(&devices, 0);
         const jh_ota_discovered_device_t *last =
             jb_vector_const_at(&devices, 1);
-        expect(strcmp(first->names, "alpha") == 0 && first->port == 8267u &&
-                   strcmp(last->names, "zeta") == 0 && last->generation == 2u &&
+        expect(strcmp(first->names, named_device) == 0 &&
+                   first->port == 8267u && strcmp(last->names, "zeta") == 0 &&
+                   last->generation == 2u &&
                    strcmp(last->address, "127.0.0.1") == 0,
                "sort replies and keep the latest reply for each device");
       }

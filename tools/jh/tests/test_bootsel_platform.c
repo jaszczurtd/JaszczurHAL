@@ -11,7 +11,10 @@
 #ifdef __linux__
 #include <errno.h>
 #include <fcntl.h>
+#include <linux/magic.h>
+#include <linux/msdos_fs.h>
 #include <sys/stat.h>
+#include <sys/vfs.h>
 #include <unistd.h>
 #elif defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
@@ -72,6 +75,11 @@ static void reused_volume_identity(void) {
   now->mount_id++;
   expect(jh_bootsel_current(&live, initial, "mount") == NULL,
          "reused automount path");
+  now->mount_id = initial->mount_id;
+  initial->chip = JH_BOOTSEL_CHIP_RP2040;
+  now->chip = JH_BOOTSEL_CHIP_RP2350;
+  expect(jh_bootsel_current(&live, initial, "mount") == NULL,
+         "changed chip makes the final volume incompatible");
 #elif defined(_WIN32)
   expect(jh_bootsel_current(&live, initial, "drive") == now,
          "Windows FAT serial zero is a valid identity");
@@ -87,10 +95,10 @@ static void reused_volume_identity(void) {
 }
 
 #ifdef __linux__
-/* Only the fixture's fictitious device node is substituted. Mount IDs, the
- * automounter directory, process capture, and the final rescan are real. */
+/* Substitute the fictitious block device and selected FAT root. Mount IDs,
+ * the automounter directory, process capture, and the final rescan are real. */
 static const char fixture_node[] = "/dev/jh-test-simulated-rp2350";
-static struct stat block_stat;
+static struct stat block_stat, fat_root;
 static bool legacy_mount_ids;
 int __wrap_stat(const char *path, struct stat *info) {
   if (block_stat.st_ino && strcmp(path, fixture_node) == 0) {
@@ -104,6 +112,54 @@ int __wrap_stat(const char *path, struct stat *info) {
 int __wrap___xstat(int version, const char *path, struct stat *info) {
   (void)version;
   return __wrap_stat(path, info);
+}
+
+static bool is_fixture_fat_root(const struct stat *info) {
+  return fat_root.st_ino && fat_root.st_ino == info->st_ino &&
+         fat_root.st_dev == info->st_dev;
+}
+
+int __wrap_fstat(int fd, struct stat *info) {
+  const int status = fstatat(fd, "", info, AT_EMPTY_PATH);
+  if (status == 0 && is_fixture_fat_root(info))
+    info->st_ino = MSDOS_ROOT_INO;
+  return status;
+}
+
+int __wrap___fxstat(int version, int fd, struct stat *info) {
+  (void)version;
+  return __wrap_fstat(fd, info);
+}
+
+int __real_fstatfs(int fd, struct statfs *info);
+int __wrap_fstatfs(int fd, struct statfs *info) {
+  const int status = __real_fstatfs(fd, info);
+  struct stat directory;
+  if (status == 0 && fstatat(fd, "", &directory, AT_EMPTY_PATH) == 0 &&
+      is_fixture_fat_root(&directory))
+    info->f_type = MSDOS_SUPER_MAGIC;
+  return status;
+}
+
+typedef enum { SYNC_NONE, SYNC_FILE, SYNC_ROOT } sync_failure_t;
+static sync_failure_t sync_failure;
+static unsigned file_syncs, root_syncs;
+
+int __real_fsync(int fd);
+int __wrap_fsync(int fd) {
+  struct stat info;
+  if (fstatat(fd, "", &info, AT_EMPTY_PATH) == 0) {
+    const bool directory = S_ISDIR(info.st_mode);
+    if (directory)
+      ++root_syncs;
+    else
+      ++file_syncs;
+    if (sync_failure == (directory ? SYNC_ROOT : SYNC_FILE)) {
+      errno = EIO;
+      return -1;
+    }
+  }
+  return __real_fsync(fd);
 }
 #ifdef STATX_MNT_ID
 int __real_statx(int fd, const char *path, int flags, unsigned mask,
@@ -187,6 +243,55 @@ static bool install_lsblk(const char *directory, jb_string_t *executable) {
          setenv("PATH", directory, 1) == 0;
 }
 
+static bool write_marker(int root, const char *name, const char *text) {
+  const int file = openat(root, name, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+  if (file < 0)
+    return false;
+  const size_t size = strlen(text);
+  const ssize_t written = write(file, text, size);
+  return close(file) == 0 && written == (ssize_t)size;
+}
+
+static bool missing_copy(const jh_bootsel_volume_t *v, const char *mount,
+                         int root) {
+  return jh_bootsel_copy(NULL, v, mount, "checked.uf2", payload,
+                         sizeof payload) == HAL_ENOENT &&
+         faccessat(root, "checked.uf2", F_OK, 0) != 0;
+}
+
+static void linux_mount_info(const jh_bootsel_volume_t *v, const char *mount) {
+  const char marker[] = "INFO_UF2.TXT";
+  const char valid[] = "UF2 Bootloader v3.0\r\nBoard-ID: RPI-RP2\r\n";
+  const int root = open(mount, O_RDONLY | O_DIRECTORY);
+  if (!expect(root >= 0, "open a synthetic automount root"))
+    return;
+  struct stat identity;
+  if (expect(fstat(root, &identity) == 0, "simulate FAT on just this mount")) {
+    fat_root = identity;
+    expect(missing_copy(v, mount, root),
+           "mount-only copy requires INFO_UF2.TXT");
+    expect(write_marker(root, marker, "XUF2 Bootloader") &&
+               missing_copy(v, mount, root),
+           "reject a bootloader prefix away from the start of INFO_UF2.TXT");
+    expect(write_marker(root, marker, "UF2 Bootloade") &&
+               missing_copy(v, mount, root),
+           "reject a truncated INFO_UF2.TXT");
+    expect(unlinkat(root, marker, 0) == 0 &&
+               write_marker(root, "valid-info", valid) &&
+               symlinkat("valid-info", root, marker) == 0 &&
+               missing_copy(v, mount, root),
+           "do not follow an INFO_UF2.TXT symlink");
+    expect(unlinkat(root, marker, 0) == 0 &&
+               renameat(root, "valid-info", root, marker) == 0 &&
+               jh_bootsel_copy(NULL, v, mount, "checked.uf2", payload,
+                               sizeof payload) == HAL_OK &&
+               faccessat(root, "checked.uf2", F_OK, 0) == 0,
+           "accept the ROM marker through the selected FAT root");
+  }
+  fat_root.st_ino = 0;
+  close(root);
+}
+
 static void linux_discovery(const char *directory) {
   const char json[] = "{\"blockdevices\":[{\"path\":\"/dev/jh-test-absent\","
                       "\"label\":\"RP2350\",\"fstype\":\"vfat\","
@@ -268,6 +373,9 @@ static void linux_discovery(const char *directory) {
       expect(jh_bootsel_copy(NULL, v, jb_string_data(&mount), "never.uf2",
                              payload, sizeof payload) == HAL_ENOENT,
              "write refuses a mount-only directory on the host filesystem");
+      expect(v->chip == JH_BOOTSEL_CHIP_RP2040 && !jb_string_size(&v->label),
+             "infer the chip from the automount name without a block label");
+      linux_mount_info(v, jb_string_data(&mount));
     }
   }
   jh_bootsel_volumes_destroy(&records);
@@ -451,10 +559,29 @@ static void linux_copy(const char *directory) {
                                    "image.uf2", longer,
                                    sizeof longer) == HAL_OK,
          "create a longer existing UF2");
+  file_syncs = root_syncs = 0;
   expect(jh_bootsel_linux_write_at(NULL, root, (uint64_t)info.st_dev, 0,
                                    "image.uf2", payload,
-                                   sizeof payload) == HAL_OK,
+                                   sizeof payload) == HAL_OK &&
+             file_syncs == 1 && root_syncs == 1,
          "write and flush validated image");
+  static const struct {
+    sync_failure_t failure;
+    unsigned root_calls;
+    const char *message;
+  } sync_errors[] = {
+      {SYNC_FILE, 0, "a file fsync failure prevents transfer success"},
+      {SYNC_ROOT, 1, "a directory fsync failure prevents transfer success"}};
+  for (size_t i = 0; i < COUNTOF(sync_errors); ++i) {
+    file_syncs = root_syncs = 0;
+    sync_failure = sync_errors[i].failure;
+    expect(jh_bootsel_linux_write_at(NULL, root, (uint64_t)info.st_dev, 0,
+                                     "sync.uf2", payload,
+                                     sizeof payload) == HAL_EIO &&
+               file_syncs == 1 && root_syncs == sync_errors[i].root_calls,
+           sync_errors[i].message);
+  }
+  sync_failure = SYNC_NONE;
   struct stat kept;
   for (cancel_at = 2; cancel_at <= 3; ++cancel_at) {
     cancel_checks = 0;

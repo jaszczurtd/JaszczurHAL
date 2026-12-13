@@ -18,6 +18,7 @@ else()
 endif()
 
 include("${JH_ROOT}/cmake/jh_rp_sdk_support.cmake")
+include("${JH_ROOT}/cmake/jh_project_config.cmake")
 jh_rp_check_pico_sdk_version()
 jh_rp_remove_stale_flash_region()
 jh_rp_import_picotool()
@@ -376,7 +377,7 @@ elseif(_jh_pico_board_has_cyw43)
     jh_target_enable_cyw43_driver(JaszczurHAL)
 endif()
 
-function(jh_add_rp_ota_boot_target BOOT_TARGET)
+function(jh_add_rp_ota_boot_target BOOT_TARGET ARTIFACT_TOOL)
     jh_jhbase_sha256_sources(_jh_boot_sha256_sources)
     add_executable("${BOOT_TARGET}"
         "${SRC}/hal/impl/rp2040/ota/rp_ota_boot.cpp"
@@ -424,7 +425,8 @@ function(jh_add_rp_ota_boot_target BOOT_TARGET)
     pico_enable_stdio_uart("${BOOT_TARGET}" 0)
     pico_enable_stdio_usb("${BOOT_TARGET}" 0)
     pico_add_extra_outputs("${BOOT_TARGET}")
-    jh_rp_check_flash_range("${BOOT_TARGET}" 0 "${_jh_rp_ota_boot_size}")
+    jh_rp_check_flash_range("${BOOT_TARGET}" 0 "${_jh_rp_ota_boot_size}"
+        "${ARTIFACT_TOOL}")
 endfunction()
 
 # jh_rp_apply_ram_code(<target> [<ram source>...]): run the code of the given
@@ -510,13 +512,15 @@ function(jh_add_rp_pico_firmware TARGET_NAME)
     # already carries the offset OTA application's absolute flash addresses.
     pico_add_extra_outputs("${TARGET_NAME}")
     if(_jh_rp_reserved_flash)
+        jh_project_config_tool(_jh_artifact_tool "${JH_ROOT}"
+            "${CMAKE_CURRENT_BINARY_DIR}")
         jh_rp_check_flash_range("${TARGET_NAME}"
-            "${_jh_rp_program_offset}" "${_jh_rp_firmware_flash_size}")
+            "${_jh_rp_program_offset}" "${_jh_rp_firmware_flash_size}"
+            "${_jh_artifact_tool}")
     endif()
     if(_jh_rp_ota)
-        find_package(Python3 REQUIRED COMPONENTS Interpreter)
         set(_jh_boot_target "${TARGET_NAME}_ota_boot")
-        jh_add_rp_ota_boot_target("${_jh_boot_target}")
+        jh_add_rp_ota_boot_target("${_jh_boot_target}" "${_jh_artifact_tool}")
         add_dependencies("${TARGET_NAME}" "${_jh_boot_target}")
         if(NOT DEFINED JH_OTA_GENERATION)
             set(JH_OTA_GENERATION 1)
@@ -527,18 +531,14 @@ function(jh_add_rp_pico_firmware TARGET_NAME)
         # Names relative to the binary directory the post-build steps run
         # in: on Windows they share one cmd.exe line with the link.
         add_custom_command(TARGET "${TARGET_NAME}" POST_BUILD
-            COMMAND "${Python3_EXECUTABLE}"
-                "${JH_ROOT}/scripts/rp_ota_artifacts.py"
-                package
-                --binary "${TARGET_NAME}.bin"
+            COMMAND "${_jh_artifact_tool}" artifact package-ota
+                --file "${TARGET_NAME}.bin"
                 --output "${TARGET_NAME}.ota"
                 --target "${JH_RP_TARGET_NAME}"
                 --program-offset "${_jh_rp_program_offset}"
                 --generation "${JH_OTA_GENERATION}"
-                --version "${JH_OTA_VERSION}"
-            COMMAND "${Python3_EXECUTABLE}"
-                "${JH_ROOT}/scripts/rp_ota_artifacts.py"
-                merge-uf2
+                "--image-version=${JH_OTA_VERSION}"
+            COMMAND "${_jh_artifact_tool}" artifact merge-uf2
                 --boot "${_jh_boot_target}.uf2"
                 --application "${TARGET_NAME}.uf2"
                 --output "${TARGET_NAME}.uf2"

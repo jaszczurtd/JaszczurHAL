@@ -2,6 +2,7 @@
 #include "hal/network/hal_udp.h"
 #include "hal/system/hal_system.h"
 #include <jb/array.h>
+#include <jb/utf8.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -25,6 +26,19 @@ static bool decimal(const char *text, uint32_t limit, uint32_t *value) {
   return true;
 }
 
+static bool hostname_valid(const char *text, size_t length) {
+  for (size_t offset = 0; offset < length;) {
+    uint32_t scalar;
+    size_t width;
+    if (jb_utf8_decode(text + offset, length - offset, &scalar, &width) !=
+            HAL_OK ||
+        scalar < 0x20u || (scalar >= 0x7fu && scalar <= 0x9fu))
+      return false;
+    offset += width;
+  }
+  return length != 0;
+}
+
 bool jh_ota_discovery_parse(const char *payload, size_t length,
                             jh_ota_discovered_device_t *device) {
   if (length == 0 || length > JH_OTA_DISCOVERY_PAYLOAD_MAX)
@@ -34,36 +48,43 @@ bool jh_ota_discovery_parse(const char *payload, size_t length,
     if (length > 0 && payload[length - 1] == '\r')
       --length;
   }
-  if (length == 0)
-    return false;
-  char line[JH_OTA_DISCOVERY_PAYLOAD_MAX + 1u];
-  const char *fields[8] = {line};
-  size_t count = 1u;
-  for (size_t i = 0; i < length; ++i) {
-    const unsigned char c = (unsigned char)payload[i];
-    if (c < 0x20u || c > 0x7eu)
-      return false;
-    line[i] = (char)c;
-    if (c == ' ') {
-      if (count == COUNTOF(fields) || i == 0 || i + 1 == length ||
-          payload[i - 1] == ' ')
-        return false;
-      line[i] = '\0';
-      fields[count++] = &line[i + 1];
-    }
-  }
-  line[length] = '\0';
-  uint32_t port, slot, generation, mode;
-  if (count != COUNTOF(fields) || strcmp(fields[0], "JHOTA") != 0 ||
-      strcmp(fields[1], "1") != 0 || !decimal(fields[4], UINT16_MAX, &port) ||
-      port == 0 || !decimal(fields[5], UINT32_MAX, &slot) || slot == 0 ||
-      !decimal(fields[6], UINT32_MAX, &generation) ||
-      !decimal(fields[7], 4u, &mode))
+  static const char prefix[] = "JHOTA 1 ";
+  const size_t hostname_start = sizeof prefix - 1u;
+  if (length <= hostname_start || memcmp(payload, prefix, hostname_start) != 0)
     return false;
 
-  const size_t host_bytes = strlen(fields[2]) + 1u;
-  memcpy(device->names, fields[2], host_bytes);
-  memcpy(device->names + host_bytes, fields[3], strlen(fields[3]) + 1u);
+  char line[JH_OTA_DISCOVERY_PAYLOAD_MAX + 1u];
+  memcpy(line, payload, length);
+  line[length] = '\0';
+  /* Firmware emits the hostname verbatim. Read the five space-delimited
+   * ASCII fields from the right so spaces inside the hostname survive. */
+  const char *fields[5];
+  size_t cursor = length;
+  for (size_t field = COUNTOF(fields); field > 0; --field) {
+    const size_t end = cursor;
+    while (cursor > hostname_start && line[cursor - 1u] != ' ') {
+      const unsigned char byte = (unsigned char)line[--cursor];
+      if (byte < 0x21u || byte > 0x7eu)
+        return false;
+    }
+    if (cursor == hostname_start || cursor == end)
+      return false;
+    fields[field - 1u] = line + cursor;
+    line[--cursor] = '\0';
+  }
+  const char *hostname = line + hostname_start;
+  const size_t hostname_length = cursor - hostname_start;
+  uint32_t port, slot, generation, mode;
+  if (!decimal(fields[1], UINT16_MAX, &port) || port == 0 ||
+      !decimal(fields[2], UINT32_MAX, &slot) || slot == 0 ||
+      !decimal(fields[3], UINT32_MAX, &generation) ||
+      !decimal(fields[4], 4u, &mode) ||
+      !hostname_valid(hostname, hostname_length))
+    return false;
+
+  const size_t host_bytes = hostname_length + 1u;
+  memcpy(device->names, hostname, host_bytes);
+  memcpy(device->names + host_bytes, fields[0], strlen(fields[0]) + 1u);
   device->target_offset = host_bytes;
   device->port = (uint16_t)port;
   device->slot_size = slot;

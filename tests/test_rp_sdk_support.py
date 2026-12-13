@@ -26,7 +26,7 @@ from repo_root import repo_root  # noqa: E402
 ROOT = repo_root(sys.argv, __file__)
 sys.path.insert(0, str(ROOT / "scripts"))
 import component_manager  # noqa: E402
-import rp_ota_artifacts  # noqa: E402
+from project_config import run_jh  # noqa: E402
 
 CMAKE = shutil.which("cmake") or "cmake"
 SUPPORT_MODULE = ROOT / "cmake" / "jh_rp_sdk_support.cmake"
@@ -314,7 +314,11 @@ class RpSdkSupportTests(unittest.TestCase):
                     check=False,
                 )
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-                rp_ota_artifacts.check_range(uf2, 0x10004000, 0x10004100)
+                status, result = run_jh([
+                    "artifact", "check-uf2-range", "--file", str(uf2),
+                    "--start", "0x10004000", "--end", "0x10004100",
+                ])
+                self.assertEqual(status, 0, result)
 
     # The RISC-V toolchain pin lives in jhbase, shared by both gates; HAL pins
     # the Pico SDK, which must still find and accept that compiler.

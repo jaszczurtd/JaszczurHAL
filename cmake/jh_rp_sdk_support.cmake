@@ -115,20 +115,18 @@ function(jh_rp_set_flash_region TARGET_NAME OFFSET LENGTH)
         FILES pico_flash_region.ld)
 endfunction()
 
-# jh_rp_check_flash_range(TARGET OFFSET LENGTH)
+# jh_rp_check_flash_range(TARGET OFFSET LENGTH TOOL)
 # Fail the build when the target's UF2 does not start at the region origin or
 # leaves the region, i.e. when the region override did not reach the linker.
 # The UF2 is named relative to the binary directory the post-build steps run
 # in, which keeps the Windows cmd.exe line of link and post-build steps short.
-function(jh_rp_check_flash_range TARGET_NAME OFFSET LENGTH)
-    find_package(Python3 REQUIRED COMPONENTS Interpreter)
+function(jh_rp_check_flash_range TARGET_NAME OFFSET LENGTH TOOL)
     math(EXPR _jh_start "0x10000000 + ${OFFSET}" OUTPUT_FORMAT HEXADECIMAL)
     math(EXPR _jh_end "0x10000000 + ${OFFSET} + ${LENGTH}" OUTPUT_FORMAT HEXADECIMAL)
+    set_property(TARGET "${TARGET_NAME}" APPEND PROPERTY LINK_DEPENDS "${TOOL}")
     add_custom_command(TARGET "${TARGET_NAME}" POST_BUILD
-        COMMAND "${Python3_EXECUTABLE}"
-            "${JH_ROOT}/scripts/rp_ota_artifacts.py"
-            check-range
-            --uf2 "${TARGET_NAME}.uf2"
+        COMMAND "${TOOL}" artifact check-uf2-range
+            --file "${TARGET_NAME}.uf2"
             --start "${_jh_start}"
             --end "${_jh_end}"
         VERBATIM)

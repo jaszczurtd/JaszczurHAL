@@ -15,7 +15,7 @@ typedef struct {
 } option_spec_t;
 static const option_spec_t options[] = {
     {"file", "<path>",
-     "Read this JSON file (feature resolve: the requests with their sources; "
+     "Read an input file (feature resolve: the requests with their sources; "
      "board config: the values an assembly owns)"},
     {"schema", "<path>", "Validate with this local schema (json validate)"},
     {"pointer", "<path>", "Select a plain RFC 6901 pointer (default: root)"},
@@ -96,7 +96,7 @@ static const option_spec_t options[] = {
     {"interface", "<script>", "OpenOCD probe interface configuration"},
     {"target-config", "<script>", "OpenOCD target configuration"},
     {"address", "<number>",
-     "Flash start address, decimal or 0x; requires --size"},
+     "Flash start address, decimal or 0x (firmware read also requires --size)"},
     {"size", "<number>",
      "Bytes to read inside the build map; requires --address"},
     {"reset", NULL, "Allow resetting the selected device for flash read"},
@@ -169,7 +169,7 @@ static const option_spec_t options[] = {
     {"allow-empty-password", NULL,
      "Authorize an OTA upload with an empty password"},
     {"slot-size", "<bytes>",
-     "Maximum OTA image length advertised by the device"},
+     "OTA payload capacity advertised by the device (excluding the RP header)"},
     {"sha256", "<hex>",
      "Expected SHA-256 of the OTA input file or ESP flash manifest"},
     {"mode", "<pico|probe|esp|any>",
@@ -185,6 +185,13 @@ static const option_spec_t options[] = {
     {"verified", NULL, "List only verified ports in order of match score"},
     {"require-available", NULL, "Require the selected serial port to exist"},
     {"verbose", NULL, "Set the verbose flag of the project (compile)"},
+    {"boot", "<uf2>", "Bootloader image to merge"},
+    {"application", "<uf2>", "Application image to merge"},
+    {"start", "<address>", "First flash address of the UF2 region"},
+    {"end", "<address>", "Exclusive end of the UF2 region"},
+    {"program-offset", "<bytes>", "Flash offset of the OTA program slot"},
+    {"generation", "<number>", "Generation of the unsigned OTA image"},
+    {"image-version", "<text>", "Version text of the unsigned OTA image"},
     {"json", NULL, "Write a versioned JSON result on stdout"},
     {"json-version", "<major>",
      "Require a supported JSON result major version (1)"},
@@ -431,6 +438,19 @@ static const jh_command_spec_t commands[] = {
      "monitor",
      {opt_port, opt_project, opt_baud, opt_mode, opt_lock_policy,
       opt_follow_identity, opt_identity_token, opt_identity_json, opt_count}},
+    {"artifact",
+     "package-ota",
+     "artifact.package-ota",
+     {opt_file, opt_output, opt_target, opt_program_offset, opt_generation,
+      opt_image_version, opt_count}},
+    {"artifact",
+     "merge-uf2",
+     "artifact.merge-uf2",
+     {opt_boot, opt_application, opt_output, opt_count}},
+    {"artifact",
+     "check-uf2-range",
+     "artifact.check-uf2-range",
+     {opt_file, opt_start, opt_end, opt_count}},
 };
 
 static const char usage[] =
@@ -497,6 +517,13 @@ static const char usage[] =
     " [--dry-run | --configure-only] [--compile-db | --neutral-identity]"
     " [--uf2-copy <dir>] [--ota-copy <dir>] [options]\n\n";
 static const char device_usage[] =
+    "       jh artifact package-ota --file <bin> --output <ota> --target <id>\n"
+    "          --program-offset <bytes> --generation <number> --image-version "
+    "<text>\n"
+    "       jh artifact merge-uf2 --boot <uf2> --application <uf2> --output "
+    "<uf2>\n"
+    "       jh artifact check-uf2-range --file <uf2> --start <address> --end "
+    "<address>\n"
     "       jh ota discover [--host <name|IPv4>] [--port <port>]\n"
     "          [--listen-port <port>] [--timeout-ms <count>] [--json]\n"
     "       jh ota upload --file <path> --target <id> --host <name|IPv4>\n"
@@ -836,6 +863,10 @@ static int dispatch(jh_cli_t *ctx, size_t argc, const char *const *argv) {
     return jh_cli_bootsel_upload(ctx);
   case cmd_monitor:
     return jh_cli_monitor(ctx);
+  case cmd_artifact_package_ota:
+  case cmd_artifact_merge_uf2:
+  case cmd_artifact_check_uf2_range:
+    return jh_cli_artifact(ctx, (jh_command_id_t)(ctx->command - commands));
   }
   (void)jh_cli_require(ctx, HAL_EINTERNAL, 3, "unexpected failure");
   return 0;
@@ -891,7 +922,8 @@ static int report_failure(jh_cli_t *ctx) {
     jh_result_text(ctx, "status", hal_status_to_string(error.status));
     jh_result_string(ctx, "message", jh_string_span(&error.message));
     if (ctx->command == &commands[cmd_firmware] ||
-        ctx->command == &commands[cmd_firmware_upload])
+        ctx->command == &commands[cmd_firmware_upload] ||
+        ctx->command == &commands[cmd_firmware_write])
       jh_result_text(ctx, "deviceState",
                      ctx->device_state ? ctx->device_state : "unchanged");
     if (ctx->command == &commands[cmd_firmware])

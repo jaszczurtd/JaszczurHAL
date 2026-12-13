@@ -17,9 +17,9 @@ extern "C" {
 #define JH_BOOTSEL_MAX_BYTES (128u * 1024u * 1024u)
 
 /** Read and validate a complete UF2 with at least one block for main flash.
- * Blocks marked NOT_MAIN_FLASH or FILE_CONTAINER do not count. On success
- * the caller owns the exact
- * bytes checked and frees them with jb_file_release. */
+ * Blocks marked NOT_MAIN_FLASH, FILE_CONTAINER or RP2-ignore do not count.
+ * On success the caller owns the exact bytes checked and frees them with
+ * jb_file_release. */
 hal_status_t jh_bootsel_image(const char *file, size_t max_bytes,
                               jb_file_data_t *image, jh_failure_t *failure);
 
@@ -82,8 +82,9 @@ typedef struct {
 
 /** Validate the options, the UF2 and its destination name (the final
  * component of file, see jh_bootsel_filename) before opening a port or
- * mounting a drive. A copy requires one candidate. destination is an
- * initialized string, bytes is assigned after a successful durable copy. */
+ * mounting a drive. A copy to a known chip requires a candidate with a
+ * matching tagged 256-byte page. destination is an initialized string,
+ * bytes is assigned after a successful durable copy. */
 hal_status_t jh_bootsel_upload(const jh_bootsel_host_t *host,
                                const jh_bootsel_options_t *options,
                                jb_string_t *destination, size_t *bytes,

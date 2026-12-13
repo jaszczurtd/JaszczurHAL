@@ -32,6 +32,11 @@ hal_status_t jh_bootsel_add(jb_vector_t *records, const char *path,
                             const char *mount, const char *guid,
                             const char *label, const char *filesystem) {
   jh_bootsel_volume_t volume = {0};
+  if (label != NULL) {
+    const jh_bootsel_label_t *known = jh_bootsel_label(label, strlen(label));
+    if (known != NULL)
+      volume.chip = known->chip;
+  }
   const char *values[] = {path, mount, guid, label, filesystem};
   jb_string_t *fields[] = {&volume.path, &volume.mount, &volume.volume_guid,
                            &volume.label, &volume.filesystem};
@@ -48,12 +53,15 @@ hal_status_t jh_bootsel_add(jb_vector_t *records, const char *path,
   return status;
 }
 
-const char *const jh_bootsel_labels[] = {"RPI-RP2", "RP2350", "RPI-RP2350"};
+const jh_bootsel_label_t jh_bootsel_labels[] = {
+    {"RPI-RP2", JH_BOOTSEL_CHIP_RP2040},
+    {"RP2350", JH_BOOTSEL_CHIP_RP2350},
+    {"RPI-RP2350", JH_BOOTSEL_CHIP_RP2350}};
 
-const char *jh_bootsel_label(const char *text, size_t length) {
+const jh_bootsel_label_t *jh_bootsel_label(const char *text, size_t length) {
   for (size_t i = 0; i < COUNTOF(jh_bootsel_labels); ++i) {
-    const char *label = jh_bootsel_labels[i];
-    if (length == strlen(label) && memcmp(label, text, length) == 0)
+    const jh_bootsel_label_t *label = &jh_bootsel_labels[i];
+    if (length == strlen(label->name) && memcmp(label->name, text, length) == 0)
       return label;
   }
   return NULL;
@@ -111,6 +119,8 @@ const jh_bootsel_volume_t *jh_bootsel_current(const jb_vector_t *records,
   const jh_bootsel_volume_t *result = NULL;
   for (size_t i = 0; i < jb_vector_size(records); ++i) {
     const jh_bootsel_volume_t *volume = jb_vector_const_at(records, i);
+    if (want->chip && volume->chip && want->chip != volume->chip)
+      continue;
     if (jb_string_size(&want->path)) {
       if (jb_string_size(&volume->path)) {
         if (!same_field(&volume->path, &want->path) ||

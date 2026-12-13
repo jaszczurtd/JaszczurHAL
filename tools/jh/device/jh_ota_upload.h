@@ -13,7 +13,8 @@ typedef struct {
   const char *password;
   const char *sha256;
   const char *output;
-  uint32_t slot_size;  /* Zero when no size was advertised. */
+  uint32_t slot_size;  /* Payload capacity in bytes, excluding the RP header.
+                        * Zero when no size was advertised. */
   uint32_t timeout_ms; /* Zero selects the control and TCP defaults. */
   uint16_t port;
   uint16_t listen_port; /* Zero selects an available port. */

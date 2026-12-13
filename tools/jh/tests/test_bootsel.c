@@ -94,6 +94,9 @@ static void images(void) {
   validate(1024, "no programmable UF2 blocks");
   make_block(image + 512, 0x2000, 0xe48bff56, 1, 2);
   validate(1024, NULL); /* A numbered container plus a real flash block. */
+  make_block(image, 0xa000, 0xe48bff59, 0, 1);
+  jh_store_le32(image + 288, 0x9957e304);
+  validate(512, "no programmable UF2 blocks");
   make_block(image, 0xa000, 0xe48bff57, 0, 2);
   memset(image + 32, 0xef, 256);
   jh_store_le32(image + 288, 0x9957e304);
@@ -239,6 +242,8 @@ static unsigned scans, touches, mounts, copies;
 static uint32_t port_timeout_ms = 1000;
 static hal_status_t io_result;
 static bool change_on_touch, inject_errors;
+static const char *new_label = "RP2350";
+static size_t copy_size = 512;
 
 static hal_status_t fake_scan(const jh_bootsel_control_t *control,
                               jb_vector_t *rows) {
@@ -263,7 +268,7 @@ static hal_status_t fake_scan(const jh_bootsel_control_t *control,
         (inventory == FAIL_MOUNT || inventory == MOUNT_THEN_COPY) ? NULL
         : inventory == TWO_BLOCKS_ONE_MOUNT                       ? "old-dir"
                                                                   : "new-dir",
-        "GUID-ß", "RP2350", "fat32");
+        "GUID-ß", new_label, "fat32");
   return st;
 }
 
@@ -291,7 +296,7 @@ static hal_status_t fake_copy(const jh_bootsel_control_t *control,
                     "write the selected block");
   (void)expect_text(mount, "new-dir", "write under the selected mountpoint");
   (void)expect_text(name, "image.uf2", "use the artifact basename");
-  (void)expect(size == 512 && ((const uint8_t *)bytes)[508] == 0x30,
+  (void)expect(size == copy_size && ((const uint8_t *)bytes)[508] == 0x30,
                "copy validated bytes even if source pathname was replaced");
   return inject_errors ? io_result : HAL_OK;
 }
@@ -343,7 +348,7 @@ static void upload(int devices, const char *selected, const char *port,
                      bytes == 0,
                  reason);
   else
-    (void)expect(st == HAL_OK && bytes == 512 && copies == 1 &&
+    (void)expect(st == HAL_OK && bytes == copy_size && copies == 1 &&
                      strstr(jb_string_data(&destination), "image.uf2") != NULL,
                  "one durable transfer");
   jb_string_destroy(&destination);
@@ -359,7 +364,7 @@ static void transfers(void) {
   upload(NEW, NULL, "COM8", NULL, 6, "no programmable UF2 blocks", false);
   (void)expect(scans == 0 && touches == 0 && copies == 0,
                "a file container alone cannot trigger the 1200 bps reset");
-  make_block(image, 0, 0, 0, 1);
+  make_block(image, 0x2000, 0xe48bff59, 0, 1);
   (void)save(512);
   port_timeout_ms = 0;
   upload(NEW, NULL, "COM8", NULL, 2, "requires a positive timeout", false);
@@ -452,6 +457,61 @@ static void transfers(void) {
   fixture_ports(NULL, 0);
 }
 
+static void transfers_by_family(void) {
+  static const struct {
+    uint32_t flags, family;
+    const char *label, *error;
+  } cases[] = {
+      {0x2000, 0xe48bff56, "RP2350", "no programmable RP2350 blocks"},
+      {0x2000, 0xe48bff5a, "RPI-RP2", "no programmable RP2040 blocks"},
+      {0x2000, 0xe48bff56, "RPI-RP2", NULL},
+      {0x2000, 0xe48bff59, "RP2350", NULL},
+      {0x2000, 0xe48bff5a, "RP2350", NULL},
+      {0x2000, 0xe48bff5b, "RPI-RP2350", NULL},
+      {0x2000, 0xe48bff57, "RP2350", NULL},
+      {0x2000, 0xe48bff58, "RP2350", NULL},
+      {0x2000, 0x1c5f21b0, "RPI-RP2", "no programmable RP2040 blocks"},
+      {0x2000, 0x1c5f21b0, "RP2350", NULL},
+      {0, 0xe48bff56, "RPI-RP2", "no programmable RP2040 blocks"},
+      {0, 0xe48bff59, "RP2350", "no programmable RP2350 blocks"},
+  };
+  for (size_t i = 0; i < COUNTOF(cases); ++i) {
+    new_label = cases[i].label;
+    make_block(image, cases[i].flags, cases[i].family, 0, 1);
+    if (!save(512))
+      break;
+    upload(NEW, NULL, NULL, NULL, cases[i].error ? 4 : 0, cases[i].error,
+           false);
+    if (cases[i].error)
+      expect(copies == 0, "incompatible mounted volume receives no bytes");
+  }
+  new_label = "RP2350";
+  make_block(image, 0x2000, 0xe48bff56, 0, 1);
+  if (save(512)) {
+    upload(FAIL_MOUNT, NULL, NULL, NULL, 4, "no programmable RP2350 blocks",
+           false);
+    expect(mounts == 0 && copies == 0,
+           "incompatible unmounted volume is refused before mounting");
+  }
+  make_block(image, 0x2000, 0xe48bff59, 0, 1);
+  jh_store_le32(image + 16, 255);
+  if (save(512))
+    upload(NEW, NULL, NULL, NULL, 4, "no programmable RP2350 blocks", false);
+  make_block(image, 0x2000, 0xe48bff56, 0, 1);
+  make_block(image + 512, 0xa000, 0xe48bff59, 0, 1);
+  jh_store_le32(image + 512 + 288, 0x9957e304);
+  if (save(1024)) {
+    upload(NEW, NULL, NULL, NULL, 4, "no programmable RP2350 blocks", false);
+    expect(copies == 0, "an ignored block does not match the volume's chip");
+  }
+  make_block(image + 512, 0x2000, 0xe48bff59, 0, 1);
+  if (save(1024)) {
+    copy_size = 1024;
+    upload(NEW, NULL, NULL, NULL, 0, NULL, false);
+    copy_size = 512;
+  }
+}
+
 static char pulses[12];
 static size_t pulse_count;
 static unsigned open_fails, lines_fail;
@@ -521,6 +581,7 @@ int main(int argc, char **argv) {
     artifact = jb_string_data(&path);
     images();
     transfers();
+    transfers_by_family();
     touch();
     inventory_order();
     snapshot_mount_only();

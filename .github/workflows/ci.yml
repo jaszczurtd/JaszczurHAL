@@ -74,7 +74,6 @@ jobs:
             'tests/test_vscode_windows_bootsel.py',
             'tests/test_ota_firewall_config.py',
             'tests/test_serial_io.py',
-            'tests/test_rp_ota_artifacts.py',
             'tests/test_vscode_windows_tooling.py',
             'tests/test_vscode_build_environment.py',
             'tests/test_component_manager.py',

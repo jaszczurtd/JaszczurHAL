@@ -1,22 +1,16 @@
 #include "jh_bootsel.h"
 
-#include "hal/core/jh_endian.h"
 #include "hal/system/hal_system.h"
 #include "jh_json_file.h"
 #include "jh_python_repr.h"
+#include "jh_uf2.h"
 #include <jb/filesystem.h>
 #include <jb/map.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-enum {
-  BLOCK_SIZE = 512,
-  PAYLOAD_MAX = 476,
-  FLAG_NOT_MAIN_FLASH = 0x1,
-  FLAG_FILE_CONTAINER = 0x1000,
-  FLAG_FAMILY = 0x2000
-};
+enum { FLAG_NOT_MAIN_FLASH = 0x1, FLAG_FILE_CONTAINER = 0x1000 };
 #define NO_FAMILY UINT64_MAX
 
 typedef struct {
@@ -46,14 +40,23 @@ static int compare_sequence(const void *left, const void *right,
 static bool absolute_ignore(const uint8_t *block, uint32_t flags,
                             uint32_t payload, uint32_t number,
                             uint32_t declared, uint32_t family) {
-  if (family != UINT32_C(0xe48bff57) || flags != (FLAG_FAMILY | 0x8000u) ||
-      payload != 256u || number != 0u || declared != 2u ||
-      jh_load_le32(block + 288) != UINT32_C(0x9957e304))
+  if (family != UINT32_C(0xe48bff57) ||
+      flags != (JH_UF2_FLAG_FAMILY | JH_UF2_FLAG_EXTENSION) ||
+      payload != JH_UF2_RP_PAGE_SIZE || number != 0u || declared != 2u ||
+      !jh_uf2_rp2_ignored(block))
     return false;
-  for (size_t i = 32; i < 288; ++i)
+  for (size_t i = JH_UF2_DATA_OFFSET;
+       i < JH_UF2_DATA_OFFSET + JH_UF2_RP_PAGE_SIZE; ++i)
     if (block[i] != 0xef)
       return false;
   return true;
+}
+
+static jh_bootsel_chip_t uf2_chip(uint32_t family) {
+  /* RP2040 accepts only its own family. RP2350 also handles ABSOLUTE,
+   * DATA and additional IDs by consulting its flash partition table. */
+  return family == UINT32_C(0xe48bff56) ? JH_BOOTSEL_CHIP_RP2040
+                                        : JH_BOOTSEL_CHIP_RP2350;
 }
 
 static hal_status_t invalid_image(jh_failure_t *failure, const char *file,
@@ -65,9 +68,9 @@ static hal_status_t invalid_image(jh_failure_t *failure, const char *file,
 
 static hal_status_t validate_blocks(const char *file,
                                     const jb_file_data_t *image,
-                                    jh_failure_t *failure) {
+                                    unsigned *chips, jh_failure_t *failure) {
   char detail[144] = "";
-  const size_t count = image->length / BLOCK_SIZE;
+  const size_t count = image->length / JH_UF2_BLOCK_SIZE;
   jb_map_t groups = {0}, seen = {0};
   jb_vector_t family_order = {0};
   const jb_allocator_t *heap = jb_heap_allocator();
@@ -79,20 +82,19 @@ static hal_status_t validate_blocks(const char *file,
   if (status == HAL_OK)
     status = jb_vector_init(&family_order, sizeof(uint64_t), heap);
   bool globally_numbered = true;
-  size_t programmed = 0;
+  bool programmable = false;
+  unsigned boot_chips = 0;
   for (size_t i = 0; i < count && status == HAL_OK && !*detail; ++i) {
-    const uint8_t *block = image->data + i * BLOCK_SIZE;
+    const uint8_t *block = image->data + i * JH_UF2_BLOCK_SIZE;
     const uint32_t flags = jh_load_le32(block + 8);
     const uint32_t payload = jh_load_le32(block + 16);
     const uint32_t number = jh_load_le32(block + 20);
     const uint32_t declared = jh_load_le32(block + 24);
     const uint32_t family = jh_load_le32(block + 28);
-    if (jh_load_le32(block) != UINT32_C(0x0a324655) ||
-        jh_load_le32(block + 4) != UINT32_C(0x9e5d5157) ||
-        jh_load_le32(block + 508) != UINT32_C(0x0ab16f30))
+    if (!jh_uf2_has_magic(block))
       (void)snprintf(detail, sizeof detail, "block %zu has invalid UF2 magic",
                      i);
-    else if (!payload || payload > PAYLOAD_MAX)
+    else if (!payload || payload > JH_UF2_PAYLOAD_MAX)
       (void)snprintf(detail, sizeof detail,
                      "block %zu has invalid payload size %lu", i,
                      (unsigned long)payload);
@@ -103,8 +105,9 @@ static hal_status_t validate_blocks(const char *file,
     else if (absolute_ignore(block, flags, payload, number, declared, family))
       globally_numbered = false;
     else {
-      const sequence_t key = {
-          .family = flags & FLAG_FAMILY ? family : NO_FAMILY, .number = number};
+      const sequence_t key = {.family = flags & JH_UF2_FLAG_FAMILY ? family
+                                                                   : NO_FAMILY,
+                              .number = number};
       void *entry = NULL;
       status = jb_map_find(&groups, &key.family, &entry);
       if (status == HAL_ENOENT) {
@@ -132,11 +135,16 @@ static hal_status_t validate_blocks(const char *file,
       if (declared != count)
         globally_numbered = false;
       /* The ROM skips these blocks, so they cannot make an image. */
-      if (!(flags & (FLAG_NOT_MAIN_FLASH | FLAG_FILE_CONTAINER)))
-        ++programmed;
+      if (!(flags & (FLAG_NOT_MAIN_FLASH | FLAG_FILE_CONTAINER)) &&
+          (payload != JH_UF2_RP_PAGE_SIZE || !jh_uf2_rp2_ignored(block))) {
+        programmable = true;
+        /* Both ROMs require a tagged 256-byte page. */
+        if ((flags & JH_UF2_FLAG_FAMILY) && payload == JH_UF2_RP_PAGE_SIZE)
+          boot_chips |= (unsigned)uf2_chip(family);
+      }
     }
   }
-  if (status == HAL_OK && !*detail && !programmed)
+  if (status == HAL_OK && !*detail && !programmable)
     (void)snprintf(detail, sizeof detail,
                    "artifact has no programmable UF2 blocks");
   if (status == HAL_OK && !*detail && globally_numbered &&
@@ -148,7 +156,7 @@ static hal_status_t validate_blocks(const char *file,
       status = jb_vector_resize(&bits, (count + 7u) / 8u);
     uint8_t *used = jb_vector_data(&bits);
     for (size_t i = 0; status == HAL_OK && i < count; ++i) {
-      const uint32_t n = jh_load_le32(image->data + i * BLOCK_SIZE + 20);
+      const uint32_t n = jh_load_le32(image->data + i * JH_UF2_BLOCK_SIZE + 20);
       const uint8_t bit = (uint8_t)(1u << (n % 8u));
       if ((used[n / 8u] & bit) != 0) {
         (void)snprintf(detail, sizeof detail,
@@ -180,13 +188,16 @@ static hal_status_t validate_blocks(const char *file,
   jb_vector_destroy(&family_order);
   jb_map_destroy(&seen);
   jb_map_destroy(&groups);
+  if (chips && status == HAL_OK && !*detail)
+    *chips = boot_chips;
   return status != HAL_OK ? jh_fail_storage(failure, status)
          : *detail        ? invalid_image(failure, file, detail)
                           : HAL_OK;
 }
 
-hal_status_t jh_bootsel_image(const char *file, size_t max_bytes,
-                              jb_file_data_t *image, jh_failure_t *failure) {
+static hal_status_t read_image(const char *file, size_t max_bytes,
+                               jb_file_data_t *image, unsigned *chips,
+                               jh_failure_t *failure) {
   jb_fs_info_t info;
   hal_status_t status = jb_fs_status(file, true, &info);
   if (status == HAL_OK && info.kind != JB_FS_REGULAR)
@@ -201,7 +212,7 @@ hal_status_t jh_bootsel_image(const char *file, size_t max_bytes,
                      (unsigned long long)info.size, max_bytes);
       return invalid_image(failure, file, detail);
     }
-    if (info.size % BLOCK_SIZE) {
+    if (info.size % JH_UF2_BLOCK_SIZE) {
       (void)snprintf(detail, sizeof detail,
                      "size %llu is not a multiple of 512 bytes",
                      (unsigned long long)info.size);
@@ -219,10 +230,15 @@ hal_status_t jh_bootsel_image(const char *file, size_t max_bytes,
     return jh_fail(
         failure, status, 6,
         JH_PARTS(jh_span("cannot read UF2 artifact "), jh_span(file)));
-  status = validate_blocks(file, image, failure);
+  status = validate_blocks(file, image, chips, failure);
   if (status != HAL_OK)
     jb_file_release(image);
   return status;
+}
+
+hal_status_t jh_bootsel_image(const char *file, size_t max_bytes,
+                              jb_file_data_t *image, jh_failure_t *failure) {
+  return read_image(file, max_bytes, image, NULL, failure);
 }
 
 typedef struct {
@@ -557,8 +573,8 @@ copy_image(const jh_bootsel_host_t *host, const jh_bootsel_control_t *control,
 static hal_status_t discover_and_copy(
     const jh_bootsel_host_t *host, const jh_bootsel_control_t *control,
     const jh_bootsel_options_t *options, const jb_vector_t *before,
-    const char *name, const jb_file_data_t *image, jb_string_t *destination,
-    jh_failure_t *failure) {
+    const char *name, const jb_file_data_t *image, unsigned chips,
+    jb_string_t *destination, jh_failure_t *failure) {
   for (;;) {
     jb_vector_t records = {0};
     jb_string_t mount = {0};
@@ -579,8 +595,17 @@ static hal_status_t discover_and_copy(
         jb_vector_size(&selection.rows) == 1) {
       const size_t *index = jb_vector_const_at(&selection.rows, 0);
       const jh_bootsel_volume_t *row = jb_vector_const_at(&records, *index);
+      if (row->chip && !(chips & (unsigned)row->chip)) {
+        const char *chip =
+            row->chip == JH_BOOTSEL_CHIP_RP2040 ? "RP2040" : "RP2350";
+        status = jh_fail(
+            failure, HAL_EINVAL, 4,
+            JH_PARTS(jh_span("UF2 artifact has no programmable "),
+                     jh_span(chip), jh_span(" blocks for BOOTSEL volume "),
+                     jh_string_span(jh_list_at(&selection.candidates, 0))));
+      }
       const char *path = jb_string_data(&row->mount);
-      if (!row->mount.length) {
+      if (status == HAL_OK && !row->mount.length) {
         status = host->mount(control, row, &mount);
         path = status == HAL_OK ? jb_string_data(&mount) : NULL;
         /* A drive may still be mounting. Restart from a fresh inventory. */
@@ -632,6 +657,7 @@ hal_status_t jh_bootsel_upload(const jh_bootsel_host_t *host,
   jb_file_data_t image = {0};
   jb_vector_t before = {0};
   jb_string_t name = {0};
+  unsigned chips = 0;
   /* Without a deadline discovery checks once, which cannot see a drive the
    * touch is about to create. */
   hal_status_t status =
@@ -639,10 +665,10 @@ hal_status_t jh_bootsel_upload(const jh_bootsel_host_t *host,
           ? jh_fail_text(failure, HAL_EINVAL, 2,
                          "BOOTSEL upload through a serial port requires a "
                          "positive timeout")
-          : jh_bootsel_image(options->file,
-                             options->max_bytes ? options->max_bytes
-                                                : JH_BOOTSEL_MAX_BYTES,
-                             &image, failure);
+          : read_image(options->file,
+                       options->max_bytes ? options->max_bytes
+                                          : JH_BOOTSEL_MAX_BYTES,
+                       &image, &chips, failure);
   if (status == HAL_OK)
     status = jb_string_init(&name, jb_heap_allocator());
   if (status == HAL_OK)
@@ -666,9 +692,9 @@ hal_status_t jh_bootsel_upload(const jh_bootsel_host_t *host,
     status = check_and_touch(host, options, failure);
   if (status == HAL_OK) {
     time.started = hal_millis();
-    status =
-        discover_and_copy(host, &control, options, &before,
-                          jb_string_data(&name), &image, destination, failure);
+    status = discover_and_copy(host, &control, options, &before,
+                               jb_string_data(&name), &image, chips,
+                               destination, failure);
   }
   if (status == HAL_OK) {
     *bytes = image.length;

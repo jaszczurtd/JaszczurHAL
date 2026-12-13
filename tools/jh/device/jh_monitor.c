@@ -429,7 +429,8 @@ static bool ascii_space(char c) {
 }
 
 /* The IDs one owner tool prints, appended to pids; none when it cannot run,
- * fails to finish or prints text that is not UTF-8. */
+ * fails to finish or prints text that is not UTF-8. Cancellation aborts
+ * the scan. */
 static hal_status_t tool_owners(const jh_monitor_host_t *host,
                                 const char *directory, const char *name,
                                 const char *const *arguments,
@@ -459,7 +460,7 @@ static hal_status_t tool_owners(const jh_monitor_host_t *host,
     options.canceled = tool_canceled;
     options.context = &output;
     ran = jb_process_run(&options, &result);
-    if (ran == HAL_ENOMEM)
+    if (ran == HAL_ENOMEM || ran == HAL_ECANCELED)
       status = ran;
   }
   size_t invalid = 0;
@@ -494,7 +495,7 @@ static hal_status_t tool_owners(const jh_monitor_host_t *host,
 /* Linux port_owner_pids(): fuser, then lsof without blocking stat calls. */
 static hal_status_t host_owners(const jh_monitor_host_t *host, const char *port,
                                 jb_vector_t *pids) {
-  jb_string_t directory = {0};
+  jb_string_t directory = {0}, name = {0};
   hal_status_t status = jb_string_init(&directory, jb_heap_allocator());
   if (status == HAL_OK && host != NULL && host->working_directory != NULL) {
     status = assign(&directory, host->working_directory);
@@ -504,13 +505,19 @@ static hal_status_t host_owners(const jh_monitor_host_t *host, const char *port,
     status = jh_working_directory(&directory, &failure);
     jh_failure_destroy(&failure);
   }
-  const char *const fuser[] = {port, NULL};
-  const char *const lsof[] = {"-b", "-w", "-t", "--", port, NULL};
+  if (status == HAL_OK)
+    status = jb_string_init(&name, jb_heap_allocator());
+  if (status == HAL_OK)
+    status = jh_serial_open_name(serial_source(host), port, &name);
+  const char *const fuser[] = {jb_string_data(&name), NULL};
+  const char *const lsof[] = {"-b", "-w", "-t", "--", jb_string_data(&name),
+                              NULL};
   if (status == HAL_OK)
     status =
         tool_owners(host, jb_string_data(&directory), "fuser", fuser, pids);
   if (status == HAL_OK)
     status = tool_owners(host, jb_string_data(&directory), "lsof", lsof, pids);
+  jb_string_destroy(&name);
   jb_string_destroy(&directory);
   return status;
 }
@@ -519,6 +526,8 @@ static hal_status_t host_owners(const jh_monitor_host_t *host, const char *port,
 hal_status_t jh_monitor_owner_pids(const jh_monitor_host_t *host,
                                    const char *port, jb_vector_t *pids) {
   jb_vector_clear(pids);
+  if (canceled(host))
+    return HAL_ECANCELED;
   hal_status_t status = HAL_OK;
   if (host != NULL && host->owners != NULL)
     status = host->owners(host->context, port, pids);
@@ -526,6 +535,8 @@ hal_status_t jh_monitor_owner_pids(const jh_monitor_host_t *host,
   else if (jh_serial_platform(serial_source(host)) == JH_SERIAL_LINUX)
     status = host_owners(host, port, pids);
 #endif
+  if (status == HAL_OK && canceled(host))
+    status = HAL_ECANCELED;
   if (status != HAL_OK) {
     jb_vector_clear(pids);
     return status;

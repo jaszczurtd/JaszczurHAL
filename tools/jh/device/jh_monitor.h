@@ -100,6 +100,7 @@ hal_status_t jh_monitor_upload_marker(const char *project, jb_string_t *out);
 /** port_owner_pids(): the sorted distinct IDs of the processes that hold
  * port open, replacing pids (uint32_t). On Linux fuser and lsof -b -w -t
  * each get 5 s; a tool that is missing, fails or times out names no owner.
+ * Cancellation returns HAL_ECANCELED with pids empty.
  * Unlike Python, a token that is not an ID from 1 through 4294967295 is
  * skipped, and so is the output of a tool that is not UTF-8. */
 hal_status_t jh_monitor_owner_pids(const jh_monitor_host_t *host,

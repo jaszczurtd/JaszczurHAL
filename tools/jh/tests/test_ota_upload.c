@@ -6,6 +6,7 @@
 #include "hal/security/hal_crypto.h"
 #include "jh_ota_upload.h"
 
+#include <ctype.h>
 #include <jb/array.h>
 #include <jb/file.h>
 #include <stdio.h>
@@ -353,8 +354,16 @@ static void exercise(jh_ota_upload_options_t options,
   exercise_reply(options, image, length, behavior, NULL, expected_status);
 }
 
+static bool cancel_after_image_check(void *user) {
+  unsigned *checks = user;
+  return ++*checks > 1u;
+}
+
 static void validate_image(jh_ota_upload_options_t options,
                            hal_status_t expected_status) {
+  unsigned checks = 0;
+  options.canceled = cancel_after_image_check;
+  options.user = &checks;
   jh_ota_upload_result_t result = {0};
   const char *operation = NULL;
   const hal_status_t status = jh_ota_upload(&options, &result, &operation);
@@ -420,6 +429,14 @@ int main(int argc, char **argv) {
                "restore the valid ESP image");
   options.sha256 = digest;
   exercise(options, image, sizeof image, AUTH2_OK, HAL_OK);
+  char uppercase[JH_OTA_AUTH_TAG_HEX_BUFFER_SIZE];
+  for (size_t i = 0; i < sizeof uppercase; ++i)
+    uppercase[i] = (char)toupper((unsigned char)digest[i]);
+  options.sha256 = uppercase;
+  exercise(options, image, sizeof image, AUTH2_OK, HAL_OK);
+  uppercase[0] = 'G';
+  validate_image(options, HAL_EINVAL);
+  options.sha256 = digest;
   exercise(options, image, sizeof image, SKIP_AUTH2, HAL_EAUTH);
   exercise(options, image, sizeof image, LEGACY_AUTH, HAL_EAUTH);
   exercise(options, image, sizeof image, BAD_CHALLENGE, HAL_EPROTO);
@@ -460,11 +477,26 @@ int main(int argc, char **argv) {
                "write an unsigned RP container");
   options.sha256 = NULL;
   options.password = password;
+  options.slot_size = manifest.payload_size;
   options.target = "rp2350-arm";
   validate_image(options, HAL_ECONFIG);
   options.target = "rp2040";
   options.output = image_path;
   validate_image(options, HAL_EINVAL);
+  options.output = NULL;
+  --options.slot_size;
+  validate_image(options, HAL_EOVERFLOW);
+  ++options.slot_size;
+
+  payload[0] ^= 1u;
+  (void)expect(jb_file_write_atomic(image_path, image, sizeof image, false,
+                                    &changed) == HAL_OK,
+               "write an RP container with a changed payload byte");
+  validate_image(options, HAL_EPROTO);
+  payload[0] ^= 1u;
+  (void)expect(jb_file_write_atomic(image_path, image, sizeof image, false,
+                                    &changed) == HAL_OK,
+               "restore the unsigned container");
 
   char key[JH_OTA_MD5_HEX_BUFFER_SIZE];
   (void)expect(jh_ota_derive_password_key(password, key) == HAL_OK &&
@@ -473,6 +505,8 @@ int main(int argc, char **argv) {
                    jh_ota_image_manifest_encode(&manifest, image) == HAL_OK,
                "calculate bytes of the signed RP container");
   options.output = signed_path;
+  exercise(options, image, sizeof image, AUTH2_OK, HAL_OK);
+  options.slot_size = UINT32_MAX;
   exercise(options, image, sizeof image, AUTH2_OK, HAL_OK);
   jb_file_data_t signed_image = {0};
   (void)expect(jb_file_read(signed_path, sizeof image, &signed_image) ==
