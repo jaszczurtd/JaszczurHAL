@@ -25,6 +25,7 @@ static void expect(bool condition, const char *message) {
 static const unsigned char upload_elf[52] = {0x7f, 'E', 'L',      'F',      1,
                                              1,    1,   [16] = 2, [18] = 40};
 static const char upload_source[] = "source firmware.elf";
+static const char flash_data[] = "data outside the firmware image";
 #ifndef _WIN32
 static const char upload_tmp_name[] = "tcl $[]\"\\ path";
 #endif
@@ -75,6 +76,39 @@ static int fake_openocd_upload(int argc, char **argv) {
       memcmp(image.data, upload_elf, sizeof upload_elf) == 0;
   jb_file_release(&image);
   return matches ? 0 : 77;
+}
+
+static int fake_picotool_write(int argc, char **argv) {
+  const bool load = strcmp(argv[1], "load") == 0;
+  const bool verify = strcmp(argv[1], "verify") == 0;
+  if ((!load && !verify && argc != 4) || (load && argc != 11) ||
+      (verify && argc != 9) || strcmp(argv[argc - 2], "--ser"))
+    return 78;
+  const bool fail_verify = strcmp(argv[argc - 1], "VERIFY-FAIL") == 0;
+  if (!fail_verify && strcmp(argv[argc - 1], "PROBE-1"))
+    return 79;
+  const char *marker = load ? "ran-load" : verify ? "ran-verify" : "ran-reboot";
+  FILE *trace = fopen(marker, "wb");
+  if (trace == NULL || fclose(trace) != 0)
+    return 80;
+  if (!load && !verify)
+    return 0;
+  if (load && (strcmp(argv[2], "--ignore-partitions") || strcmp(argv[3], "-v")))
+    return 81;
+  const int file = load ? 4 : 2;
+  if (strstr(argv[file], "fixture data.whx") || strcmp(argv[file + 1], "-t") ||
+      strcmp(argv[file + 2], "bin") || strcmp(argv[file + 3], "-o") ||
+      strcmp(argv[file + 4], "0x10200000"))
+    return 82;
+  jb_file_data_t image = {0};
+  const bool matches =
+      jb_file_read(argv[file], sizeof flash_data, &image) == HAL_OK &&
+      image.length == sizeof flash_data - 1 &&
+      memcmp(image.data, flash_data, image.length) == 0;
+  jb_file_release(&image);
+  if (!matches)
+    return 83;
+  return verify && fail_verify ? 7 : 0;
 }
 
 /* A deliberately strict substitute for the three external readers. Independent
@@ -377,6 +411,87 @@ static hal_status_t cli_output(void *context, jb_process_stream_t stream,
   return jb_string_append(text, (const char *)data, length);
 }
 
+static void check_data_cli(jb_vector_t *strings, const char *work,
+                           const char *tool, const char *jh) {
+  const char *project = path(strings, work, "flash data project");
+  const char *build = path(strings, project, ".build/fixture");
+  cache(strings, build, project, "rp2040", tool);
+  const char *manifest =
+      path(strings, project, ".vscode/jaszczurhal.project.json");
+  const char *local = path(strings, project, ".vscode/jaszczurhal.local.json");
+  write_text(manifest, "{\"assembly\":\"different-default\"}");
+  write_text(local,
+             "{\n // Select the completed build\n \"assembly\":\"fixture\"}\n");
+  write_text(path(strings, build, "firmware.elf.map"),
+             "Memory Configuration\n"
+             "FLASH 0x10000000 0x3fe000 xr\n"
+             "Linker script and memory map\n"
+             "0x10000000 __jh_flash_device_start = __flash_binary_start\n"
+             "0x00400000 __jh_flash_device_size = 0x400000\n"
+             "0x10080020 PROVIDE (__flash_binary_end = .)\n");
+  write_text(path(strings, build, "jh_flash_data.json"),
+             "{\"address\":270532608,\"flashSize\":4194304,"
+             "\"reservedTailSize\":8192,\"file\":\"fixture data.whx\"}");
+  write_text(path(strings, project, "fixture data.whx"), flash_data);
+  const char *marker = path(strings, project, "ran-reboot");
+  const char *loaded = path(strings, project, "ran-load");
+  const char *verified = path(strings, project, "ran-verify");
+  struct {
+    const char *serial, *option, *diagnostic;
+    uint32_t exit_code;
+    bool no_usb, reboot;
+  } cases[] = {
+      {"PROBE-1", "--dry-run", "\"reboot\"", 0, true, false},
+      {"PROBE-1", "--address=0x10080021", "overlaps the firmware image", 2,
+       true, false},
+      {"PROBE-1", "--address=0x103fdfff", "overlaps the reserved tail", 2, true,
+       false},
+      {"PROBE-1", "--reserved-tail-size=4096", "cannot be smaller", 2, true,
+       false},
+      {"PROBE-1", "--flash-size=2097152", "beyond the flash range", 2, true,
+       false},
+      {"VERIFY-FAIL", NULL, "picotool failed", 7, false, false},
+      {"PROBE-1", "--no-reboot", "\"status\":\"HAL_OK\"", 0, false, false},
+      {"PROBE-1", NULL, "\"status\":\"HAL_OK\"", 0, false, true}};
+  for (size_t i = 0; i < COUNTOF(cases); ++i) {
+    if (i == 1) {
+      expect(jb_fs_remove(local, false) == HAL_OK, "remove local assembly");
+      write_text(manifest, "{\"assembly\":\"fixture\"}");
+    }
+    (void)jb_fs_remove(marker, false);
+    (void)jb_fs_remove(loaded, false);
+    (void)jb_fs_remove(verified, false);
+    const char *args[] = {
+        "firmware",  "write",         "--root",   project,
+        "--project", project,         "--serial", cases[i].serial,
+        "--json",    cases[i].option, NULL};
+    jb_string_t text = {0};
+    (void)jb_string_init(&text, jb_heap_allocator());
+    const jb_process_options_t process = {jh,    args,       project, NULL,
+                                          10000, cli_output, NULL,    &text};
+    jb_process_result_t child;
+    const hal_status_t status = jb_process_run(&process, &child);
+    const bool success = status == HAL_OK && child.exited &&
+                         child.exit_code == cases[i].exit_code;
+    if (!success || !strstr(jb_string_data(&text), cases[i].diagnostic))
+      (void)fprintf(stderr, "flash data case %zu: %s\n", i,
+                    jb_string_data(&text));
+    expect(success, "flash data CLI exit code");
+    expect(strstr(jb_string_data(&text), cases[i].diagnostic) != NULL,
+           "flash data CLI diagnostics and dry-run plan");
+    jb_fs_info_t info;
+    expect(jb_fs_status(marker, false, &info) ==
+               (cases[i].reboot ? HAL_OK : HAL_ENOENT),
+           "reboot only follows verified writes with reboot enabled");
+    expect(jb_fs_status(loaded, false, &info) ==
+                   (cases[i].no_usb ? HAL_ENOENT : HAL_OK) &&
+               jb_fs_status(verified, false, &info) ==
+                   (cases[i].no_usb ? HAL_ENOENT : HAL_OK),
+           "load and verify are invoked only for an accepted live write");
+    jb_string_destroy(&text);
+  }
+}
+
 typedef struct {
   const char *elf, *probe, *status, *diagnostic, *name;
   uint32_t exit_code;
@@ -599,6 +714,9 @@ static void check_esp_cli(const char *tool,
 }
 
 int main(int argc, char **argv) {
+  if (argc > 1 && (!strcmp(argv[1], "load") || !strcmp(argv[1], "verify") ||
+                   !strcmp(argv[1], "reboot")))
+    return fake_picotool_write(argc, argv);
   if (argc > 4 && !strcmp(argv[1], "-c") &&
       !strcmp(argv[4], "fixture probe.cfg"))
     return fake_openocd_upload(argc, argv);
@@ -616,6 +734,7 @@ int main(int argc, char **argv) {
   const char *project = jb_temp_dir_path(temporary);
   check_upload(&strings, project, argv[2]);
   check_upload_cli(&strings, project, argv[3], argv[2]);
+  check_data_cli(&strings, project, argv[2], argv[3]);
   const char *build = path(&strings, project, ".build/rp/fixture");
   const char *output = path(&strings, project, "output ż.bin");
   cache(&strings, build, project, "rp2040", argv[2]);

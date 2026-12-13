@@ -15,12 +15,15 @@ typedef struct {
   jb_vector_t strings;
   size_t string_bytes;
   const char *directory, *tool, *target, *interface_file, *target_file;
-  bool locate_only;
+  bool locate_only, data_write;
   jh_flash_region_t regions[96];
+  jh_flash_region_t program;
+  uint64_t image_end;
   size_t region_count;
   uint32_t address, size;
 } jh_firmware_plan_t;
 
+hal_status_t jh_firmware_load_build(jh_firmware_plan_t *plan);
 hal_status_t jh_firmware_prepare(jh_firmware_plan_t *plan);
 bool jh_firmware_serial_valid(const char *serial);
 const char *jh_firmware_text(jh_firmware_plan_t *plan, jb_json_span_t value);

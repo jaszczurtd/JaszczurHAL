@@ -101,6 +101,10 @@ static const option_spec_t options[] = {
      "Bytes to read inside the build map; requires --address"},
     {"reset", NULL, "Allow resetting the selected device for flash read"},
     {"baud", "<count>", "ESP reader or monitor baud rate (default: 115200)"},
+    {"flash-size", "<bytes>", "Capacity limit for RP flash data writes"},
+    {"reserved-tail-size", "<bytes>", "Reserve bytes at the flash tail"},
+    {"reboot", NULL, "Reboot after a verified RP flash data write"},
+    {"no-reboot", NULL, "Leave the RP device in BOOTSEL after writing data"},
     {"hardware", "<path>", "Resolved jh_hardware_resolved.json to finalize"},
     {"compiler", "<path>", "GCC or Clang compiler for hardware ABI probes"},
     {"compiler-flag", "<flag>", "Compiler ABI flag; repeatable"},
@@ -137,12 +141,11 @@ static const option_spec_t options[] = {
     {"ninja", "<path>", "Ninja executable for the Credentials build"},
     {"toolchain-bin", "<path>", "Compiler directory for the Credentials build"},
     {"host-environment", "<path>",
-     "Managed tools record for the Credentials build"},
+     "Managed tools record for the Credentials build or firmware write"},
     {"template", "<path>",
      "Install a fresh Credentials directory from this template"},
     {"test", NULL, "Create local Credentials files from public test fixtures"},
-    {"dry-run", NULL,
-     "Print the plan without building (compile or Credentials)"},
+    {"dry-run", NULL, "Print the plan without building or writing to a device"},
     {"configure-only", NULL,
      "Run the CMake configure of the planned build and stop (compile)"},
     {"compile-db", NULL, "Build and publish the compile database (compile)"},
@@ -280,6 +283,13 @@ static const jh_command_spec_t commands[] = {
      "firmware.upload",
      {opt_file, opt_tool, opt_probe_interface, opt_probe_target, opt_serial,
       opt_timeout_ms, opt_count}},
+    {"firmware",
+     "write",
+     "firmware.write",
+     {opt_root, opt_project, opt_assembly, opt_variant_option, opt_build_dir,
+      opt_file, opt_address, opt_flash_size, opt_reserved_tail_size, opt_tool,
+      opt_host_environment, opt_serial, opt_timeout_ms, opt_reboot,
+      opt_no_reboot, opt_dry_run, opt_count}},
     {"hardware",
      "list",
      "hardware.list",
@@ -433,6 +443,7 @@ static const char usage[] =
     "<path> [options]\n"
     "       jh firmware upload --file <ELF> --interface <script> "
     "--target-config <script> [options]\n"
+    "       jh firmware write --root <path> --project <path> [file] [options]\n"
     "       jh json validate --file <path> --schema <path> [--json]\n"
     "       jh generate device-defaults --root <path> (--check | --write)"
     " [options]\n"
@@ -622,12 +633,13 @@ static void select_command(jh_cli_t *ctx) {
   const size_t count = jb_vector_size(&ctx->args.command);
   if (count == 0 || ctx->failure.status != HAL_OK)
     return;
-  if (count == 1 || count == 2) {
+  if (count <= 3) {
     const char *first = jb_string_data(jh_list_at(&ctx->args.command, 0));
     const char *second =
-        count == 2 ? jb_string_data(jh_list_at(&ctx->args.command, 1)) : "";
+        count >= 2 ? jb_string_data(jh_list_at(&ctx->args.command, 1)) : "";
     for (size_t i = 0; i < COUNTOF(commands); ++i)
-      if (strcmp(first, commands[i].first) == 0 &&
+      if ((count < 3 || i == cmd_firmware_write) &&
+          strcmp(first, commands[i].first) == 0 &&
           strcmp(second, commands[i].second) == 0) {
         ctx->command = &commands[i];
         return;
@@ -780,6 +792,8 @@ static int dispatch(jh_cli_t *ctx, size_t argc, const char *const *argv) {
     return jh_cli_firmware(ctx);
   case cmd_firmware_upload:
     return jh_cli_firmware_upload(ctx);
+  case cmd_firmware_write:
+    return jh_cli_firmware_write(ctx);
   case cmd_hardware_list:
   case cmd_hardware_select:
   case cmd_hardware_resolve:

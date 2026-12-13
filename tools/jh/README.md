@@ -373,6 +373,25 @@ OpenOCD to finish. The command stages a private copy of the ELF, verifies
 the programmed data and restarts the target on success. Under `--json`,
 OpenOCD logs go to stderr and the result goes to stdout.
 
+## Writing RP flash data
+
+`jh firmware write` loads a raw data file from the host into flash on an RP
+device already in BOOTSEL. The selected CMake build supplies
+`jh_flash_data.json` with the project file name, address, capacity and tail
+reservation. The linker map supplies the firmware extent and flash bounds.
+Every sector picotool will erase must fit after the firmware and before the
+reserved area. A dry run prints the picotool commands without accessing USB.
+
+```sh
+scripts/jh firmware write --root . --project path/to/project \
+  --assembly name --serial DEVICE_SERIAL --dry-run --json
+```
+
+Use `--file` or a positional path to choose a different data file,
+`--address` to change the destination, and `--no-reboot` to leave the device
+in BOOTSEL after verification. Without `--assembly`, `jh` checks the local
+VS Code project settings before the project manifest.
+
 ## Full flash backup
 
 `jh firmware read` saves the complete reprogrammable flash as a raw binary:

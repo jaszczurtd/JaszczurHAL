@@ -386,6 +386,25 @@ OpenOCD. Polecenie przygotowuje prywatną kopię pliku ELF, weryfikuje zapisane
 dane i po powodzeniu restartuje układ. Z opcją `--json` OpenOCD zapisuje log
 na stderr, a wynik polecenia trafia na stdout.
 
+## Zapis danych w pamięci flash RP
+
+`jh firmware write` wgrywa surowy plik danych do flash układu RP w trybie
+BOOTSEL. Wybrany build CMake dostarcza `jh_flash_data.json` z nazwą pliku,
+adresem, pojemnością i rezerwacją końca flash. Mapa linkera określa koniec
+firmware i granice flash. Każdy sektor kasowany przez picotool musi mieścić
+się za firmware i przed zarezerwowanym obszarem. Próba `--dry-run` wypisuje
+polecenia picotool bez dostępu do USB.
+
+```sh
+scripts/jh firmware write --root . --project path/to/project \
+  --assembly name --serial DEVICE_SERIAL --dry-run --json
+```
+
+`--file` lub argument pozycyjny wskazuje inny plik danych. `--address` zmienia
+adres wgrywania, a `--no-reboot` pozostawia układ w BOOTSEL po weryfikacji.
+Bez `--assembly` polecenie sprawdza lokalne ustawienia projektu VS Code,
+a następnie manifest projektu.
+
 ## Kopia całego flash
 
 `jh firmware read` zapisuje cały flash możliwy do ponownego zaprogramowania

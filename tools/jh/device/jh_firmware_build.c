@@ -122,11 +122,14 @@ static jb_json_span_t word(jb_json_span_t *line) {
 
 static void native_map(jh_firmware_plan_t *p, const char *directory) {
   jb_file_data_t map = {0};
-  if (!read_file(p, jh_firmware_path(p, directory, "firmware.map"), &map))
+  const char *path = jh_firmware_path(p, directory, "firmware.map");
+  if (p->data_write && !exists(p, path))
+    path = jh_firmware_path(p, directory, "firmware.elf.map");
+  if (!read_file(p, path, &map))
     return;
   jb_json_span_t input = {(const char *)map.data, map.length}, line;
   bool memory = false, flash = false, symbols = false;
-  bool have_start = false, have_size = false;
+  bool have_start = false, have_size = false, have_image_end = false;
   uint64_t device_start = 0, device_size = 0;
   while (jh_metadata_next_line(&input, &line)) {
     if (jh_span_equal(line, jh_span("Memory Configuration"))) {
@@ -141,6 +144,19 @@ static void native_map(jh_firmware_plan_t *p, const char *directory) {
     if (symbols) {
       uint64_t value = 0;
       const jb_json_span_t number = word(&line), name = word(&line);
+      if (p->data_write &&
+          (jh_span_equal(name, jh_span("__flash_binary_end")) ||
+           (jh_span_equal(name, jh_span("PROVIDE")) &&
+            jh_span_equal(word(&line), jh_span("(__flash_binary_end"))))) {
+        if (!require(p,
+                     !have_image_end && jh_metadata_unsigned(number, &value)
+                         ? HAL_OK
+                         : HAL_ECONFIG,
+                     "invalid or duplicate __flash_binary_end in build map"))
+          break;
+        p->image_end = value;
+        have_image_end = true;
+      }
       if (jh_span_equal(name, jh_span("__jh_flash_device_start")) ||
           jh_span_equal(name, jh_span("__jh_flash_device_size"))) {
         if (!require(
@@ -181,12 +197,20 @@ static void native_map(jh_firmware_plan_t *p, const char *directory) {
       break;
     if (primary) {
       flash = true;
+      p->program = (jh_flash_region_t){start, start + size};
       p->address = (uint32_t)start;
       p->size = (uint32_t)size;
     }
   }
   (void)require(p, flash ? HAL_OK : HAL_ECONFIG,
                 "build map has no FLASH region");
+  if (p->data_write)
+    (void)require(p,
+                  have_image_end && p->image_end > p->program.begin &&
+                          p->image_end <= p->program.end
+                      ? HAL_OK
+                      : HAL_ECONFIG,
+                  "build map has no valid end of the firmware image");
   if (strcmp(p->target, "stm32g474") == 0) {
     device_start = p->address;
     uint64_t end = device_start;
@@ -470,7 +494,7 @@ static bool select_build(jh_firmware_plan_t *p, const char *directory,
       const char *artifacts = cache_value(p, &cache, "JH_ARTIFACT_DIR");
       if (!artifacts[0])
         artifacts = jh_firmware_path(p, p->options->project, ".build");
-      native_map(p, artifacts);
+      native_map(p, p->data_write ? directory : artifacts);
       p->tool = cache_value(p, &cache,
                             strcmp(target, "stm32g474") == 0
                                 ? "OPENOCD_BIN"
@@ -550,7 +574,7 @@ static void find_tool(jh_firmware_plan_t *p) {
   jb_string_destroy(&executable);
 }
 
-hal_status_t jh_firmware_prepare(jh_firmware_plan_t *p) {
+hal_status_t jh_firmware_load_build(jh_firmware_plan_t *p) {
   const jh_firmware_options_t *o = p->options;
   if (o->build_directory) {
     if (!select_build(p, o->build_directory, true))
@@ -569,9 +593,15 @@ hal_status_t jh_firmware_prepare(jh_firmware_plan_t *p) {
     if (directory && p->failure->status == HAL_OK)
       (void)select_build(p, directory, false);
   }
-  if (!require(p, p->directory != NULL ? HAL_OK : HAL_ENOENT,
-               "no matching completed build; build the assembly or select "
-               "--build-dir"))
+  (void)require(p, p->directory != NULL ? HAL_OK : HAL_ENOENT,
+                "no matching completed build; build the assembly or select "
+                "--build-dir");
+  return p->failure->status;
+}
+
+hal_status_t jh_firmware_prepare(jh_firmware_plan_t *p) {
+  const jh_firmware_options_t *o = p->options;
+  if (jh_firmware_load_build(p) != HAL_OK)
     return p->failure->status;
   if (o->address || o->size) {
     uint64_t address = 0, size = 0;

@@ -146,7 +146,7 @@ if(WIN32)
 endif()
 add_executable(jh src/main.c src/jh_cli_result.c src/jh_cli_json.c
   src/jh_cli_repository.c src/jh_cli_features.c src/jh_cli_boards.c
-  src/jh_cli_config.c src/jh_cli_firmware.c src/jh_cli_hardware.c
+  src/jh_cli_config.c src/jh_cli_firmware.c src/jh_cli_firmware_write.c src/jh_cli_hardware.c
   src/jh_cli_library.c src/jh_cli_esp.c src/jh_cli_compile.c src/jh_cli_ota.c
   src/jh_cli_serial.c src/jh_cli_bootsel.c)
 target_link_libraries(jh PRIVATE jh_host jh_device jh_build)
