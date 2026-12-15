@@ -79,7 +79,7 @@ and recovery are documented in
 | `third_party/cyw43_driver_version.conf` | Pinned revision of the vendored CYW43 import, including the separate Pico SDK revision behind its Bluetooth shared-bus files. |
 | `src/hal/network/cyw43/vendor/SHA256SUMS` | SHA-256 manifest of every vendored CYW43 file, enforced by `test_cyw43_dependency_boundary`. |
 | `SECURITY.md` | Reporting, triage, severity and maintenance policy. |
-| `scripts/generate_sbom.py` | Offline SBOM generator using only Python standard library. |
+| `scripts/jh sbom` | Native offline SBOM generator. `scripts/generate_sbom.py` provides a compatibility command. |
 | `scripts/sync_generated.py` | Shared refresh and read-only verification runner for all tracked generated artifacts, including the SBOM. |
 | `scripts/check_release_metadata.py` | Release gate for VERSION, SBOM, tag name and mainline ancestry. |
 | `scripts/check_vulnerabilities.sh` | Optional scanner wrapper for local vulnerability checks. |
@@ -91,7 +91,7 @@ and recovery are documented in
 python3 scripts/sync_generated.py --write
 ```
 
-The synchronization script invokes the generator, which reads `security/third_party.json` and `security/esp_idf_tools.json` and writes `security/sbom.cdx.json`. Generation is deterministic: unchanged inputs should produce the same output.
+The synchronization script runs `scripts/jh sbom --root .`, which reads `security/third_party.json` and `security/esp_idf_tools.json` and writes `security/sbom.cdx.json`. Generation is deterministic: unchanged inputs should produce the same output.
 
 <a id="esp-idf-tool-provenance"></a>
 
@@ -115,7 +115,7 @@ under that constraint before a build may proceed. CI keys the ESP-IDF cache by
 both the framework pin and this snapshot, so a reviewed tool change creates a
 new environment instead of reusing stale packages.
 
-`scripts/generate_sbom.py` expands the snapshot directly into development-scope
+`jh sbom` expands the snapshot directly into development-scope
 CycloneDX components, including each tool's own reviewed SPDX license. The tool
 entries are not copied into `security/third_party.json`, which remains the
 source for the framework and the repository's other third-party components.
@@ -157,7 +157,7 @@ optional SBOM-based CVE check.
 python3 scripts/sync_generated.py --check
 ```
 
-This read-only check covers every tracked generated file. It creates a temporary SBOM and compares it with `security/sbom.cdx.json`. The compatibility command `./scripts/check_sbom.sh` uses the same check but limits its scope to the SBOM.
+This read-only check covers every tracked generated file. It compares the generated SBOM with `security/sbom.cdx.json`. To check the SBOM alone, run `scripts/jh sbom --root . --check` or `./scripts/check_sbom.sh`.
 
 ## CI policy
 

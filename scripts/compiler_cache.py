@@ -5,18 +5,40 @@ from __future__ import annotations
 
 import argparse
 from contextlib import redirect_stdout
+import json
 import os
 from pathlib import Path
 import shlex
+import subprocess
 import sys
 
 from codegen_support import atomic_write_text
 import component_manager
 
 
-def compiler_cache_environment(repo_root: Path, label: str) -> tuple[Path, dict[str, str]]:
+def compiler_cache_environment(
+    repo_root: Path, label: str, build_environment: dict[str, str] | None = None
+) -> tuple[Path, dict[str, str]]:
     """Verify the pinned tool and isolate its settings from the caller's cache."""
-    executable = component_manager.ensure_ccache(repo_root, verify_only=True)
+    if os.environ.get("JH_WITH_INSTALLER", "").lower() in {"on", "true", "yes", "y", "1"}:
+        from project_config import jh_executable
+
+        command = [jh_executable(), "components", "ensure", "--root", str(repo_root),
+                   "--name", "ccache", "--check", "--json"]
+        result = subprocess.run(command, env=build_environment, capture_output=True,
+                                encoding="utf-8", check=False)
+        if result.returncode != 0:
+            detail = result.stderr.strip() or f"exit status {result.returncode}"
+            raise RuntimeError(
+                f"Native ccache check failed: {detail}. "
+                "Run jh components ensure --root <HAL> --name ccache"
+            )
+        record = json.loads(result.stdout)
+        if not isinstance(record, dict) or not isinstance(record.get("path"), str) or not record["path"]:
+            raise ValueError("Native ccache check did not return an executable path")
+        executable = Path(record["path"])
+    else:
+        executable = component_manager.ensure_ccache(repo_root, verify_only=True)
     if os.name == "nt":
         cache_root = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData/Local")
     else:
@@ -47,7 +69,8 @@ def compiler_cache_environment(repo_root: Path, label: str) -> tuple[Path, dict[
     stats_log.write_text("", encoding="utf-8")
     stats = str(stats_log)
     # Sloppiness, ignored headers or a caller's config must not weaken checks.
-    environment = {key: value for key, value in os.environ.items() if not key.startswith("CCACHE_")}
+    inherited = os.environ if build_environment is None else build_environment
+    environment = {key: value for key, value in inherited.items() if not key.startswith("CCACHE_")}
     environment.update({
         "PATH": os.pathsep.join((str(executable.parent), environment.get("PATH", ""))),
         "CCACHE_CONFIGPATH": str(config),
@@ -72,7 +95,7 @@ def main() -> int:
         with redirect_stdout(sys.stderr):
             _, environment = compiler_cache_environment(Path(__file__).resolve().parents[1], args.label)
     except (ValueError, RuntimeError, OSError) as error:
-        print(f"error: {error}; run scripts/ensure_ccache.sh", file=sys.stderr)
+        print(f"error: {error}", file=sys.stderr)
         return 1
     for key in os.environ.keys() - environment.keys():
         print(f"unset -- {shlex.quote(key)}")

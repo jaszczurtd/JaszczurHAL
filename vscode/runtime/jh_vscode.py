@@ -4178,13 +4178,13 @@ def get_build_dir(config: dict[str, Any], project_dir: Path) -> Path:
 def write_intellisense_configuration(
     config: dict[str, Any],
     project_dir: Path,
-    patched_compile_db: Path,
+    compile_db: Path,
     *,
     intellisense_mode: str | None,
 ) -> int:
     cpp_configuration: dict[str, Any] = {
         "name": str(config.get("module") or project_dir.name),
-        "compileCommands": str(patched_compile_db),
+        "compileCommands": str(compile_db),
         "compilerPath": "",
         "cStandard": "c11",
         "cppStandard": "gnu++17",
@@ -4201,7 +4201,7 @@ def write_intellisense_configuration(
         print(f"error: failed to write {cpp_props_path}: {exc}", file=sys.stderr)
         return EXIT_GENERIC
 
-    print(f"Wrote {patched_compile_db}")
+    print(f"Compile database: {compile_db}")
     print(f"Wrote {cpp_props_path}")
     return 0
 
@@ -4233,43 +4233,27 @@ def command_refresh_intellisense(args: argparse.Namespace) -> int:
 
 
 def command_clean(args: argparse.Namespace) -> int:
-    project_dir, config, status = load_config_for_action(args)
-    if status != 0:
+    project = resolve_project(args)
+    if project is None:
+        print("error: clean requires --project <path>", file=sys.stderr)
+        return EXIT_USAGE
+    project_config = hal_script("project_config")
+    try:
+        environment = cmake_process_environment()
+        executable = project_config.jh_executable(cmake_program({}), environment)
+        command = [
+            executable, "project", "clean", "--root", str(jaszczurhal_root()),
+            "--project", str(project),
+        ]
+        for key in ("target", "board", "assembly", "variant"):
+            value = getattr(args, key, None)
+            if value:
+                command.extend(("--" + key, str(value)))
+        status, _ = run_cancellable_jh(command, environment, capture_stdout=False)
         return status
-    build_dir = get_build_dir(config, project_dir)
-    cmake_build_dir = get_cmake_build_dir(config, project_dir)
-    roots = [build_dir, cmake_build_dir]
-    managed_root = load_windows_host_environment().get("buildRoot")
-    if (
-        isinstance(managed_root, str) and managed_root
-        and config.get("toolchain") == "cmake"
-        and config.get("target") in NATIVE_RP_TARGETS
-    ):
-        roots.append(get_cmake_build_dir(config, project_dir, neutral_identity=True))
-    candidates = [path for path in dict.fromkeys(roots) if path.exists()]
-    existing = [
-        path
-        for path in candidates
-        if not any(path != other and path_within(path, other) for other in candidates)
-    ]
-    if not existing:
-        print(f"Nothing to clean: {build_dir}")
-        return 0
-    for path in dict.fromkeys(existing):
-        if not managed_build_dir_allowed(path, project_dir):
-            print(
-                f"error: refusing to clean outside managed artifact roots: {path}",
-                file=sys.stderr,
-            )
-            return EXIT_UNSAFE_DEVICE
-    for path in dict.fromkeys(existing):
-        try:
-            shutil.rmtree(path)
-        except OSError as exc:
-            print(f"error: failed to remove {path}: {exc}", file=sys.stderr)
-            return EXIT_GENERIC
-        print(f"Removed {path}")
-    return 0
+    except (OSError, project_config.ProjectConfigError) as error:
+        print(f"error: {error}", file=sys.stderr)
+        return EXIT_CONFIG
 
 
 def command_stub(args: argparse.Namespace) -> int:

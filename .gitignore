@@ -27,6 +27,7 @@ third_party/ccache/
 third_party/jhbase/
 third_party/utf8proc/
 third_party/pcre2/
+third_party/.jh-component-state/
 
 # IDE / editor
 .vscode/

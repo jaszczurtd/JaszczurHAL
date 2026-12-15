@@ -230,7 +230,17 @@ Rejestr płytek sprawdza zgodność płytki z platformą. Dostarcza również in
 }
 ```
 
-Domyślnym generatorem kompilacji jest Ninja; inny generator CMake można wskazać w `cmake.generator`. Narzędzie zawsze włącza generowanie bazy poleceń kompilacji i przekazuje CMake używany interpreter Pythona. W natywnym środowisku Windows katalog roboczy CMake znajduje się pod krótką ścieżką zapisaną przez `runmefirst.ps1`. Pole `buildDir` w manifeście nadal wskazuje stałą lokalizację plików wynikowych i `compile_commands_patched.json`.
+Domyślnym generatorem kompilacji jest Ninja. Inny generator ustaw w
+`cmake.generator`. Narzędzie włącza generowanie bazy poleceń kompilacji.
+W buildach firmware opartych na CMake polecenie `jh compile` wybiera
+`Python3_EXECUTABLE` z opcji `--python`, zmiennej `JH_COMPONENT_PYTHON`
+lub z `PATH`, w tej kolejności. Domyślna nazwa programu to `python3`
+w systemach Unix i `python` w Windows. Z wybranego interpretera korzysta
+konfiguracja FreeRTOS na STM32 oraz generator GATT BTstack. W natywnym
+środowisku Windows katalog roboczy CMake
+znajduje się pod krótką ścieżką zapisaną przez `runmefirst.ps1`. Pole
+`buildDir` w manifeście nadal wskazuje stałą lokalizację plików wynikowych
+i `compile_commands.json`.
 
 Wspólne ustawienia zapisuj w bazowym manifeście, a różnice między platformami - w niewielkich nakładkach:
 
@@ -529,7 +539,7 @@ konfiguracji środowiska:
 <BuildRoot>/<project-name>-<path-hash>/cmake/<target>/<board albo assembly>/
 ```
 
-Oryginalny `compile_commands.json` znajduje się w odpowiednim katalogu CMake. Narzędzie zapisuje dostosowany `compile_commands_patched.json` w stałym `buildDir` i po każdej kompilacji odświeża pliki firmware wybranej platformy. Robi to również po powrocie do wcześniej skonfigurowanej platformy, gdy Ninja nie musi ponownie kompilować źródeł.
+`Project: Refresh IntelliSense` udostępnia w `buildDir` plik `compile_commands.json` wybranej konfiguracji. Debug i Release publikują pliki firmware do tego samego `buildDir`. Po udanej kompilacji narzędzie odświeża te pliki również wtedy, gdy Ninja nie musi ponownie kompilować źródeł.
 
 `jh-vscode` zapisuje klucze pamięci podręcznej zarządzane przez manifest w `.jh-vscode-cache-keys.json`. Usunięcie klucza z manifestu powoduje jego usunięcie z pamięci podręcznej przy następnej konfiguracji. Zmiana katalogu źródłowego CMake powoduje odtworzenie nieaktualnej pamięci podręcznej, jeśli znajduje się ona w zarządzanym katalogu wynikowym.
 
@@ -539,8 +549,7 @@ Generowane pliki obejmują:
 
 - pliki CMake, nagłówki i JSON wygenerowane dla płytki oraz jednostki
   translacji z sygnaturą linkowania;
-- pierwotny `compile_commands.json` w drzewie CMake oraz stabilny
-  `compile_commands_patched.json` w `buildDir`;
+- `compile_commands.json` w drzewie CMake oraz w `buildDir` po odświeżeniu IntelliSense;
 - `.vscode/c_cpp_properties.json`;
 - artefakty targetu ELF/BIN/HEX/UF2/MAP lub ELF/BIN/HEX/MAP;
 - dla ESP-IDF: `jh_esp_idf_artifacts.json`, ELF/MAP/BIN aplikacji, obrazy
@@ -561,6 +570,8 @@ Ustawienia przechowywane w Git nadal zapisuj w manifeście i `hal_project_config
 ../JaszczurHAL/vscode/entry/jh-vscode monitor --project "$PWD"
 ../JaszczurHAL/vscode/entry/jh-vscode clean --project "$PWD"
 ```
+
+`clean` czeka na trwające buildy projektu, a build uruchomiony w trakcie `clean` czeka na jego zakończenie; czekające polecenie wypisuje `waiting for project lock`. Buildy różnych platform lub wariantów jednego projektu mogą działać jednocześnie, z wyjątkiem Windows, gdzie buildy jednego projektu działają po kolei.
 
 Zadanie `Project: Upload` wybiera sposób wgrywania na podstawie rejestru. Na RP z działającym firmware najpierw weryfikuje tożsamość przez USB CDC, a następnie przełącza urządzenie do BOOTSEL i wgrywa UF2. Dla niezaprogramowanej płytki użyj `Project: Upload (UF2 / BOOTSEL)`. Na STM32G474 zadanie uruchamia odpowiedni cel OpenOCD.
 

@@ -5,7 +5,8 @@ cmake_minimum_required(VERSION 3.22)
 #   cmake -DJH_ROOT=<checkout> [-DJH_RESULT_FILE=<file>] [-DJH_ARCH=x64|x86]
 #         [-DJH_OUTPUT_ROOT=<dir>] [-DJH_GENERATOR=<name>] [-DJH_JOBS=<n>]
 #         [-DJH_BUILD_TYPE=<config>] [-DJH_VERIFY_ONLY=ON]
-#         [-DJH_KEPT_RESULTS=<n>] -P scripts/jh_bootstrap.cmake
+#         [-DJH_KEPT_RESULTS=<n>] [-DJH_WITH_INSTALLER=ON]
+#         -P scripts/jh_bootstrap.cmake
 #
 # JH_VERIFY_ONLY returns a published executable built from exactly these
 # sources and fails when there is none, without building or creating
@@ -49,7 +50,8 @@ cmake_minimum_required(VERSION 3.22)
 # environment of that installation's vcvarsall.bat, so Ninja must be in PATH
 # or come with the installation. The managed checkouts come from
 # scripts/ensure_jhbase.sh, scripts/ensure_utf8proc.sh and
-# scripts/ensure_pcre2.sh; this script never downloads anything.
+# scripts/ensure_pcre2.sh. JH_WITH_INSTALLER (also an environment variable)
+# adds the native installer and prepares its pinned sources before configure.
 
 function(jh_fail message)
   message(FATAL_ERROR "[jh-bootstrap] ${message}")
@@ -272,6 +274,9 @@ endif()
 if(NOT DEFINED JH_ARCH OR JH_ARCH STREQUAL "")
   set(JH_ARCH x64)
 endif()
+if(NOT DEFINED JH_WITH_INSTALLER)
+  set(JH_WITH_INSTALLER "$ENV{JH_WITH_INSTALLER}")
+endif()
 if(NOT DEFINED JH_KEPT_RESULTS OR JH_KEPT_RESULTS STREQUAL "")
   set(JH_KEPT_RESULTS 8)
 elseif(NOT JH_KEPT_RESULTS MATCHES "^[1-9][0-9]?$")
@@ -484,6 +489,17 @@ get_filename_component(pcre2_dir "${dependency_root}/${pcre2_rel}" ABSOLUTE)
 set(JH_VERIFY_JHBASE_DIR "${jhbase_dir}")
 set(ENV{JH_DEPENDENCY_ROOT} "${dependency_root}")
 include("${JH_ROOT}/cmake/jh_verify_pcre2.cmake")
+set(installer_pins "")
+if(JH_WITH_INSTALLER)
+  include("${JH_ROOT}/cmake/jh_install_dependencies.cmake")
+  jh_require_installer_sources("${jhbase_dir}")
+  if(NOT JH_VERIFY_ONLY AND dependency_root STREQUAL JH_ROOT)
+    set(JH_PREPARE_INSTALLER_SOURCES ON)
+  endif()
+  jh_installer_sources("${jhbase_dir}" "${dependency_root}")
+  string(APPEND installer_pins
+    "libarchive ${JH_INSTALLER_LIBARCHIVE_REF}\nzlib ${JH_INSTALLER_ZLIB_REF}\ncurl ${JH_INSTALLER_CURL_REF}\n")
+endif()
 
 # ---------------------------------------------------------------------------
 # Inputs of the tool build and the key
@@ -507,7 +523,7 @@ endforeach()
 set(host_text "os=${os}\nvariant=${variant}\ncompiler=${compiler_identity}\n")
 string(APPEND host_text "generator=${JH_GENERATOR}\nplatform=${platform}\n")
 string(APPEND host_text "buildType=${JH_BUILD_TYPE}\ncmake=${CMAKE_VERSION}\n")
-set(deps_text "jhbase ${jhbase_key}\nutf8proc ${utf8proc_ref}\npcre2 ${pcre2_ref}\n")
+set(deps_text "jhbase ${jhbase_key}\nutf8proc ${utf8proc_ref}\npcre2 ${pcre2_ref}\n${installer_pins}")
 string(SHA256 source_key "${deps_text}${inputs}")
 if(NOT DEFINED linux_abi)
   string(SHA256 full_key "${host_text}${deps_text}${inputs}")
@@ -603,7 +619,8 @@ if(NOT reusable)
   file(REMOVE_RECURSE "${work}")
   file(WRITE "${marker}" "${key}\n")
   set(configure_arguments -S "${JH_ROOT}/tools/jh" -B "${work}" -G "${JH_GENERATOR}"
-    "-DCMAKE_BUILD_TYPE=${JH_BUILD_TYPE}" -DBUILD_TESTING=OFF)
+    "-DCMAKE_BUILD_TYPE=${JH_BUILD_TYPE}" "-DJH_WITH_INSTALLER=${JH_WITH_INSTALLER}"
+    -DBUILD_TESTING=OFF)
   if(NOT platform STREQUAL "")
     list(APPEND configure_arguments -A "${platform}")
   endif()

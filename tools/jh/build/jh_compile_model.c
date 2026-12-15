@@ -1508,7 +1508,8 @@ static bool load_project_config(jh_compile_ctx_t *c, jb_json_tree_t **out) {
                 cc_path_join(c, c->project_dir, ".build"));
     cc_source(c, "buildDir", "default");
   }
-  local = load_json(c, esp_join(&c->e, vscode, "jaszczurhal.local.json"));
+  if (!c->options->manifest_only)
+    local = load_json(c, esp_join(&c->e, vscode, "jaszczurhal.local.json"));
   if (!cc_ok(c))
     goto done;
   const char *tree_path = esp_join(&c->e, c->project_dir, "device_tree.json");

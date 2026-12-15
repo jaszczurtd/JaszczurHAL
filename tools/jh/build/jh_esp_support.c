@@ -565,6 +565,158 @@ bool esp_search(jh_esp_t *e, const char *pattern, jb_json_span_t subject,
   return matched && esp_ok(e);
 }
 
+/* ---- Version pins ---- */
+
+/* shlex.split(raw, comments=True, posix=True) of one value: the words of
+ * raw, quotes and escapes removed, a comment ending it. */
+static bool config_words(jh_esp_t *e, const char *raw, jb_vector_t *words) {
+  jb_string_t word = {0};
+  if (!esp_storage(e, jb_string_init(&word, jb_heap_allocator())))
+    return false;
+  bool active = false;
+  hal_status_t status = HAL_OK;
+  for (const char *c = raw; *c != '\0' && status == HAL_OK && esp_ok(e);) {
+    if (*c == ' ' || *c == '\t' || *c == '\r' || *c == '\n') {
+      if (active)
+        (void)esp_push(e, words, jh_string_span(&word));
+      jb_string_clear(&word);
+      active = false;
+      ++c;
+    } else if (*c == '#') {
+      break;
+    } else if (*c == '\\') {
+      if (c[1] == '\0') {
+        (void)ESP_FAIL(e, jh_span("No escaped character"));
+        break;
+      }
+      status = jb_string_append(&word, c + 1, 1);
+      active = true;
+      c += 2;
+    } else if (*c == '\'' || *c == '"') {
+      const char quote = *c++;
+      while (*c != quote && *c != '\0' && status == HAL_OK) {
+        if (quote == '"' && *c == '\\' && (c[1] == '"' || c[1] == '\\'))
+          ++c;
+        status = jb_string_append(&word, c, 1);
+        ++c;
+      }
+      if (*c != quote) {
+        (void)ESP_FAIL(e, jh_span("No closing quotation"));
+        break;
+      }
+      ++c;
+      active = true;
+    } else {
+      status = jb_string_append(&word, c, 1);
+      active = true;
+      ++c;
+    }
+  }
+  if (esp_storage(e, status) && active)
+    (void)esp_push(e, words, jh_string_span(&word));
+  jb_string_destroy(&word);
+  return esp_ok(e);
+}
+
+bool esp_config_key(jb_json_span_t key) {
+  if (key.length == 0 || !jh_ascii_is_upper(key.data[0]))
+    return false;
+  for (size_t i = 1; i < key.length; ++i)
+    if (!jh_ascii_is_upper(key.data[i]) && !jh_ascii_is_digit(key.data[i]) &&
+        key.data[i] != '_')
+      return false;
+  return true;
+}
+
+bool esp_read_pins(jh_esp_t *e, const char *path, jb_vector_t *keys,
+                   jb_vector_t *values) {
+  if (esp_ok(e) && !esp_is_file(path))
+    return ESP_FAIL(e, jh_span("Component config not found: "), jh_span(path));
+  jb_file_data_t data = {0};
+  jb_string_t text = {0};
+  jb_vector_t words = {0};
+  if (!esp_read(e, path, &data) ||
+      !esp_storage(e, jb_string_init(&text, jb_heap_allocator())) ||
+      !esp_list_init(e, keys) || !esp_list_init(e, values) ||
+      !esp_list_init(e, &words) ||
+      !esp_decode_text(
+          e, (jb_json_span_t){(const char *)data.data, data.length}, &text))
+    goto done;
+  const char *cursor = jb_string_data(&text);
+  for (size_t number = 1; *cursor != '\0' && esp_ok(e); ++number) {
+    const char *end = strchr(cursor, '\n');
+    const size_t length = end != NULL ? (size_t)(end - cursor) : strlen(cursor);
+    const jb_json_span_t raw_line = {cursor, length};
+    cursor += length + (end != NULL ? 1u : 0u);
+    const jb_json_span_t line = esp_strip(raw_line);
+    if (line.length == 0 || line.data[0] == '#')
+      continue;
+    const char *equal = memchr(line.data, '=', line.length);
+    const char *where = ESP_TEXT(e, jh_span(path), jh_span(":"),
+                                 jh_span(esp_decimal(e, number)));
+    if (equal == NULL) {
+      (void)ESP_FAIL(e, jh_span("Invalid config line "), jh_span(where));
+      break;
+    }
+    const jb_json_span_t key =
+        esp_strip((jb_json_span_t){line.data, (size_t)(equal - line.data)});
+    if (!esp_config_key(key)) {
+      (void)ESP_FAIL(e, jh_span("Invalid config key "), jh_span(where),
+                     jh_span(": "), key);
+      break;
+    }
+    jh_list_destroy(&words);
+    (void)jh_list_init(&words);
+    const char *value = ESP_TEXT(
+        e, ((jb_json_span_t){equal + 1,
+                             line.length - (size_t)(equal + 1 - line.data)}));
+    jh_failure_t error;
+    jh_failure_init(&error);
+    jh_failure_t *saved = e->failure;
+    e->failure = &error;
+    (void)config_words(e, value, &words);
+    e->failure = saved;
+    if (error.status != HAL_OK)
+      (void)ESP_FAIL(e, jh_span("Invalid config value "), jh_span(where),
+                     jh_span(": "), jh_string_span(&error.message));
+    jh_failure_destroy(&error);
+    if (!esp_ok(e))
+      break;
+    if (jb_vector_size(&words) > 1) {
+      (void)ESP_FAIL(e, jh_span("Config value must be quoted at "),
+                     jh_span(where));
+      break;
+    }
+    const jb_json_span_t parsed = jb_vector_size(&words) != 0
+                                      ? jh_string_span(jh_list_at(&words, 0))
+                                      : jh_span("");
+    bool replaced = false;
+    for (size_t i = 0; i < jb_vector_size(keys) && !replaced; ++i)
+      if (jh_span_equal(jh_string_span(jh_list_at(keys, i)), key)) {
+        jb_string_t *slot = jb_vector_at(values, i);
+        replaced =
+            esp_storage(e, jb_string_assign(slot, parsed.data, parsed.length));
+      }
+    if (!replaced) {
+      (void)esp_push(e, keys, key);
+      (void)esp_push(e, values, parsed);
+    }
+  }
+done:
+  jh_list_destroy(&words);
+  jb_string_destroy(&text);
+  jb_file_release(&data);
+  return esp_ok(e);
+}
+
+const char *esp_pin_value(const jb_vector_t *keys, const jb_vector_t *values,
+                          const char *name) {
+  for (size_t i = 0; i < jb_vector_size(keys); ++i)
+    if (strcmp(esp_at(keys, i), name) == 0)
+      return esp_at(values, i);
+  return "";
+}
+
 /* ---- Environments ---- */
 
 static bool name_matches(const char *entry, const char *name) {

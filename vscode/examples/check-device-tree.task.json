@@ -1,0 +1,46 @@
+{
+  "label": "Project: Check device tree",
+  "detail": "Check every assembly of device_tree.json after each save and list the problems at their place in the file.",
+  "type": "shell",
+  "command": "${config:jaszczurhal.vscodeEntry}",
+  "windows": {
+    "command": "${config:jaszczurhal.vscodeEntryWindows}"
+  },
+  "args": [
+    "check-hardware",
+    "--project",
+    "${workspaceFolder}",
+    "--watch"
+  ],
+  "isBackground": true,
+  "runOptions": {
+    "runOn": "folderOpen",
+    "instanceLimit": 1
+  },
+  "presentation": {
+    "reveal": "never",
+    "panel": "dedicated",
+    "showReuseMessage": false
+  },
+  "problemMatcher": {
+    "owner": "jaszczurhal-device-tree",
+    "source": "device_tree.json",
+    "fileLocation": [
+      "autoDetect",
+      "${workspaceFolder}"
+    ],
+    "pattern": {
+      "regexp": "^(.+?):(\\d+):(\\d+): (error|warning): (.*)$",
+      "file": 1,
+      "line": 2,
+      "column": 3,
+      "severity": 4,
+      "message": 5
+    },
+    "background": {
+      "activeOnStart": true,
+      "beginsPattern": "^jh-vscode check-hardware: checking ",
+      "endsPattern": "^jh-vscode check-hardware: (no problems|\\d+ problems?)$"
+    }
+  }
+}

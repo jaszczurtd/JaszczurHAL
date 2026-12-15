@@ -459,30 +459,23 @@ class VsCodeFiles(unittest.TestCase):
             jh_root_ref="${workspaceFolder}")
         self.assertNotIn("JH_ARTIFACT_DIR", board)
 
-    def test_the_dispatcher_builds_every_assembly(self) -> None:
+    def test_the_dispatcher_lists_every_assembly(self) -> None:
         examples = WORK / "examples dir"
         if examples.exists():
             shutil.rmtree(examples)
         examples.mkdir(parents=True)
         directory = project("dispatched")
         shutil.move(str(directory), examples / "70_device_tree")
-        arguments = mock.Mock(example=None, target="stm32g474", jobs=2, verbose=False)
-        result = (True, "label", WORK / "log", 0.1)
         with mock.patch.object(examples_dispatcher, "EXAMPLES_DIR", examples), \
-             mock.patch.object(examples_dispatcher, "run_one_example", return_value=result) as runner, \
              redirect_stdout(io.StringIO()) as output:
-            self.assertEqual(0, examples_dispatcher.build(arguments))
             self.assertEqual(0, examples_dispatcher.list_examples())
-        calls = sorted((call.args[3], call.args[4]) for call in runner.call_args_list)
-        self.assertEqual([(["--assembly", "canhat"], [None, "SERIAL"]),
-                          (["--assembly", "canhat-b"], [None])], calls)
         self.assertIn("stm32g474/canhat (base, SERIAL); stm32g474/canhat-b (base)", output.getvalue())
         settings = examples_dispatcher.settings_for(
             examples / "70_device_tree", examples_dispatcher.read_manifest(examples / "70_device_tree"))
         self.assertTrue(settings["cmake.buildDirectory"].endswith("/stm32g474-canhat"))
         self.assertEqual("canhat", settings["cmake.configureSettings"]["JH_ASSEMBLY"])
         self.assertTrue(settings["C_Cpp.default.compileCommands"].endswith(
-            "/70_device_tree/stm32g474/canhat/compile_commands_patched.json"))
+            "/70_device_tree/stm32g474/canhat/compile_commands.json"))
         launch = examples_dispatcher.launch_for(
             examples / "70_device_tree", examples_dispatcher.read_manifest(examples / "70_device_tree"))
         self.assertEqual(["stm32g474/canhat/firmware.elf", "stm32g474/canhat/variants/SERIAL/firmware.elf",

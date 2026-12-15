@@ -126,6 +126,27 @@ typedef enum {
   opt_program_offset,
   opt_generation,
   opt_image_version,
+  opt_absolute,
+  opt_manifest_only,
+  opt_inventory,
+  opt_esp_tools,
+  opt_language,
+  opt_minimum_tokens,
+  opt_component_dir,
+  opt_submodules,
+  opt_entry,
+  opt_stage,
+  opt_template_only,
+  opt_usb_product,
+  opt_line_width,
+  opt_code,
+  opt_install,
+  opt_yes,
+  opt_network,
+  opt_tools_root,
+  opt_prefer_managed,
+  opt_firmware_only,
+  opt_sources_only,
   opt_machine,
   opt_json_version,
   opt_help,
@@ -183,7 +204,31 @@ typedef enum {
   cmd_monitor,
   cmd_artifact_package_ota,
   cmd_artifact_merge_uf2,
-  cmd_artifact_check_uf2_range
+  cmd_artifact_check_uf2_range,
+#ifdef JH_WITH_INSTALLER
+  cmd_components_ensure,
+#endif
+  cmd_examples_list,
+  cmd_examples_build,
+  cmd_repository_hooks,
+  cmd_repository_normalize,
+  cmd_repository_check_message,
+  cmd_project_matrix,
+  cmd_sbom,
+  cmd_cpd_scan,
+  cmd_cpd_inspect,
+  cmd_cpd_gate,
+  cmd_gate_run,
+  cmd_ide_vscode,
+  cmd_ide_extensions,
+  cmd_project_clean,
+  cmd_image_base64,
+  cmd_ota_firewall,
+  cmd_windows_inventory,
+#ifdef JH_WITH_INSTALLER
+  cmd_windows_tools,
+  cmd_esp_setup,
+#endif
 } jh_command_id_t;
 
 typedef struct {
@@ -229,6 +274,7 @@ const char *jh_cli_size(jh_cli_t *ctx, size_t value);
 const char *jh_cli_path(jh_cli_t *ctx, const char *path, const char *base,
                         bool resolve);
 const char *jh_cli_checkout(jh_cli_t *ctx);
+const char *jh_cli_executable(jh_cli_t *ctx, const char *root);
 const char *jh_cli_generator(jh_cli_t *ctx, const char *command);
 const char *jh_cli_feature_config(jh_cli_t *ctx, const char *command);
 jb_json_span_t jh_cli_repr(jh_cli_t *ctx, jb_json_span_t text);
@@ -268,6 +314,7 @@ int jh_cli_validate(jh_cli_t *ctx);
 int jh_cli_defaults(jh_cli_t *ctx);
 int jh_cli_features(jh_cli_t *ctx);
 int jh_cli_repository(jh_cli_t *ctx);
+int jh_cli_repository_hooks(jh_cli_t *ctx);
 int jh_cli_firmware(jh_cli_t *ctx);
 int jh_cli_firmware_upload(jh_cli_t *ctx);
 int jh_cli_firmware_write(jh_cli_t *ctx);
@@ -297,6 +344,23 @@ int jh_cli_library_inspect(jh_cli_t *ctx);
 int jh_cli_credentials_configure(jh_cli_t *ctx);
 int jh_cli_esp(jh_cli_t *ctx, jh_command_id_t command);
 int jh_cli_compile(jh_cli_t *ctx);
+int jh_cli_examples(jh_cli_t *ctx);
+int jh_cli_project_matrix(jh_cli_t *ctx);
+int jh_cli_sbom(jh_cli_t *ctx);
+int jh_cli_cpd(jh_cli_t *ctx);
+int jh_cli_cpd_gate(jh_cli_t *ctx);
+int jh_cli_gate(jh_cli_t *ctx);
+int jh_cli_hook_text(jh_cli_t *ctx);
+int jh_cli_ide_vscode(jh_cli_t *ctx);
+int jh_cli_ide_extensions(jh_cli_t *ctx);
+int jh_cli_image_base64(jh_cli_t *ctx);
+int jh_cli_ota_firewall(jh_cli_t *ctx);
+int jh_cli_windows_inventory(jh_cli_t *ctx);
+#ifdef JH_WITH_INSTALLER
+int jh_cli_components(jh_cli_t *ctx);
+int jh_cli_windows_tools(jh_cli_t *ctx);
+int jh_cli_esp_setup(jh_cli_t *ctx);
+#endif
 int jh_cli_ota_discover(jh_cli_t *ctx);
 int jh_cli_ota_upload(jh_cli_t *ctx);
 int jh_cli_serial_list(jh_cli_t *ctx);

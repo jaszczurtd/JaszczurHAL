@@ -152,10 +152,11 @@ class CveScanTests(unittest.TestCase):
             shutil.copy(ROOT / "third_party" / conf, self.work / "repo" / "third_party")
         shutil.copy(ROOT / "security" / "osv-scanner.toml", self.work / "repo" / "security")
         executable(
-            scripts / "generate_sbom.py",
+            scripts / "jh",
             '#!/usr/bin/env bash\n'
-            'if [[ -f "${FAKE_DIR}/sbom.json" ]]; then cp "${FAKE_DIR}/sbom.json" "$2"\n'
-            "else echo '{}' > \"$2\"; fi\n",
+            '[[ "$1" == sbom && "$2" == --root && "$4" == --output ]] || exit 2\n'
+            'if [[ -f "${FAKE_DIR}/sbom.json" ]]; then cp "${FAKE_DIR}/sbom.json" "$5"\n'
+            "else echo '{}' > \"$5\"; fi\n",
         )
         self.fake = self.work / "fake"
         self.fake.mkdir()

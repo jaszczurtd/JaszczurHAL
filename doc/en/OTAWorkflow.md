@@ -194,7 +194,7 @@ files and the discovery and authentication settings used by the host:
     "elf": "${buildDir}/firmware.elf",
     "uf2": "${buildDir}/firmware.uf2",
     "ota": "${buildDir}/firmware.ota",
-    "compileCommands": "${buildDir}/compile_commands_patched.json"
+    "compileCommands": "${buildDir}/compile_commands.json"
   },
   "ota": {
     "hostname": "tracker-office",
@@ -648,6 +648,12 @@ by default. When a rule is missing, it displays the exact interface, source
 subnet, ports, persistence backend, and any package or elevation boundary before asking for confirmation.
 Declining leaves the firewall unchanged and does not prevent the remaining
 setup.
+
+On Linux, if the helper exits with code 2 and asks for `sudo -v`, run
+`sudo -v` in the same terminal before retrying. This applies to
+`--check` and `--yes` as well. You can preview the plan with `--dry-run`
+before authenticating.
+
 A host with an empty `INPUT` chain and an `ACCEPT` policy already permits the
 callback and the discovery replies, so setup reports success without
 installing persistence tooling.

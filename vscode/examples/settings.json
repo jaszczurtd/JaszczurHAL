@@ -6,7 +6,7 @@
     "jaszczurhal.buildDir": "${workspaceFolder}/.build",
     "jaszczurhal.verbose": false,
     "C_Cpp.default.configurationProvider": "",
-    "C_Cpp.default.compileCommands": "${workspaceFolder}/.build/compile_commands_patched.json",
+    "C_Cpp.default.compileCommands": "${workspaceFolder}/.build/compile_commands.json",
     "C_Cpp.errorSquiggles": "enabled",
     "C_Cpp.files.exclude": {
         "**/.build": true

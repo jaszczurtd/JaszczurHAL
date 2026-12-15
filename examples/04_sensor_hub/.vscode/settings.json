@@ -6,7 +6,7 @@
     "jaszczurhal.vscodeEntryWindows": "../../vscode/entry/jh-vscode.cmd",
     "cortex-debug.gdbPath.linux": "gdb-multiarch",
     "C_Cpp.default.configurationProvider": "",
-    "C_Cpp.default.compileCommands": "${workspaceFolder}/../../.build/examples/04_sensor_hub/rp2040/pico/compile_commands_patched.json",
+    "C_Cpp.default.compileCommands": "${workspaceFolder}/../../.build/examples/04_sensor_hub/rp2040/pico/compile_commands.json",
     "C_Cpp.errorSquiggles": "enabled",
     "C_Cpp.files.exclude": {
         "**/.build": true

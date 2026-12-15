@@ -2,6 +2,7 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 #include "jh_cli_internal.h"
+#include "jh_process_support.h"
 #include <jb/filesystem.h>
 #include <jb/utf8.h>
 #include <string.h>
@@ -23,16 +24,117 @@ bool jh_cli_canceled(void *user) {
 #else
 #include <errno.h>
 #include <signal.h>
-static volatile sig_atomic_t interrupted = 0;
+#include <stdatomic.h>
+#include <sys/stat.h>
+JB_STATIC_ASSERT(ATOMIC_INT_LOCK_FREE == 2, "signal flag must be lock-free");
+static atomic_int interrupted;
 static void cancel_signal(int signal_number) {
   (void)signal_number;
-  interrupted = 1;
+  atomic_store_explicit(&interrupted, 1, memory_order_relaxed);
 }
 bool jh_cli_canceled(void *user) {
   (void)user;
-  return interrupted != 0;
+  return atomic_load_explicit(&interrupted, memory_order_relaxed) != 0;
 }
 #endif
+
+int jh_cli_repository_hooks(jh_cli_t *ctx) {
+  if (!jh_cli_value(ctx, opt_root,
+                    "repository install-hooks requires --root") ||
+      !jh_cli_install_cancellation(ctx))
+    return 0;
+  /* Git honors GIT_COMMON_DIR even with an explicit --git-dir, so it could
+   * write the hook setting to a different repository. */
+  jb_string_t common = {0};
+  bool common_set = false;
+  const bool safe =
+      jh_cli_ok(ctx, jb_string_init(&common, jb_heap_allocator())) &&
+      jh_cli_ok(ctx, jh_process_environment("GIT_COMMON_DIR", &common,
+                                            &common_set)) &&
+      jh_cli_require(ctx, common_set ? HAL_ECONFIG : HAL_OK, 2,
+                     "unset GIT_COMMON_DIR before installing hooks");
+  jb_string_destroy(&common);
+  if (!safe)
+    return 0;
+  const char *root = jh_cli_checkout(ctx);
+  const char *git_dir = jh_cli_path(ctx, ".git", root, false);
+  const char *hooks = jh_cli_path(ctx, ".githooks", root, false);
+  jb_fs_info_t info = {0};
+  if (ctx->failure.status != HAL_OK ||
+      !jh_cli_require(ctx, jb_fs_status(git_dir, true, &info), 3,
+                      "repository install-hooks needs a checkout root") ||
+      !jh_cli_require(ctx, jb_fs_status(hooks, false, &info), 3,
+                      "repository is missing .githooks") ||
+      !jh_cli_require(ctx, info.kind == JB_FS_DIRECTORY ? HAL_OK : HAL_ETYPE, 3,
+                      ".githooks must be a directory"))
+    return 0;
+
+  const char *const entries[] = {"pre-commit", "commit-msg"};
+  const char *paths[COUNTOF(entries)] = {0};
+  for (size_t i = 0; i < COUNTOF(entries); ++i) {
+    paths[i] = jh_cli_path(ctx, entries[i], hooks, false);
+    if (ctx->failure.status != HAL_OK ||
+        !jh_cli_require(ctx, jb_fs_status(paths[i], false, &info), 3,
+                        "repository hook is missing") ||
+        !jh_cli_require(ctx, info.kind == JB_FS_REGULAR ? HAL_OK : HAL_ETYPE, 3,
+                        "repository hook must be a regular file"))
+      return 0;
+  }
+#ifndef _WIN32
+  for (size_t i = 0; i < COUNTOF(entries); ++i) {
+    struct stat mode;
+    if (stat(paths[i], &mode) != 0 ||
+        chmod(paths[i], mode.st_mode | S_IXUSR | S_IXGRP | S_IXOTH) != 0) {
+      (void)jh_cli_error(ctx, HAL_EIO, 3,
+                         JH_PARTS(jh_span("cannot make hook executable: "),
+                                  jh_span(paths[i])));
+      return 0;
+    }
+  }
+#endif
+  const char *git =
+      ctx->args.present[opt_git] ? ctx->args.values[opt_git] : "git";
+  const char *value = ctx->args.present[opt_absolute] ? hooks : ".githooks";
+  const char *const args[] = {"--git-dir", git_dir,   "--work-tree",    root,
+                              "config",    "--local", "core.hooksPath", value,
+                              NULL};
+  jb_string_t executable = {0};
+  (void)jh_cli_ok(ctx, jb_string_init(&executable, jb_heap_allocator()));
+  if (ctx->failure.status == HAL_OK &&
+      jh_cli_ok(ctx, jh_process_executable(git, ctx->base, false, &executable,
+                                           &ctx->failure))) {
+    const jb_process_options_t options = {.executable =
+                                              jb_string_data(&executable),
+                                          .arguments = args,
+                                          .working_directory = root,
+                                          .canceled = jh_cli_canceled};
+    ctx->process_attempted = true;
+    const hal_status_t status = jb_process_run(&options, &ctx->process);
+    if (jh_cli_require(ctx, status, status == HAL_ECANCELED ? 130 : 3,
+                       "cannot configure Git hooks"))
+      (void)jh_cli_require(ctx,
+                           ctx->process.exited && ctx->process.exit_code == 0 &&
+                                   ctx->process.term_signal == 0
+                               ? HAL_OK
+                               : HAL_EIO,
+                           3, "Git could not save core.hooksPath");
+  }
+  jb_string_destroy(&executable);
+  if (ctx->failure.status == HAL_OK) {
+    if (ctx->json) {
+      jh_result_begin(ctx, strlen(value) * 2 + 256, 8);
+      jh_result_text(ctx, "command", "repository.install-hooks");
+      jh_result_text(ctx, "status", "HAL_OK");
+      jh_result_text(ctx, "hooksPath", value);
+      jh_result_process(ctx);
+      (void)jh_result_finish(ctx);
+    } else
+      (void)jh_cli_stdout(
+          ctx, jh_cli_join(ctx, JH_PARTS(jh_span("Git hooks configured: "),
+                                         jh_span(value), jh_span("\n"))));
+  }
+  return 0;
+}
 
 bool jh_cli_install_cancellation(jh_cli_t *ctx) {
 #ifdef _WIN32

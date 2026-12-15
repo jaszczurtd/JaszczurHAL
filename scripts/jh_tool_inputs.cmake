@@ -29,6 +29,7 @@ set(JH_TOOL_INPUTS
   src/hal/network/wireguard/core/crypto/poly1305-donna-32.h
   src/hal/network/wireguard/core/crypto/x25519.h
   cmake/jh_jhbase.cmake cmake/jh_pcre2.cmake cmake/jh_verify_pcre2.cmake
+  cmake/jh_install_dependencies.cmake
   cmake/jh_build_dir_guard.cmake cmake/jh_sanitizers.cmake cmake/jh_memcheck.cmake
   third_party/jhbase_version.conf
   third_party/pcre2_version.conf config/tooling/managed_components.json

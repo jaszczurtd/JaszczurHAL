@@ -221,6 +221,14 @@ set(JH_EXTRA_SOURCES "" CACHE STRING "Optional additional ';'-separated sources;
 set(JH_PROJECT_RECIPE "" CACHE FILEPATH "Optional project-specific recipe included after target selection")
 set(JH_ARTIFACT_DIR "" CACHE PATH
     "Directory for final firmware artifacts")
+# A project may share its OTA metadata across assemblies. Read those cache
+# fields here even when the selected target has no output packaging step.
+if(DEFINED JH_OTA_GENERATION)
+    set(JH_OTA_GENERATION "${JH_OTA_GENERATION}" CACHE STRING "OTA image generation")
+endif()
+if(DEFINED JH_OTA_VERSION)
+    set(JH_OTA_VERSION "${JH_OTA_VERSION}" CACHE STRING "OTA image version")
+endif()
 
 if(NOT JH_MODULE_NAME)
     get_filename_component(JH_MODULE_NAME "${JH_PROJECT_DIR}" NAME)

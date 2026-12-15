@@ -17,6 +17,17 @@ set(JHBASE_HOST ON CACHE BOOL "Build host file operations" FORCE)
 # The type catalogue checks units as printable NFC text through jb::unicode;
 # jh_add_jhbase() selects the utf8proc checkout of the component registry.
 set(JHBASE_UNICODE ON CACHE BOOL "Build Unicode normalization" FORCE)
+option(JH_WITH_INSTALLER "Build jh with the native component installer" OFF)
+if(JH_WITH_INSTALLER)
+  include("${CMAKE_CURRENT_LIST_DIR}/../../cmake/jh_install_dependencies.cmake")
+  jh_jhbase_dir(_jh_installer_jhbase)
+  jh_require_installer_sources("${_jh_installer_jhbase}")
+  jh_dependency_root(_jh_installer_root)
+  jh_installer_sources("${_jh_installer_jhbase}" "${_jh_installer_root}")
+  set(JHBASE_ARCHIVE ON)
+  set(JHBASE_DOWNLOAD ON)
+  set(JHBASE_INSTALLER ON)
+endif()
 jh_add_jhbase()
 include("${CMAKE_CURRENT_LIST_DIR}/../../cmake/jh_pcre2.cmake")
 jh_add_pcre2()
@@ -38,7 +49,8 @@ endfunction()
 # The failure record of the C modules, repr() of Python strings, which every
 # command quotes in its diagnostics, and SHA-256 digests in hex through the
 # jhbase core (jb/sha256.h), which hal_sha256_* also calls. C11.
-add_library(jh_core STATIC base/jh_failure.c json/jh_python_repr.c json/jh_json_digest.c)
+add_library(jh_core STATIC base/jh_failure.c base/jh_git_url.c
+  json/jh_python_repr.c json/jh_json_digest.c)
 target_include_directories(jh_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/base"
   "${CMAKE_CURRENT_SOURCE_DIR}/json")
 target_link_libraries(jh_core PUBLIC jb::host PRIVATE jb::unicode)
@@ -144,15 +156,35 @@ target_link_libraries(jh_build PUBLIC jh_host jh_device PRIVATE pcre2-8-static)
 if(WIN32)
   target_link_libraries(jh_build PRIVATE shell32)
 endif()
+find_package(Threads REQUIRED)
 add_executable(jh src/main.c src/jh_cli_result.c src/jh_cli_json.c
   src/jh_cli_repository.c src/jh_cli_features.c src/jh_cli_boards.c
   src/jh_cli_config.c src/jh_cli_firmware.c src/jh_cli_firmware_write.c src/jh_cli_hardware.c
   src/jh_cli_library.c src/jh_cli_esp.c src/jh_cli_compile.c src/jh_cli_ota.c
-  src/jh_cli_serial.c src/jh_cli_bootsel.c src/jh_cli_artifact.c)
-target_link_libraries(jh PRIVATE jh_host jh_device jh_build)
+  src/jh_cli_serial.c src/jh_cli_bootsel.c src/jh_cli_artifact.c src/jh_cli_examples.c
+  src/jh_example_runner.c src/jh_cli_sbom.c src/jh_cli_cpd.c
+  src/jh_cpd_report.c src/jh_cpd_gate.c src/jh_cli_gate.c src/jh_hook_text.c
+  src/jh_cli_ide.c src/jh_ide_tasks.c src/jh_ide_view.c src/jh_ide_settings_edit.c
+  src/jh_host_tools.c src/jh_cli_extensions.c src/jh_cli_image.c
+  src/jh_cli_firewall.c src/jh_firewall_linux.c src/jh_firewall_windows.c
+  src/jh_cli_windows_inventory.c)
+set_source_files_properties(src/jh_cli_image.c PROPERTIES
+  COMPILE_DEFINITIONS HAL_ENABLE_CRYPTO
+  INCLUDE_DIRECTORIES "${_jh_hal_source_root}")
+target_link_libraries(jh PRIVATE jh_host jh_device jh_build Threads::Threads)
+if(WIN32)
+  target_link_libraries(jh PRIVATE advapi32 shell32)
+endif()
+if(JH_WITH_INSTALLER)
+  target_sources(jh PRIVATE src/jh_cli_components.c src/jh_component_git.c
+    src/jh_cli_windows_tools.c src/jh_cli_esp_setup.c)
+  target_link_libraries(jh PRIVATE jb::tool_recipes jb::installer jb::archive)
+  target_compile_definitions(jh PRIVATE JH_WITH_INSTALLER=1)
+endif()
 target_compile_features(jh PRIVATE c_std_11)
 jh_tool_target(jh)
 if(MSVC)
+  target_sources(jh PRIVATE src/jh.manifest)
   # The same inputs give the same executable: the linker derives the PE and
   # debug directory timestamps from the content instead of the clock, so the
   # bootstrap's SHA-256 of a rebuilt tool stays comparable.
@@ -300,10 +332,11 @@ if(BUILD_TESTING)
   # libraries are shared. The firmware build steps call a test ESP-IDF backend,
   # so the artifact manifest checks run without an SDK.
   get_target_property(_jh_failure_sources jh SOURCES)
-  list(REMOVE_ITEM _jh_failure_sources src/main.c)
+  list(REMOVE_ITEM _jh_failure_sources src/main.c src/jh_cli_components.c
+    src/jh_component_git.c src/jh_cli_windows_tools.c src/jh_cli_esp_setup.c)
   add_library(jh_failure_objects OBJECT ${_jh_failure_sources} json/jh_json_file.c
     build/jh_compile_run.c)
-  target_link_libraries(jh_failure_objects PRIVATE jh_host jh_device jh_build)
+  target_link_libraries(jh_failure_objects PRIVATE jh_host jh_device jh_build Threads::Threads)
   target_compile_definitions(jh_failure_objects PRIVATE
     jb_fs_status=jh_test_fs_status jb_fs_mkdir=jh_test_fs_mkdir
     jh_serial_check=jh_test_serial_check jh_serial_list=jh_test_serial_list
@@ -311,7 +344,10 @@ if(BUILD_TESTING)
   jh_tool_target(jh_failure_objects)
   add_executable(jh_cli_failures_test tests/test_cli_failures.c
     $<TARGET_OBJECTS:jh_failure_objects>)
-  target_link_libraries(jh_cli_failures_test PRIVATE jh_host jh_device jh_build)
+  target_link_libraries(jh_cli_failures_test PRIVATE jh_host jh_device jh_build Threads::Threads)
+  if(WIN32)
+    target_link_libraries(jh_cli_failures_test PRIVATE advapi32 shell32)
+  endif()
   target_compile_definitions(jh_cli_failures_test PRIVATE JH_TOOL_VERSION="${PROJECT_VERSION}")
   jh_tool_target(jh_cli_failures_test)
   add_test(NAME jh_cli_failures COMMAND jh_cli_failures_test "${_jh_hal_root}"
@@ -357,7 +393,10 @@ if(BUILD_TESTING)
   # and the sanitizers (sanitizer-fuzz).
   set_tests_properties(jh_schema jh_settings jh_config jh_c_layer jh_clocks jh_cli_failures
     jh_library_api PROPERTIES LABELS memcheck)
+  add_executable(jh_cpd_scanner_fixture tests/cpd_scanner_fixture.c)
+  jh_tool_target(jh_cpd_scanner_fixture)
   add_test(NAME jh_cli COMMAND "${CMAKE_COMMAND}" "-DJH=$<TARGET_FILE:jh>"
+    "-DJH_TEST_PMD=$<TARGET_FILE:jh_cpd_scanner_fixture>"
     "-DJH_BUILD=${CMAKE_CURRENT_BINARY_DIR}" "-DJH_CONFIG=$<CONFIG>"
     "-DJH_SUFFIX=${CMAKE_EXECUTABLE_SUFFIX}"
     "-DJH_HAL_SOURCE=${CMAKE_CURRENT_SOURCE_DIR}/../.."
@@ -366,6 +405,12 @@ if(BUILD_TESTING)
     "-DJH_JHBASE=${_jh_cli_jhbase}" "-DJH_PCRE2=${_jh_regex_source}"
     "-DJH_WORK=${CMAKE_CURRENT_BINARY_DIR}/cli-check #% ż" -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_cli.cmake")
   set_tests_properties(jh_cli PROPERTIES TIMEOUT 120)
+  if(JH_WITH_INSTALLER)
+    add_test(NAME jh_components COMMAND "${CMAKE_COMMAND}" "-DJH=$<TARGET_FILE:jh>"
+      "-DJH_WORK=${CMAKE_CURRENT_BINARY_DIR}/components-check"
+      -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_components.cmake")
+    set_tests_properties(jh_components PROPERTIES TIMEOUT 180)
+  endif()
   # The feature registry commands on edited copies of the HAL configuration.
   add_test(NAME jh_features COMMAND "${CMAKE_COMMAND}" "-DJH=$<TARGET_FILE:jh>"
     "-DJH_HAL_SOURCE=${CMAKE_CURRENT_SOURCE_DIR}/../.."
@@ -402,8 +447,15 @@ if(BUILD_TESTING)
   target_link_libraries(jh_compile_copies_test PRIVATE jh_build)
   jh_tool_target(jh_compile_copies_test)
   jh_limit_test_memory(jh_compile_copies_test)
+  set(_jh_compile_lock "")
+  if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_executable(jh_compile_lock_test tests/check_compile_lock.c)
+    jh_tool_target(jh_compile_lock_test)
+    set(_jh_compile_lock "$<TARGET_FILE:jh_compile_lock_test>")
+  endif()
   add_test(NAME jh_compile COMMAND "${CMAKE_COMMAND}" "-DJH=$<TARGET_FILE:jh>"
     "-DJH_COMPILE_COPIES=$<TARGET_FILE:jh_compile_copies_test>"
+    "-DJH_COMPILE_LOCK=${_jh_compile_lock}"
     "-DJH_HAL_SOURCE=${CMAKE_CURRENT_SOURCE_DIR}/../.."
     "-DJH_GENERATOR=${CMAKE_GENERATOR}"
     "-DJH_TEST_PYTHON=${Python3_EXECUTABLE}"

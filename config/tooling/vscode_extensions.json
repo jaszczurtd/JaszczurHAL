@@ -1,0 +1,9 @@
+{
+    "schemaVersion": 1,
+    "recommendations": [
+        "ms-vscode.cpptools",
+        "ms-vscode.cmake-tools",
+        "marus25.cortex-debug",
+        "ms-vscode.vscode-serial-monitor"
+    ]
+}

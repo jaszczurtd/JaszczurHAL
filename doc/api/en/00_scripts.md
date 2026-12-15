@@ -26,7 +26,7 @@ Run commands from the repository root unless a section states otherwise. Use `--
 | Plan a firmware build | `scripts/jh compile --root . --project <dir> --dry-run` (`--json` for the full result) | Prints the configure and build commands `jh-vscode build` would run; `--json` adds the project model (the `config-dump` members), the CMake trees and the cache keys. The command runs nothing and changes no file. |
 | Configure a firmware build | `scripts/jh compile --root . --project <dir> --configure-only` | Runs the CMake configure that `jh-vscode build` starts and stops before the build: resets a stale cache inside the project or the checkout's `.build`, passes the planned environment and records the configured cache keys for the next configure. |
 | Build a firmware | `scripts/jh compile --root . --project <dir>` (`--debug` for the debug build) | Builds the firmware for the selected project, as used by `jh-vscode build`. A second `jh compile` of the same artifact directory waits for the first. The command removes the old artifacts, configures and builds with CMake, explains a memory overflow of a failed link, publishes `firmware.elf`, `.bin`, `.hex` and `.map` with the UF2 and OTA images, then prints the memory map overview. |
-| Generate a firmware compile database | `scripts/jh compile --root . --project <dir> --compile-db` | Writes `compile_commands_patched.json` in the artifact directory. Use `--json` to read its path from `plan.compileDatabase`. |
+| Generate a firmware compile database | `scripts/jh compile --root . --project <dir> --compile-db` | Writes `compile_commands.json` in the artifact directory. Use `--json` to read its path from `plan.compileDatabase`. |
 | Build a linkable library for any target | `scripts/build_link_library.sh --target <id>` | Selects the family runner under `link_libraries/` from the target's build provider and forwards the remaining options. |
 | Build or validate an ESP-IDF project | `scripts/jh esp build --root . --project <dir>` (or `artifacts`) | Resolves the ESP target/board metadata, prepares the pinned SDK on demand, builds or revalidates the project and writes the relocatable multi-image manifest. |
 | Flash an ESP-IDF project | `scripts/jh esp flash --root . --project <dir> --port <port>` | Revalidates the existing build and flashes its images at the manifest offsets. |
@@ -142,7 +142,9 @@ paths, and the current support boundary.
 ### `scripts/windows_host_inventory.ps1`
 
 Read-only Windows PowerShell 5.1 probe used by `runmefirst.ps1` for its final
-host-requirements check. It reports the Windows build and architecture, long-path
+host-requirements check. It uses `jh windows inventory` when the native tool
+is available and reads its JSON as UTF-8. Before bootstrap, the script can
+inspect the host directly. It reports the Windows build and architecture, long-path
 settings, Git, Python, CMake, Ninja, GNU Arm, GNU RISC-V, OpenOCD, picotool,
 VS Code extensions, and optional repository line-ending checks. Required
 failures produce a nonzero exit code. `-Json` emits structured records,
@@ -1009,6 +1011,16 @@ the drift tests import these functions instead of maintaining separate JSON
 templates. The user-facing behavior of every generated task is documented in
 [Generated VS Code Tasks](../../../vscode/README.md#generated-vs-code-tasks).
 
+When renaming a managed task, change its label here, record the old label in
+`config/tooling/vscode_task_aliases.json` and map it directly to the current
+label. Point any earlier aliases for the same task at the current label as
+well. A single `scripts/examples_dispatcher.py generate` then rewrites
+`vscode/examples/tasks.json` first and the example workspaces after it.
+`jh ide vscode sync` replaces the old managed task and updates task
+dependencies and launch references that still use its old label, including
+references written as `{"type": ..., "task": ...}` objects and those inside
+`windows`, `linux` and `osx` overrides.
+
 ### `vscode/tools/create-vscode-example.py`
 
 Generates a standalone dispatcher-backed firmware project with a manifest,
@@ -1044,8 +1056,8 @@ invokes this helper automatically outside `-FirmwareOnly` mode.
 
 ### `scripts/configure_ota_firewall.py`
 
-Idempotently inspects and configures persistent inbound access for the
-host-side OTA callback and OTA discovery replies. The shared entrypoint selects
+Calls `jh ota firewall` to inspect and configure persistent inbound access for
+the host-side OTA callback and OTA discovery replies. The shared entrypoint selects
 a Linux or Windows backend, finds the RFC1918 network on the default IPv4
 interface, scopes the rules to that interface and subnet, and defaults to port
 8266. On Linux it allows TCP for the callback and UDP on the same port, where
@@ -1067,32 +1079,24 @@ and the selected local port. Windows Defender Firewall admits a unicast reply
 to a broadcast query by default, so the Windows backend adds no UDP rule.
 Inspection and planning run without elevation;
 applying the rule requires the caller to restart the command in an already
-elevated PowerShell. The helper never starts an elevated process or changes a
+elevated PowerShell. Without elevation, the command exits with code 2 before
+asking for approval. The helper never starts an elevated process or changes a
 network profile.
 
-Interactive mode prints the full rule scope and asks before making a change.
-`--check` is read-only, `--dry-run` prints the complete plan, `--interface`
+Interactive mode shows the rule scope and any iptables package installation,
+IPv4 ruleset write, and boot service change before asking for approval. On
+Linux, the helper checks whether sudo credentials are available before
+asking for approval. If it exits with code 2 and requests authentication,
+run `sudo -v` and retry the firewall command. The package installation in
+`runmefirst.sh` may outlast the cached sudo credentials, so the script runs
+`sudo -v` right before this step. If firewall setup is still deferred, it
+prints the command to run later (`scripts/jh ota firewall`) and continues
+with Git hook installation. `--check` is
+read-only, `--dry-run` prints the complete plan, `--interface`
 and `--network` override automatic route detection, `--port` selects a
 different fixed OTA host port, and `--yes` supports deliberate
 non-interactive provisioning. Only RFC1918 IPv4 networks are accepted, and
 setup refuses to expose a port already used by another process.
-
-### `scripts/ota_firewall_common.py`
-
-Import-only interface shared by the Linux and Windows OTA firewall backends. It
-owns the validated interface/subnet value, RFC1918 checks, and the common
-`SetupError` failure type. Direct callers should use
-`scripts/configure_ota_firewall.py` so platform selection, consent, and exit
-codes remain consistent.
-
-### `scripts/ota_firewall_windows.py`
-
-Internal Windows Defender Firewall backend selected by
-`scripts/configure_ota_firewall.py`. It discovers active Private IPv4
-networks through NetTCPIP, parses existing NetSecurity rules, validates the
-interface/subnet/port scope, and creates or verifies the persistent inbound
-rule only after the entrypoint has obtained consent. Its command runner is a
-test seam, and the module remains internal to the public entrypoint.
 
 ### `jh artifact`
 
@@ -1173,7 +1177,9 @@ fails it.
 
 ### `scripts/run_cpd.py`
 
-Runs the managed PMD Copy/Paste Detector over owned C/C++ implementation
+Runs the managed PMD Copy/Paste Detector for standalone use. It reads
+`config/tooling/cpd.json`, the same policy the quality gate uses through
+`jh cpd gate`. The policy covers owned C/C++ implementation
 sources and Python files below `scripts/`. The production scan covers `src/`
 and the `jh` host CLI in `tools/jh/`; the test scan covers `tests/`,
 `examples/` and `tools/jh/tests/`. Every production, test, or example
@@ -1235,8 +1241,8 @@ An optional positional argument selects a different repository root.
 
 ### `scripts/generate_sbom.py`
 
-Generates a deterministic CycloneDX 1.5 SBOM. It reads
-`security/third_party.json`, resolves the JaszczurHAL version from
+Calls `jh sbom` to generate a deterministic CycloneDX 1.5 SBOM. The
+native generator reads `security/third_party.json`, resolves the JaszczurHAL version from
 `VERSION`, and writes `security/sbom.cdx.json`. An inventory entry with a
 `pin` takes its version, commit and purl suffix from the named
 `third_party/*_version.conf` (or, through the component manager, from a pin
@@ -1247,11 +1253,12 @@ pin's keys, a literal copy is rejected, and the SBOM records the pin file as
 `--inventory` and `--output` override the default input and output paths.
 `--check` generates a temporary candidate, compares it with the selected
 output, and fails without modifying the tracked file when it is missing or
-stale. The generator uses only the Python standard library.
+stale. A relative `JH_JHBASE_DIR` is resolved from the HAL checkout.
 
 ### `scripts/check_sbom.sh`
 
-Compatibility wrapper that delegates to `scripts/generate_sbom.py --check`.
+Compatibility wrapper that runs `scripts/jh sbom --root <repo> --check` for
+the checkout that holds the script.
 The shared `scripts/sync_generated.py --check` runner is the repository and CI
 freshness gate.
 

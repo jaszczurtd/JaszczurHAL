@@ -155,4 +155,12 @@ def main(
 
 
 if __name__ == "__main__":
-    raise SystemExit(main(sys.argv[1:]))
+    from project_config import run_jh_utility
+
+    options = parse_args(sys.argv[1:])
+    command = ["ide", "extensions", "--root", str(REPOSITORY_ROOT), "--code", options.code]
+    if options.install:
+        command.append("--install")
+    if options.yes:
+        command.append("--yes")
+    raise SystemExit(run_jh_utility(command))

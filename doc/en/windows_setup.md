@@ -167,9 +167,10 @@ intact.
 
 On Windows, CMake caches and compiler dependency files live below the short
 bootstrap `BuildRoot`, grouped by a stable project-path hash and target/board.
-Final ELF, BIN, HEX, UF2, MAP, OTA, and patched compile-database files remain
-under the project's declared `buildDir`. `refresh-intellisense` reads the raw
-database from the short CMake tree and writes its stable project copy.
+Final ELF, BIN, HEX, UF2, MAP and OTA files, and the copy of the compile
+database, remain under the project's declared `buildDir`. `refresh-intellisense`
+reads the database CMake wrote in the short CMake tree and copies its entries
+unchanged to that stable project location.
 
 Every successful build refreshes the selected target artifacts, even when Ninja has nothing to rebuild. Switching targets therefore cannot leave the previous target image in `buildDir`. Starting a build removes the stable set of uploadable files; a failed configuration or compilation cannot leave an old image available for a later upload.
 
@@ -199,7 +200,7 @@ explicit escape hatch for a deliberately selected `--port`; generated tasks do
 not use it. ESP32-S3 Debug builds and managed Cortex-Debug profiles are not
 provided.
 
-GitHub Actions builds a generated application from a Windows path containing spaces for RP2040, RP2350 ARM, RP2350 RISC-V, and STM32G474. Checks cover Ninja configuration, the static-library CMake target where applicable, representative firmware, declared artifacts, the adjusted compilation database, and MSVC warning settings. They also verify that Windows-incompatible POSIX, FreeRTOS, and BearSSL host tests are explicitly marked as disabled. The MSVC job builds and runs a focused HAL CRC test and checks the portable BSD socket-header interface with `/W4 /permissive- /WX`. The full BSD adapter exports POSIX symbols rather than the Winsock ABI, so its tests run on firmware or a Linux host. BearSSL integration tests also require Linux because their test harness and transport use Bash and POSIX sockets.
+GitHub Actions builds a generated application from a Windows path containing spaces for RP2040, RP2350 ARM, RP2350 RISC-V, and STM32G474. Checks cover Ninja configuration, the static-library CMake target where applicable, representative firmware, declared artifacts, the CMake compilation database, and MSVC warning settings. They also verify that Windows-incompatible POSIX, FreeRTOS, and BearSSL host tests are explicitly marked as disabled. The MSVC job builds and runs a focused HAL CRC test and checks the portable BSD socket-header interface with `/W4 /permissive- /WX`. The full BSD adapter exports POSIX symbols rather than the Winsock ABI, so its tests run on firmware or a Linux host. BearSSL integration tests also require Linux because their test harness and transport use Bash and POSIX sockets.
 
 The `windows-tooling` job caches the pinned ESP-IDF revision and official tools, performs a clean production build of `tests/fixtures/esp32s3_phase3`, and publishes its relocatable manifest, build log, bootloader, partition table, and application images. A successful CI build does not validate Phase 3 behavior on hardware.
 

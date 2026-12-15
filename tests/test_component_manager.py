@@ -1456,7 +1456,7 @@ class TrackedContractTests(unittest.TestCase):
         self.assertIn("[switch]$ConfigureHost", bootstrap)
         self.assertIn("[switch]$InstallExtensions", bootstrap)
         self.assertIn("[switch]$FirmwareOnly", bootstrap)
-        self.assertIn("$inventoryArguments += '-FirmwareOnly'", bootstrap)
+        self.assertIn("$inventoryArguments += '--firmware-only'", bootstrap)
         self.assertIn("configure_cortex_debug.py", bootstrap)
         self.assertIn("if (-not $FirmwareOnly)", bootstrap)
         self.assertIn("$cortexDebugArguments += '--check'", bootstrap)

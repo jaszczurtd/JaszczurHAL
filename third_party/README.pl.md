@@ -77,6 +77,18 @@ checkouty z CRLF wybrane przez atrybuty Git `text`/`eol` i ustawienia
 indeksu. Zainicjowane submoduły sprawdza rekurencyjnie względem przypiętych
 commitów i adresów repozytoriów. Niezainicjowane, nieużywane katalogi submodułów
 muszą pozostać puste.
+Gdy zarządzane źródła dopuszczają lokalne zmiany, natywny instalator
+zapisuje stan Git świeżego checkoutu. Zmiana pinu może usunąć poprzedni
+checkout po weryfikacji. Jeśli poprzedni checkout powstał przed
+wprowadzeniem tego zapisu lub zawiera lokalne obiekty Git, jego kopia
+zostaje w `third_party/.jh-component-state/`. Instalator wypisuje jej
+ścieżkę, rozmiar i polecenie, które ją usuwa.
+
+CMake przechowuje źródła zależności natywnego instalatora według commitów
+w `.build/installer-sources/`. Istniejące katalogi buildów CMake mogą
+odwoływać się do źródeł konkretnego commita podczas ponownej konfiguracji
+lub kompilacji.
+
 Skrypty cJSON, LodePNG, TJpg_Decoder, Unity i SX126x dodatkowo
 przywracają taki checkout w trybie normalnym. Sprawdzany
 jest również adres repozytorium źródłowego, w tym repozytoriów BearSSL, LodePNG,
@@ -196,8 +208,8 @@ binarnego ZIP. Menedżer komponentów sprawdza skrót archiwum, pełny wykaz
 rozpakowanych plików i wersję podawaną przez PMD. Jedynym wymaganiem po stronie
 hosta jest systemowy runtime Java; `runmefirst.sh` instaluje
 `default-jre-headless`.
-Skrypt `scripts/run_cpd.py` określa zakres źródeł i progi stosowane w taki sam
-sposób przez `runalltests.sh` i CI.
+Plik `config/tooling/cpd.json` określa zakres źródeł i progi dla
+`jh cpd gate` w bramce oraz samodzielnego `scripts/run_cpd.py`.
 
 Źródła picotool znajdują się w `third_party/picotool`, a wszystkie artefakty
 buildu i plik wykonywalny trafiają do:

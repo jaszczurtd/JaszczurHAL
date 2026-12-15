@@ -17,6 +17,10 @@ extern "C" {
 /** True for a path separator of the host: / on POSIX, / and \ on Windows. */
 bool jh_build_separator(char c);
 
+/** Length of path without its trailing separators; a root ("/", "C:\\")
+ * keeps its separator. */
+size_t jh_build_trimmed_length(const char *path);
+
 /** Length of the prefix of path that names parent, or SIZE_MAX when path
  * lies outside parent. Both paths are absolute and normalized; trailing
  * separators of parent are ignored. Windows compares case-insensitively and

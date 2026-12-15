@@ -712,6 +712,7 @@ typedef struct {
   FILE *log;
   const char *config, *text;
   jb_file_lock_t *lock;
+  jh_process_directory_lock_t *project_lock;
   unsigned polls;
   bool released;
 } lock_wait_t;
@@ -721,7 +722,10 @@ typedef struct {
  * polls instead of letting a build that never announces wait forever. */
 static bool lock_wait_canceled(void *context) {
   lock_wait_t *wait = context;
-  if (!wait->released && ftell(wait->log) > 0)
+  if (!wait->released && wait->project_lock != NULL)
+    wait->released = write_text(wait->config, wait->text) &&
+                     jh_process_unlock_directory(&wait->project_lock) == HAL_OK;
+  else if (!wait->released && ftell(wait->log) > 0)
     wait->released = write_text(wait->config, wait->text) &&
                      jb_file_lock_release(&wait->lock) == HAL_OK;
   return !wait->released && ++wait->polls > 2000;
@@ -735,6 +739,11 @@ static bool lock_wait_canceled(void *context) {
 static int esp_wait_fixture(char **argv) {
   static const jb_vector_t none = {0};
   const bool flash = strcmp(argv[1], "esp-wait-flash") == 0;
+  const bool project_wait = strcmp(argv[1], "esp-wait-project") == 0;
+#ifdef _WIN32
+  if (project_wait)
+    return 64;
+#endif
   jb_string_t lock = {0}, config = {0}, log = {0};
   jb_file_data_t header = {0};
   lock_wait_t wait = {0};
@@ -748,13 +757,16 @@ static int esp_wait_fixture(char **argv) {
       jb_string_init(&log, jb_heap_allocator()) == HAL_OK &&
       jh_path_join(argv[4], ".jh-build.lock", &lock) == HAL_OK &&
       (flash ? jb_string_assign(&config, argv[6], strlen(argv[6]))
-             : jh_path_join(argv[3], "hal_project_config.h", &config)) ==
-          HAL_OK &&
+             : jh_path_join(argv[3],
+                            project_wait ? "device_tree.json"
+                                         : "hal_project_config.h",
+                            &config)) == HAL_OK &&
       jh_path_join(argv[4], "esp-wait.log", &log) == HAL_OK &&
       jb_file_read(argv[7], 4096, &header) == HAL_OK &&
       jb_fs_mkdir(argv[4], true) == HAL_OK &&
-      jb_file_lock_acquire(jb_string_data(&lock), 0, NULL, NULL, &wait.lock) ==
-          HAL_OK &&
+      (project_wait ? jh_process_lock_directory(argv[3], &wait.project_lock)
+                    : jb_file_lock_acquire(jb_string_data(&lock), 0, NULL, NULL,
+                                           &wait.lock)) == HAL_OK &&
       (wait.log = fopen(jb_string_data(&log), "w+b")) != NULL;
   int code = 70;
   if (ready) {
@@ -795,6 +807,7 @@ static int esp_wait_fixture(char **argv) {
   if (wait.log != NULL)
     (void)fclose(wait.log);
   (void)jb_file_lock_release(&wait.lock);
+  (void)jh_process_unlock_directory(&wait.project_lock);
   jb_file_release(&header);
   jh_esp_result_destroy(&result);
   jh_failure_destroy(&failure);
@@ -922,7 +935,8 @@ static int run_fixture(int argc, char **argv) {
     }
   }
   if (argc == 8 && (strcmp(argv[1], "esp-wait") == 0 ||
-                    strcmp(argv[1], "esp-wait-flash") == 0))
+                    strcmp(argv[1], "esp-wait-flash") == 0 ||
+                    strcmp(argv[1], "esp-wait-project") == 0))
     return esp_wait_fixture(argv);
   if (argc >= 7 && strncmp(argv[1], "esp-", 4) == 0)
     return esp_fixture(argc, argv);

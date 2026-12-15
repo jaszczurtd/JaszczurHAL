@@ -103,7 +103,9 @@ static bool reset_cache(jh_compile_ctx_t *c, jb_json_tree_view_t plan,
   (void)fflush(stderr);
   const char *cache = esp_join(&c->e, build, "CMakeCache.txt");
   const hal_status_t status = jb_fs_remove(cache, false);
-  if (status != HAL_OK)
+  /* A project clean that ended after the plan and before the project lock
+   * already removed the cache. */
+  if (status != HAL_OK && status != HAL_ENOENT)
     return status == HAL_ENOMEM
                ? cc_storage(c, status)
                : STEP_FAIL(c, jh_span("failed to reset stale CMake cache in "),
@@ -523,22 +525,25 @@ validate_esp_manifest(jh_compile_ctx_t *c, jb_json_tree_view_t config,
 
 static bool publish_compile_database(jh_compile_ctx_t *c,
                                      jb_json_tree_view_t plan,
-                                     const char *source) {
+                                     const char *source,
+                                     bool can_publish_directly) {
+  const char *destination = plan_text(c, plan, "compileDatabase");
+  bool direct_fallback = false;
   if (source == NULL) {
-    const char *build_dir = plan_text(c, plan, "artifactDir");
-    const char *filename = "compile_commands.json";
     const char *tree = plan_text(c, plan, "cmakeBuildDir");
-    const char *primary = esp_join(&c->e, tree, filename);
-    const char *fallback = esp_join(&c->e, build_dir, filename);
-    if (cc_ok(c)) {
-      if (esp_is_file(primary))
-        source = primary;
-      else if (esp_is_file(fallback))
+    source = esp_join(&c->e, tree, "compile_commands.json");
+    if (cc_ok(c) && !esp_is_file(source)) {
+      const char *artifacts = plan_text(c, plan, "artifactDir");
+      const char *fallback =
+          esp_join(&c->e, artifacts, "compile_commands.json");
+      if (cc_ok(c) &&
+          (can_publish_directly || !cc_same_path(destination, fallback)) &&
+          esp_is_file(fallback)) {
         source = fallback;
-      else
-        (void)STEP_FAIL(
-            c, jh_span("compile database was not generated; checked: "),
-            jh_span(primary), jh_span(", "), jh_span(fallback));
+        direct_fallback = true;
+      } else if (cc_ok(c))
+        (void)STEP_FAIL(c, jh_span("compile database was not generated: "),
+                        jh_span(source));
     }
   }
   if (!cc_ok(c))
@@ -551,6 +556,13 @@ static bool publish_compile_database(jh_compile_ctx_t *c,
     (void)ESP_FAIL(&c->e, jh_span("compile database root must be an array: "),
                    jh_span(source));
 
+  /* ESP-IDF and some CMake manifests place the artifacts alongside the
+   * generated database. Leave the build tool's file intact in that case. */
+  if (cc_ok(c) && !direct_fallback && cc_same_path(destination, source)) {
+    jb_json_tree_destroy(database);
+    return true;
+  }
+
   const jb_json_tree_format_t format = {SIZE_MAX, 2, false, true};
   jb_string_t text = {0};
   size_t written = 0;
@@ -558,7 +570,6 @@ static bool publish_compile_database(jh_compile_ctx_t *c,
       cc_storage(c, jb_json_tree_format(root, &format, jh_string_sink, &text,
                                         &written)) &&
       cc_storage(c, jh_append(&text, "\n"))) {
-    const char *destination = plan_text(c, plan, "compileDatabase");
     jh_failure_t error;
     jh_failure_init(&error);
     jh_esp_t writer = {.failure = &error};
@@ -567,8 +578,7 @@ static bool publish_compile_database(jh_compile_ctx_t *c,
       if (error.status == HAL_ENOMEM)
         (void)cc_storage(c, error.status);
       else
-        (void)ESP_FAIL(&c->e,
-                       jh_span("failed to write patched compile database: "),
+        (void)ESP_FAIL(&c->e, jh_span("failed to write compile database: "),
                        jh_string_span(&error.message));
     }
     jh_failure_destroy(&error);
@@ -656,15 +666,8 @@ static bool lock_build(jh_compile_ctx_t *c, jb_json_tree_view_t plan,
                            jh_span(": "),
                            jh_span(hal_status_to_string(status)));
   const jh_compile_options_t *o = c->options;
-  status = jb_file_lock_acquire(path, 0, o->canceled, o->cancel_context, lock);
-  if (status == HAL_EBUSY) {
-    *waited = true;
-    (void)fprintf(stderr, "waiting for another build of %s (%s)\n", artifacts,
-                  path);
-    (void)fflush(stderr);
-    status = jb_file_lock_acquire(path, UINT32_MAX, o->canceled,
-                                  o->cancel_context, lock);
-  }
+  status = jh_process_lock_build(path, artifacts, stderr, o->canceled,
+                                 o->cancel_context, waited, lock);
   if (status == HAL_ECANCELED) {
     (void)jh_fail_text(c->e.failure, status, 130, "canceled");
     return false;
@@ -674,18 +677,20 @@ static bool lock_build(jh_compile_ctx_t *c, jb_json_tree_view_t plan,
                ? cc_storage(c, status)
                : STEP_FAIL(c, jh_span("cannot lock "), jh_span(path),
                            jh_span(": "),
-                           jh_span(hal_status_to_string(status)));
+                           jh_span(jh_process_lock_reason(status)));
   return true;
 }
 
-/* A run that waited for the lock plans again: the other build may have reset
- * the cache or recorded other cache keys meanwhile, and a stale plan would
- * reset its fresh tree again. The new plan must keep the same lock. A run that
- * locks at once keeps its plan, which reads the CMake tree in its last
- * milliseconds; another configure and build cannot fit between that read and
- * the lock, and planning twice would cost every build about half a second. */
+/* A run that waited for a lock, named by lock and held on path, plans again:
+ * the other build may have reset the cache or recorded other cache keys
+ * meanwhile, and a stale plan would reset its fresh tree again. The new plan
+ * must keep the same build lock. A run that locks at once keeps its plan,
+ * which reads the CMake tree in its last milliseconds; another configure and
+ * build cannot fit between that read and the lock, and planning twice would
+ * cost every build about half a second. */
 static bool replan(jh_compile_ctx_t *c, jh_compile_t *compile,
-                   jb_json_tree_view_t *config, jb_json_tree_view_t *plan) {
+                   jb_json_tree_view_t *config, jb_json_tree_view_t *plan,
+                   const char *lock, const char *path) {
   const char *locked = plan_text(c, *plan, "lockFile");
   const char *toolchain = plan_text(c, *plan, "toolchain");
   jh_compile_t fresh;
@@ -698,13 +703,12 @@ static bool replan(jh_compile_ctx_t *c, jh_compile_t *compile,
     if (strcmp(plan_text(c, *plan, "lockFile"), locked) != 0)
       (void)STEP_FAIL(c,
                       jh_span("the build directory changed while waiting "
-                              "for the build lock "),
-                      jh_span(locked));
+                              "for the "),
+                      jh_span(lock), jh_span(" lock "), jh_span(path));
     if (strcmp(plan_text(c, *plan, "toolchain"), toolchain) != 0)
       (void)STEP_FAIL(c,
-                      jh_span("the toolchain changed while waiting "
-                              "for the build lock "),
-                      jh_span(locked));
+                      jh_span("the toolchain changed while waiting for the "),
+                      jh_span(lock), jh_span(" lock "), jh_span(path));
   } else {
     jh_compile_destroy(&fresh);
   }
@@ -1336,6 +1340,19 @@ typedef struct {
   bool held;
 } held_image_t;
 
+static hal_status_t restore_generated(const held_image_t *image) {
+  jb_fs_info_t output = {0};
+  if (jb_fs_status(image->path, false, &output) == HAL_OK &&
+      output.kind == JB_FS_LINK) {
+    /* A failed producer can leave a link in place of its output. Remove the
+     * link itself before restoring the regular file that was held aside. */
+    const hal_status_t removed = jb_fs_remove(image->path, false);
+    if (removed != HAL_OK && removed != HAL_ENOENT)
+      return removed;
+  }
+  return jb_fs_rename(image->backup, image->path);
+}
+
 static bool hold_generated(jh_compile_ctx_t *c, const char *path,
                            const char *slot, held_image_t *image) {
   image->path = path;
@@ -1345,7 +1362,7 @@ static bool hold_generated(jh_compile_ctx_t *c, const char *path,
     return false;
   hal_status_t status = HAL_OK;
   if (esp_is_file(image->backup))
-    status = jb_fs_rename(image->backup, path);
+    status = restore_generated(image);
   if (status == HAL_OK && !esp_is_file(path))
     return true;
   if (status == HAL_OK)
@@ -1362,7 +1379,7 @@ static void finish_generated(jh_compile_ctx_t *c, held_image_t *image,
     return;
   hal_status_t status = published && esp_is_file(image->path)
                             ? jb_fs_remove(image->backup, false)
-                            : jb_fs_rename(image->backup, image->path);
+                            : restore_generated(image);
   if (status == HAL_OK)
     status = jb_fs_remove(image->directory, false);
   if (status != HAL_OK) {
@@ -1372,6 +1389,22 @@ static void finish_generated(jh_compile_ctx_t *c, held_image_t *image,
                  jh_span(image->backup), jh_span(": "),
                  jh_span(hal_status_to_string(status))));
   }
+}
+
+/* A CMake project may emit its database in the artifact directory during
+ * configuration or through its build target. Withdraw the old publication
+ * before either phase if it would otherwise be mistaken for this output. */
+static bool hold_direct_database(jh_compile_ctx_t *c, jb_json_tree_view_t plan,
+                                 const char *tree, held_image_t *previous,
+                                 bool *direct) {
+  const char *destination = plan_text(c, plan, "compileDatabase");
+  const char *artifacts = plan_text(c, plan, "artifactDir");
+  const char *fallback = esp_join(&c->e, artifacts, "compile_commands.json");
+  const char *raw = esp_join(&c->e, tree, "compile_commands.json");
+  if (cc_ok(c) && cc_same_path(destination, fallback) &&
+      !image_alias(c, destination, raw) && cc_ok(c))
+    *direct = hold_generated(c, destination, ".jh-previous-database", previous);
+  return cc_ok(c);
 }
 
 /* The regular firmware files are already checked by publish. Their sources
@@ -1578,16 +1611,36 @@ static hal_status_t run(const jh_compile_options_t *options,
   jb_json_tree_view_t config = cc_root(compile->config);
   jb_json_tree_view_t plan = cc_root(compile->plan);
   jb_file_lock_t *lock = NULL;
+  jh_process_directory_lock_t *project_lock = NULL;
   const char *saved = NULL;
   held_image_t held[3] = {0};
+  held_image_t previous_database = {0};
+  bool direct_database = false, database_published = false;
   bool published = false;
   bool waited = false;
+  bool waited_project = false;
   int code = -1;
   if (esp_list_init(&c.e, &c.e.strings)) {
+    const char *project = plan_text(&c, config, "_projectDir");
+    const hal_status_t guard =
+        cc_ok(&c)
+            ? jh_process_lock_directory_mode(
+                  project, true, options->canceled, options->cancel_context,
+                  &waited_project, stderr, &project_lock)
+            : failure->status;
+    if (guard != HAL_OK)
+      (void)jh_fail(failure, guard, guard == HAL_ECANCELED ? 130 : 5,
+                    JH_PARTS(jh_span("cannot lock project "), jh_span(project),
+                             jh_span(": "),
+                             jh_span(jh_process_lock_reason(guard))));
+    if (waited_project && cc_ok(&c))
+      (void)replan(&c, compile, &config, &plan, "project", project);
     const char *toolchain = cc_str(&c, cc_get(plan, "toolchain"));
     const bool esp = toolchain != NULL && strcmp(toolchain, "esp-idf") == 0;
-    if ((!esp || !build) &&
-        (toolchain == NULL || strcmp(toolchain, "cmake") != 0))
+    if (!cc_ok(&c)) {
+      /* The failure of the project lock or of the new plan stands. */
+    } else if ((!esp || !build) &&
+               (toolchain == NULL || strcmp(toolchain, "cmake") != 0))
       (void)jh_fail_text(
           failure, HAL_EUNSUPPORTED, 2,
           build ? "unsupported firmware build toolchain"
@@ -1601,8 +1654,9 @@ static hal_status_t run(const jh_compile_options_t *options,
     else if (wanted(options->ota_copy) && (!build || options->compile_db))
       (void)jh_fail_text(failure, HAL_EUNSUPPORTED, 2,
                          "--ota-copy applies to a firmware build");
-    else if (lock_build(&c, plan, &lock, &waited) &&
-             (!waited || replan(&c, compile, &config, &plan)) &&
+    else if (cc_ok(&c) && lock_build(&c, plan, &lock, &waited) &&
+             (!waited || replan(&c, compile, &config, &plan, "build",
+                                plan_text(&c, plan, "lockFile"))) &&
              (!wanted(options->uf2_copy) ||
               check_copy_directory(&c, plan,
                                    image_path(&c, options->uf2_copy))) &&
@@ -1619,7 +1673,7 @@ static hal_status_t run(const jh_compile_options_t *options,
                                   compile->esp_flash_manifest_sha256, &database,
                                   &application)) {
           if (options->compile_db)
-            (void)publish_compile_database(&c, plan, database);
+            (void)publish_compile_database(&c, plan, database, false);
           else if (wanted(options->ota_copy) &&
                    keep_esp_application(&c, plan, application.path,
                                         options->ota_copy, &compile->ota,
@@ -1633,15 +1687,20 @@ static hal_status_t run(const jh_compile_options_t *options,
                  reset_cache(&c, plan, tree) &&
                  (!build || options->compile_db ||
                   hold_custom_images(&c, config, plan, held)) &&
+                 (!build || !options->compile_db ||
+                  hold_direct_database(&c, plan, tree, &previous_database,
+                                       &direct_database)) &&
                  run_step(&c, plan, "configure", "configureEnvironment", NULL,
                           &code) &&
                  step_code(&c, "configure", code) &&
-                 record_keys(&c, plan, tree) && build &&
-                 run_build(&c, config, plan)) {
-        if (options->compile_db)
-          (void)publish_compile_database(&c, plan, NULL);
-        else if (retry_custom_images(&c, config, plan, held) &&
-                 publish(&c, config, plan, saved)) {
+                 record_keys(&c, plan, tree) && build) {
+        if (options->compile_db) {
+          if (run_build(&c, config, plan))
+            database_published =
+                publish_compile_database(&c, plan, NULL, direct_database);
+        } else if (run_build(&c, config, plan) &&
+                   retry_custom_images(&c, config, plan, held) &&
+                   publish(&c, config, plan, saved)) {
           published = true;
           if (keep_images(&c, config, plan, compile))
             (void)cc_memory_overview(&c, tree,
@@ -1652,6 +1711,14 @@ static hal_status_t run(const jh_compile_options_t *options,
   }
   for (size_t i = 0; i < COUNTOF(held); ++i)
     finish_generated(&c, &held[i], published);
+  if (previous_database.held)
+    finish_generated(&c, &previous_database, database_published);
+  else if (direct_database && !database_published) {
+    const hal_status_t status = jb_fs_remove(previous_database.path, false);
+    if (status != HAL_OK && status != HAL_ENOENT)
+      (void)sync_fail(&c, "cannot discard failed database output ",
+                      previous_database.path, status);
+  }
   const hal_status_t cleaned =
       saved != NULL ? jb_fs_remove(saved, true) : HAL_OK;
   if (cleaned != HAL_OK && cleaned != HAL_ENOENT && failure->status == HAL_OK)
@@ -1662,6 +1729,8 @@ static hal_status_t run(const jh_compile_options_t *options,
   if (released != HAL_OK && failure->status == HAL_OK)
     (void)STEP_FAIL(&c, jh_span("cannot release the build lock: "),
                     jh_span(hal_status_to_string(released)));
+  if (jh_process_unlock_directory(&project_lock) != HAL_OK)
+    (void)jh_fail_text(failure, HAL_EIO, 5, "cannot release project lock");
   jh_list_destroy(&c.e.strings);
   jh_hardware_registry_destroy(&c.e.hardware);
   jh_feature_registry_destroy(&c.e.features);

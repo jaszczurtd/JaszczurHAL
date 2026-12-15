@@ -6,7 +6,7 @@
     "jaszczurhal.vscodeEntryWindows": "../../vscode/entry/jh-vscode.cmd",
     "cortex-debug.gdbPath.linux": "gdb-multiarch",
     "C_Cpp.default.configurationProvider": "",
-    "C_Cpp.default.compileCommands": "${workspaceFolder}/../../.build/examples/27_lora_point_to_point/rp2040/pico-core1262-hf/compile_commands_patched.json",
+    "C_Cpp.default.compileCommands": "${workspaceFolder}/../../.build/examples/27_lora_point_to_point/rp2040/pico-core1262-hf/compile_commands.json",
     "C_Cpp.errorSquiggles": "enabled",
     "C_Cpp.files.exclude": {
         "**/.build": true

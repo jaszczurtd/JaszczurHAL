@@ -7,7 +7,7 @@
     "buildDir": "${jhRoot}/.build/hardware/bluetooth_observer",
     "cmakeBuildDir": "${buildDir}/cmake",
     "cmake": {
-        "sourceDir": "${project}/../../../cmake/jh_firmware_project",
+        "sourceDir": "${jhRoot}/cmake/jh_firmware_project",
         "cache": {
             "JH_ARTIFACT_DIR": "${buildDir}",
             "JH_PROJECT_DIR": "${project}",
@@ -18,6 +18,6 @@
         "elf": "${buildDir}/firmware.elf",
         "uf2": "${buildDir}/firmware.uf2",
         "map": "${buildDir}/firmware.map",
-        "compileCommands": "${buildDir}/compile_commands_patched.json"
+        "compileCommands": "${buildDir}/compile_commands.json"
     }
 }

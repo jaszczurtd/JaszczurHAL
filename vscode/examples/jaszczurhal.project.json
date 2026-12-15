@@ -23,6 +23,6 @@
     "artifacts": {
         "elf": "${buildDir}/firmware.elf",
         "uf2": "${buildDir}/firmware.uf2",
-        "compileCommands": "${buildDir}/compile_commands_patched.json"
+        "compileCommands": "${buildDir}/compile_commands.json"
     }
 }

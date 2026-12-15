@@ -64,7 +64,7 @@ static const char *environment(jh_cli_t *ctx, const char *name) {
 
 /* The jh the configure verifies: JH_EXECUTABLE when it names a file of this
  * checkout (JH_EXECUTABLE_ROOT empty or this checkout), else this program. */
-static const char *jh_executable(jh_cli_t *ctx, const char *root) {
+const char *jh_cli_executable(jh_cli_t *ctx, const char *root) {
   const char *given = environment(ctx, "JH_EXECUTABLE");
   const char *given_root = environment(ctx, "JH_EXECUTABLE_ROOT");
   jb_fs_info_t info = {0};
@@ -86,12 +86,17 @@ int jh_cli_compile(jh_cli_t *ctx) {
   const bool debug = a->present[opt_debug];
   const bool uf2_copy = a->present[opt_uf2_copy];
   const bool ota_copy = a->present[opt_ota_copy];
+  const bool clean = strcmp(ctx->command->name, "project.clean") == 0;
   const bool incompatible =
       (compile_db && (configure || debug || neutral_identity)) ||
       (neutral_identity && debug) ||
       ((uf2_copy || ota_copy) && (dry_run || configure || compile_db));
-  if (!jh_cli_value(ctx, opt_root, "compile requires --root") ||
-      !jh_cli_value(ctx, opt_project, "compile requires --project") ||
+  if (!jh_cli_value(ctx, opt_root,
+                    clean ? "project clean requires --root"
+                          : "compile requires --root") ||
+      !jh_cli_value(ctx, opt_project,
+                    clean ? "project clean requires --project"
+                          : "compile requires --project") ||
       !jh_cli_require(
           ctx, dry_run && configure ? HAL_EINVAL : HAL_OK, 2,
           "compile takes --dry-run or --configure-only, not both") ||
@@ -117,9 +122,10 @@ int jh_cli_compile(jh_cli_t *ctx) {
   options.port = a->values[opt_port];
   options.bootsel_volume = a->values[opt_bootsel_volume];
   options.python = a->values[opt_python];
-  options.jh = jh_executable(ctx, root);
+  options.jh = jh_cli_executable(ctx, root);
   options.verbose = a->present[opt_verbose];
   options.debug = debug;
+  options.manifest_only = a->present[opt_manifest_only];
   options.compile_db = compile_db;
   options.neutral_identity = neutral_identity;
   options.uf2_copy = a->values[opt_uf2_copy];
@@ -129,6 +135,16 @@ int jh_cli_compile(jh_cli_t *ctx) {
   options.canceled = dry_run ? NULL : jh_cli_canceled;
   if (ctx->failure.status != HAL_OK)
     return 0;
+  if (clean) {
+    if (jh_cli_ok(ctx, jh_compile_clean(&options, &ctx->failure)) &&
+        ctx->json) {
+      jh_result_begin(ctx, 128, 4);
+      jh_result_text(ctx, "command", "project.clean");
+      jh_result_text(ctx, "status", "HAL_OK");
+      (void)jh_result_finish(ctx);
+    }
+    return 0;
+  }
   jh_compile_t compile;
   jh_compile_init(&compile);
   if (!jh_cli_ok(ctx, jh_compile_plan(&options, &compile, &ctx->failure)) ||

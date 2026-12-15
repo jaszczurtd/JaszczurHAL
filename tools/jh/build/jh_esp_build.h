@@ -79,6 +79,11 @@ void jh_esp_result_destroy(jh_esp_result_t *result);
 hal_status_t jh_esp_run(const jh_esp_options_t *options,
                         jh_esp_result_t *result, jh_failure_t *failure);
 
+/** Prepare or verify the pinned SDK tools in options->idf_dir. The caller
+ * supplies the checked-out sources and a host interpreter. */
+hal_status_t jh_esp_setup_tools(const jh_esp_options_t *options, bool check,
+                                jh_failure_t *failure);
+
 #ifdef __cplusplus
 }
 #endif

@@ -73,6 +73,17 @@ edits. CRLF checkouts selected by Git's `text`/`eol` attributes and
 clean/process filters or refresh the index. Initialized submodules are checked
 recursively against their pinned commits and repository URLs. Uninitialized,
 unused submodule directories must remain empty.
+For managed sources that allow local changes, the native installer records
+the Git state of a fresh checkout. A pin update can remove the previous
+checkout after verification. If the previous checkout predates this record
+or contains local Git objects, its copy stays under
+`third_party/.jh-component-state/`. The installer reports the path and size
+of the copy, along with the command that removes it.
+
+The native installer's CMake source dependencies are cached by commit under
+`.build/installer-sources/`. Existing CMake build directories can refer to
+that commit's source directory when configuring or rebuilding.
+
 The cJSON, LodePNG, TJpg_Decoder, Unity and SX126x helpers also
 restore such a checkout in normal mode.
 Configured repository origins are enforced, including the project-owned
@@ -178,8 +189,8 @@ PMD 7.26.0, pinned by jhbase's `pmd_version.conf`, is installed from its
 authenticated binary ZIP below `third_party/pmd/`. The component manager verifies the archive digest, complete
 extracted-file manifest, and reported PMD version. A system Java runtime is the
 only host requirement; `runmefirst.sh` installs `default-jre-headless`.
-`scripts/run_cpd.py` owns the source scope and thresholds used identically by
-`runalltests.sh` and CI.
+`config/tooling/cpd.json` defines the source scope and thresholds for
+`jh cpd gate` in the quality gate and the standalone `scripts/run_cpd.py`.
 
 picotool sources live in `third_party/picotool`, while all generated build
 artifacts and the executable live under:

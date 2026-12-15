@@ -242,6 +242,15 @@
     "cmake-minimum",
     "ccache"
   ],
+  "toolSources": {
+    "picotool": {
+      "id": "picotool",
+      "config": "picotool_version.conf",
+      "prefix": "PICOTOOL",
+      "requiredPaths": ["CMakeLists.txt", "LICENSE.TXT", "main.cpp"],
+      "clean": true
+    }
+  },
   "jhbasePins": {
     "ccache": {
       "config": "ccache_version.conf",

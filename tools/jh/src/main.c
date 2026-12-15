@@ -93,7 +93,9 @@ static const option_spec_t options[] = {
     {"port", "<path|port>",
      "Serial device (ESP flash/read, monitor) or OTA UDP destination port"},
     {"tool", "<path>", "Device tool executable (ESP read: ESP-IDF Python)"},
-    {"interface", "<script>", "OpenOCD probe interface configuration"},
+    {"interface", "<script|name>",
+     "OpenOCD probe interface configuration (firmware upload) or network "
+     "interface of the firewall rule (ota firewall)"},
     {"target-config", "<script>", "OpenOCD target configuration"},
     {"address", "<number>",
      "Flash start address, decimal or 0x (firmware read also requires --size)"},
@@ -158,8 +160,9 @@ static const option_spec_t options[] = {
      "lock is released (compile)"},
     {"debug", NULL, "Build the debug configuration of the project (compile)"},
     {"python", "<path>",
-     "Python3_EXECUTABLE of the configure (compile; default: "
-     "JH_COMPONENT_PYTHON, then python3 or python from PATH)"},
+     "Python interpreter of compile, links resolved: Python3_EXECUTABLE of a "
+     "CMake configure (default: JH_COMPONENT_PYTHON, then python3 or python "
+     "from PATH) or JH_COMPONENT_PYTHON of an ESP-IDF build"},
     {"bootsel-volume", "<id>",
      "Select a BOOTSEL mount, block path or volume GUID"},
     {"host", "<name|IPv4>", "Explicit destination for OTA discovery or upload"},
@@ -192,6 +195,32 @@ static const option_spec_t options[] = {
     {"program-offset", "<bytes>", "Flash offset of the OTA program slot"},
     {"generation", "<number>", "Generation of the unsigned OTA image"},
     {"image-version", "<text>", "Version text of the unsigned OTA image"},
+    {"absolute", NULL, "Use an absolute Git hooks path"},
+    {"manifest-only", NULL, "Ignore the project's local IDE selection"},
+    {"inventory", "<path>", "Component inventory for the SBOM"},
+    {"esp-idf-tools", "<path>", "Pinned ESP-IDF tool inventory for the SBOM"},
+    {"language", "<name>", "CPD language (cpp or python)"},
+    {"minimum-tokens", "<count>",
+     "Smallest token count of a reported duplicate"},
+    {"component-dir", "<path>",
+     "Component checkout directory: verified for Pico SDK, FreeRTOS, ESP-IDF "
+     "and jhbase, prepared for other components"},
+    {"submodules", "<paths>", "Override the source component's submodule list"},
+    {"entry", "<path>", "Stage runner entry point"},
+    {"stage", "<name>", "Quality gate stage to run; repeatable"},
+    {"template-only", NULL, "Render IDE files without project customizations"},
+    {"usb-product", "<name>", "USB product name in the IDE task description"},
+    {"line-width", "<count>",
+     "Base64 characters per C string line (default: 96)"},
+    {"code", "<path>", "VS Code command or executable path"},
+    {"install", NULL, "Install the missing recommended extensions"},
+    {"yes", NULL, "Apply the proposed operation without a prompt"},
+    {"network", "<CIDR>", "Local IPv4 network for the OTA firewall rule"},
+    {"tools-root", "<path>", "Managed Windows tool directory"},
+    {"prefer-managed", NULL,
+     "Select pinned Windows tools even when PATH has suitable programs"},
+    {"firmware-only", NULL, "Treat editor integrations as optional"},
+    {"sources-only", NULL, "Check or prepare the ESP-IDF source checkout only"},
     {"json", NULL, "Write a versioned JSON result on stdout"},
     {"json-version", "<major>",
      "Require a supported JSON result major version (1)"},
@@ -404,7 +433,8 @@ static const jh_command_spec_t commands[] = {
      {opt_root, opt_project, opt_target, opt_board_option, opt_assembly,
       opt_variant_option, opt_port, opt_bootsel_volume, opt_python, opt_verbose,
       opt_debug, opt_dry_run, opt_configure_only, opt_compile_db,
-      opt_neutral_identity, opt_uf2_copy, opt_ota_copy, opt_count}},
+      opt_neutral_identity, opt_uf2_copy, opt_ota_copy, opt_manifest_only,
+      opt_count}},
     {"ota",
      "discover",
      "ota.discover",
@@ -451,6 +481,92 @@ static const jh_command_spec_t commands[] = {
      "check-uf2-range",
      "artifact.check-uf2-range",
      {opt_file, opt_start, opt_end, opt_count}},
+#ifdef JH_WITH_INSTALLER
+    {"components",
+     "ensure",
+     "components.ensure",
+     {opt_root, opt_name, opt_check, opt_cmake, opt_git, opt_jobs,
+      opt_component_dir, opt_sdk_dir, opt_submodules, opt_count}},
+#endif
+    {"example",
+     "list",
+     "example.list",
+     {opt_root, opt_input_root, opt_example, opt_count}},
+    {"example",
+     "build",
+     "example.build",
+     {opt_root, opt_input_root, opt_target, opt_example, opt_jobs, opt_python,
+      opt_verbose, opt_count}},
+    {"repository",
+     "install-hooks",
+     "repository.install-hooks",
+     {opt_root, opt_git, opt_absolute, opt_count}},
+    {"repository", "normalize", "repository.normalize", {opt_file, opt_count}},
+    {"repository",
+     "check-message",
+     "repository.check-message",
+     {opt_file, opt_count}},
+    {"config", "matrix", "config.matrix", {opt_root, opt_project, opt_count}},
+    {"sbom",
+     "",
+     "sbom",
+     {opt_root, opt_inventory, opt_esp_tools, opt_output, opt_check,
+      opt_count}},
+    {"cpd",
+     "scan",
+     "cpd.scan",
+     {opt_root, opt_tool, opt_file, opt_output, opt_language,
+      opt_minimum_tokens, opt_count}},
+    {"cpd", "inspect", "cpd.inspect", {opt_root, opt_file, opt_count}},
+    {"cpd",
+     "gate",
+     "cpd.gate",
+     {opt_root, opt_output, opt_tool, opt_minimum_tokens, opt_count}},
+    {"gate",
+     "run",
+     "gate.run",
+     {opt_root, opt_entry, opt_stage, opt_jobs, opt_output, opt_file, opt_tool,
+      opt_count}},
+    {"ide",
+     "vscode",
+     "ide.vscode",
+     {opt_root, opt_project, opt_check, opt_dry_run, opt_template_only,
+      opt_assembly, opt_target, opt_board_option, opt_name, opt_usb_product,
+      opt_count}},
+    {"ide",
+     "extensions",
+     "ide.extensions",
+     {opt_root, opt_code, opt_install, opt_yes, opt_count}},
+    {"project",
+     "clean",
+     "project.clean",
+     {opt_root, opt_project, opt_target, opt_board_option, opt_assembly,
+      opt_variant_option, opt_manifest_only, opt_count}},
+    {"artifact",
+     "image-base64",
+     "artifact.image-base64",
+     {opt_file, opt_output, opt_name, opt_line_width, opt_count}},
+    {"ota",
+     "firewall",
+     "ota.firewall",
+     {opt_port, opt_probe_interface, opt_network, opt_yes, opt_check,
+      opt_dry_run, opt_count}},
+    {"windows",
+     "inventory",
+     "windows.inventory",
+     {opt_root, opt_firmware_only, opt_count}},
+#ifdef JH_WITH_INSTALLER
+    {"windows",
+     "tools",
+     "windows.tools",
+     {opt_root, opt_tools_root, opt_build_dir, opt_python, opt_check,
+      opt_prefer_managed, opt_cmake, opt_git, opt_count}},
+    {"esp",
+     "setup",
+     "esp.setup",
+     {opt_root, opt_git, opt_idf_dir, opt_python, opt_check, opt_sources_only,
+      opt_submodules, opt_count}},
+#endif
 };
 
 static const char usage[] =
@@ -473,10 +589,13 @@ static const char usage[] =
     " [--boards-root <path>] [--output-root <path>]\n"
     "       jh repository files --root <path> --git <executable> "
     "[options]\n"
+    "       jh repository install-hooks --root <path> [--git <path>]"
+    " [--absolute]\n"
     "       jh config inspect [--header <path>] [--define <NAME[=VALUE]>]..."
     " [--preinclude <path>]\n"
     "       jh config directives --file <path>\n"
     "       jh config build --root <path> --target <id> [options] --json\n"
+    "       jh config matrix --root <path> --project <path> --json\n"
     "       jh config cmake --root <path> --target <id> --output <path> "
     "[options]\n"
     "       jh feature list (--root <path> | --config-root <path>)\n"
@@ -515,8 +634,38 @@ static const char usage[] =
     "[options]\n"
     "       jh compile --root <path> --project <path>"
     " [--dry-run | --configure-only] [--compile-db | --neutral-identity]"
-    " [--uf2-copy <dir>] [--ota-copy <dir>] [options]\n\n";
+    " [--uf2-copy <dir>] [--ota-copy <dir>] [options]\n";
+static const char workflow_usage[] =
+#ifdef JH_WITH_INSTALLER
+    "       jh esp setup --root <path> [--check | --sources-only]\n"
+    "       jh windows tools --root <path> [--check] [--prefer-managed]\n"
+    "       jh components ensure --root <path> --name <component>"
+    " [--check] [--jobs <count>]\n"
+#endif
+    "       jh example list --root <path>\n"
+    "       jh example build --root <path> --target <id> [--example <name>]..."
+    " [--jobs <count>]\n"
+    "       jh sbom --root <path> [--check | --output <path>]\n"
+    "       jh cpd scan --root <path> --tool <pmd> --file <source list>\n"
+    "          --output <report> --language <cpp|python> [--minimum-tokens "
+    "<count>]\n"
+    "       jh cpd inspect --root <path> --file <report> [--json]\n"
+    "       jh cpd gate --root <path> [--output <directory>] [--tool <pmd>]\n"
+    "       jh gate run --root <path> --entry <path> --output "
+    "<stage-times.tsv>\n"
+    "          --stage <name> [--stage <name>]... [--tool <interpreter>]\n"
+    "       jh ide vscode sync|check --project <path> [--root <path>]\n"
+    "       jh ide extensions --root <path> [--install [--yes]] [--code "
+    "<path>]\n"
+    "       jh project clean --root <path> --project <path> [options]\n"
+    "       jh windows inventory [--root <path>] [--firmware-only] [--json]\n"
+    "       jh repository (normalize | check-message) --file <path>\n"
+    "\n";
 static const char device_usage[] =
+    "       jh artifact image-base64 --file <path> [--output <path>]"
+    " [--name <identifier>] [--line-width <count>] [--json]\n"
+    "       jh ota firewall [--interface <name>] [--network <CIDR>]"
+    " [--port <port>] [--check | --dry-run | --yes] [--json]\n"
     "       jh artifact package-ota --file <bin> --output <ota> --target <id>\n"
     "          --program-offset <bytes> --generation <number> --image-version "
     "<text>\n"
@@ -610,12 +759,13 @@ static void parse_arguments(jh_cli_t *ctx, size_t argc,
                          JH_PARTS(jh_span("unknown option: "), jh_span(text)));
       break;
     }
-    const bool repeatable = id == opt_define || id == opt_request ||
-                            id == opt_compiler_flag || id == opt_source ||
-                            id == opt_required_feature ||
-                            id == opt_input_root || id == opt_esp_sdkconfig ||
-                            id == opt_feature_option || id == opt_include_dir ||
-                            id == opt_link_library || id == opt_identity_token;
+    const bool repeatable =
+        id == opt_define || id == opt_request || id == opt_compiler_flag ||
+        id == opt_source || id == opt_required_feature ||
+        id == opt_input_root || id == opt_esp_sdkconfig ||
+        id == opt_feature_option || id == opt_include_dir ||
+        id == opt_link_library || id == opt_identity_token ||
+        id == opt_example || id == opt_stage;
     if (parsed.present[id] && !repeatable) {
       (void)jh_cli_error(
           ctx, HAL_EINVAL, 2,
@@ -665,7 +815,7 @@ static void select_command(jh_cli_t *ctx) {
     const char *second =
         count >= 2 ? jb_string_data(jh_list_at(&ctx->args.command, 1)) : "";
     for (size_t i = 0; i < COUNTOF(commands); ++i)
-      if ((count < 3 || i == cmd_firmware_write) &&
+      if ((count < 3 || i == cmd_firmware_write || i == cmd_ide_vscode) &&
           strcmp(first, commands[i].first) == 0 &&
           strcmp(second, commands[i].second) == 0) {
         ctx->command = &commands[i];
@@ -693,12 +843,28 @@ static void reject_foreign_options(jh_cli_t *ctx) {
   }
 }
 
+/* Whether a command of this build accepts option id. The options from --json
+ * on apply to every command, as in reject_foreign_options; the options of the
+ * installer commands are absent from a build without them. */
+static bool option_listed(size_t id) {
+  if (id >= opt_machine)
+    return true;
+  for (size_t c = 0; c < COUNTOF(commands); ++c)
+    for (size_t i = 0; commands[c].accepted[i] != opt_count; ++i)
+      if ((size_t)commands[c].accepted[i] == id)
+        return true;
+  return false;
+}
+
 static void show_help(jh_cli_t *ctx) {
   jb_string_t text = {0};
   hal_status_t status = jb_string_init(&text, jb_heap_allocator());
   jh_put(&text, &status, usage);
+  jh_put(&text, &status, workflow_usage);
   jh_put(&text, &status, device_usage);
   for (size_t i = 0; i < COUNTOF(options) && status == HAL_OK; ++i) {
+    if (!option_listed(i))
+      continue;
     jh_put(&text, &status, "  --");
     jh_put(&text, &status, options[i].name);
     if (options[i].value != NULL) {
@@ -785,6 +951,8 @@ static int dispatch(jh_cli_t *ctx, size_t argc, const char *const *argv) {
     return jh_cli_features(ctx);
   case cmd_repository:
     return jh_cli_repository(ctx);
+  case cmd_repository_hooks:
+    return jh_cli_repository_hooks(ctx);
   case cmd_config:
     return jh_cli_config(ctx);
   case cmd_directives:
@@ -846,7 +1014,43 @@ static int dispatch(jh_cli_t *ctx, size_t argc, const char *const *argv) {
   case cmd_esp_artifacts:
     return jh_cli_esp(ctx, (jh_command_id_t)(ctx->command - commands));
   case cmd_compile:
+  case cmd_project_clean:
     return jh_cli_compile(ctx);
+#ifdef JH_WITH_INSTALLER
+  case cmd_components_ensure:
+    return jh_cli_components(ctx);
+  case cmd_windows_tools:
+    return jh_cli_windows_tools(ctx);
+  case cmd_esp_setup:
+    return jh_cli_esp_setup(ctx);
+#endif
+  case cmd_examples_list:
+  case cmd_examples_build:
+    return jh_cli_examples(ctx);
+  case cmd_project_matrix:
+    return jh_cli_project_matrix(ctx);
+  case cmd_sbom:
+    return jh_cli_sbom(ctx);
+  case cmd_cpd_scan:
+  case cmd_cpd_inspect:
+    return jh_cli_cpd(ctx);
+  case cmd_cpd_gate:
+    return jh_cli_cpd_gate(ctx);
+  case cmd_gate_run:
+    return jh_cli_gate(ctx);
+  case cmd_repository_normalize:
+  case cmd_repository_check_message:
+    return jh_cli_hook_text(ctx);
+  case cmd_ide_vscode:
+    return jh_cli_ide_vscode(ctx);
+  case cmd_ide_extensions:
+    return jh_cli_ide_extensions(ctx);
+  case cmd_image_base64:
+    return jh_cli_image_base64(ctx);
+  case cmd_ota_firewall:
+    return jh_cli_ota_firewall(ctx);
+  case cmd_windows_inventory:
+    return jh_cli_windows_inventory(ctx);
   case cmd_ota_discover:
     return jh_cli_ota_discover(ctx);
   case cmd_ota_upload:

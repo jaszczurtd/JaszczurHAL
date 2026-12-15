@@ -30,12 +30,11 @@ import examples_dispatcher
 import component_manager
 import compiler_cache
 import configure_cortex_debug
-import manage_vscode_extensions
+import project_config
 from board_registry import tooling_target_registry
 from vscode_task_config import (
     VSCODE_ENTRY_CONFIG,
     VSCODE_ENTRY_WINDOWS_CONFIG,
-    VSCODE_EXTENSION_RECOMMENDATIONS,
     assembly_debug_builds,
     cortex_debug_launch_document,
     project_tasks_document,
@@ -317,70 +316,10 @@ for path in upstream_files:
 
 registry = tooling_target_registry(ROOT)
 expected_tasks = project_tasks_document(registry, "rp2040", "pico")
-dispatcher_log = examples_dispatcher.dispatcher_log_path(
-    "rp2350-arm",
-    "01_core_runtime",
-)
-require(
-    dispatcher_log.parent == ROOT.resolve() / ".build" / "examples" / "logs",
-    "example dispatcher logs are outside the example build directory",
-)
-require(
-    dispatcher_log.name
-    == "jh_examples_dispatcher_rp2350-arm_01_core_runtime.log",
-    "example dispatcher log name changed unexpectedly",
-)
 require(
     examples_dispatcher.tasks_for("rp2040", "pico", None) == expected_tasks,
     "example dispatcher bypasses the shared task builder",
 )
-
-with tempfile.TemporaryDirectory(prefix="jh dispatcher runner ") as temp_dir:
-    log_path = Path(temp_dir) / "dispatcher.log"
-    with mock.patch.object(
-        examples_dispatcher,
-        "dispatcher_log_path",
-        return_value=log_path,
-    ), mock.patch.object(
-        examples_dispatcher.time,
-        "monotonic",
-        side_effect=[10.0, 12.5],
-    ), mock.patch.object(
-        examples_dispatcher.subprocess,
-        "run",
-        return_value=subprocess.CompletedProcess([], 0),
-    ) as dispatcher_run:
-        runner_result = examples_dispatcher.run_one_example(
-            "fixture-jh",
-            ROOT / "examples" / "05_serial_gps",
-            "rp2040",
-            ["--board", "pico"],
-            [None, "SWSERIAL"],
-            3,
-            False,
-        )
-    require(
-        runner_result
-        == (True, "05_serial_gps@rp2040", log_path, 2.5),
-        f"dispatcher worker returned an invalid result tuple: {runner_result}",
-    )
-    commands = [call.args[0] for call in dispatcher_run.call_args_list]
-    require(
-        len(commands) == 2
-        and all(command[:4] == ["fixture-jh", "compile", "--root", str(ROOT)]
-                and command[command.index("--python") + 1] == sys.executable
-                for command in commands)
-        and "--variant" not in commands[0]
-        and commands[1][-2:] == ["--variant", "SWSERIAL"]
-        and all(command[command.index("--board") + 1] == "pico" for command in commands),
-        "dispatcher worker did not build the base and the variant on the manifest board",
-    )
-    for call in dispatcher_run.call_args_list:
-        require(
-            call.kwargs["env"]["CMAKE_BUILD_PARALLEL_LEVEL"] == "3"
-            and call.kwargs["env"]["JH_VSCODE_MEMORY_OVERVIEW"] == "0",
-            "dispatcher worker did not propagate the bounded parallel environment",
-        )
 
 with tempfile.TemporaryDirectory(prefix="jh compiler cache ") as temp_dir:
     scratch = checkout_alias(temp_dir)
@@ -488,47 +427,28 @@ build_args = SimpleNamespace(
     target="rp2040",
     jobs=6,
     verbose=False,
+    compiler_cache=False,
 )
-with mock.patch.object(
-    examples_dispatcher,
-    "run_one_example",
-    return_value=(
-        True,
-        "05_serial_gps@rp2040",
-        Path(tempfile.gettempdir()) / "dispatcher.log",
-        0.1,
-    ),
-) as scheduled_runner, redirect_stdout(io.StringIO()):
+output = io.StringIO()
+with mock.patch.object(project_config, "jh_executable", return_value="jh"), \
+     mock.patch.object(examples_dispatcher.subprocess, "Popen") as start, redirect_stdout(output):
+    child = start.return_value.__enter__.return_value
+    child.stdout = io.StringIO("built 4 configuration(s) from 2 example project(s)\n")
+    child.wait.return_value = 0
     require(
         examples_dispatcher.build(build_args) == 0,
-        "dispatcher scheduler rejected a valid worker result tuple",
+        "dispatcher wrapper rejected a successful native build",
     )
-scheduled_runner.assert_has_calls(
-    [
-        mock.call(
-            mock.ANY,
-            ROOT / "examples" / "01_core_runtime",
-            "rp2040",
-            ["--assembly", "pico"],
-            [None, "CAPTURE"],
-            3,
-            False,
-        ),
-        mock.call(
-            mock.ANY,
-            ROOT / "examples" / "05_serial_gps",
-            "rp2040",
-            ["--assembly", "pico"],
-            [None, "SWSERIAL"],
-            3,
-            False,
-        ),
-    ],
-    any_order=True,
+start.assert_called_once_with(
+    ["jh", "example", "build", "--root", str(ROOT), "--input-root", str(ROOT / "examples"),
+     "--target", "rp2040", "--jobs", "6", "--python", sys.executable,
+     "--example", "01_core_runtime", "--example", "05_serial_gps"],
+    cwd=ROOT, env=mock.ANY, stdout=subprocess.PIPE, encoding="utf-8",
+    creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0,
 )
 require(
-    scheduled_runner.call_count == 2,
-    "dispatcher scheduler did not use the two-project worker budget",
+    output.getvalue() == "built 4 configuration(s) from 2 example project(s)\n",
+    "dispatcher wrapper did not forward native build output",
 )
 
 for task in expected_tasks["tasks"]:
@@ -783,8 +703,8 @@ with tempfile.TemporaryDirectory(prefix="jh generator spacje ") as temp_dir:
         ROOT / "cmake" / "jh_firmware_project"
     ).resolve().as_posix()
     require(
-        cross_manifest["cmake"]["sourceDir"] == expected_dispatcher,
-        "cross-volume manifest prefixed an absolute dispatcher path",
+        cross_manifest["cmake"]["sourceDir"] == "${jhRoot}/cmake/jh_firmware_project",
+        "cross-volume manifest did not derive the dispatcher path from the HAL root",
     )
     require(
         cross_settings["cmake.sourceDirectory"] == expected_dispatcher,
@@ -803,49 +723,6 @@ with tempfile.TemporaryDirectory(prefix="jh generator spacje ") as temp_dir:
     require(
         cross_manifest["$schema"].startswith("file:"),
         "cross-volume schema reference is not a file URI",
-    )
-
-with tempfile.TemporaryDirectory(prefix="jh code fixture ") as temp_dir:
-    code_fixture = Path(temp_dir) / "code-fixture"
-    code_fixture.write_text("fixture\n", encoding="utf-8")
-    installed = {VSCODE_EXTENSION_RECOMMENDATIONS[0].lower()}
-    install_calls: list[str] = []
-
-    def fake_runner(command, **_kwargs):
-        if "--list-extensions" in command:
-            stdout = "\n".join(sorted(installed)) + "\n"
-            return subprocess.CompletedProcess(command, 0, stdout=stdout, stderr="")
-        if "--install-extension" in command:
-            extension = command[command.index("--install-extension") + 1]
-            installed.add(extension.lower())
-            install_calls.append(extension)
-            return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
-        return subprocess.CompletedProcess(command, 1, stdout="", stderr="unexpected command")
-
-    output = io.StringIO()
-    with redirect_stdout(output), redirect_stderr(output):
-        check_result = manage_vscode_extensions.main(
-            ["--code", str(code_fixture)],
-            runner=fake_runner,
-        )
-        require(check_result == 1, "extension check accepted missing recommendations")
-        cancelled = manage_vscode_extensions.main(
-            ["--code", str(code_fixture), "--install"],
-            runner=fake_runner,
-            input_fn=lambda _prompt: "n",
-        )
-        require(
-            cancelled == 1 and not install_calls,
-            "extension installation bypassed consent",
-        )
-        installed_result = manage_vscode_extensions.main(
-            ["--code", str(code_fixture), "--install", "--yes"],
-            runner=fake_runner,
-        )
-    require(installed_result == 0, "extension installation did not verify its result")
-    require(
-        installed == {item.lower() for item in VSCODE_EXTENSION_RECOMMENDATIONS},
-        "extension installer and recommendation list diverged",
     )
 
 with tempfile.TemporaryDirectory(prefix="jh cortex debug settings ") as temp_dir:

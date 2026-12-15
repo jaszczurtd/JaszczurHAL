@@ -15,10 +15,19 @@
 #include "jh_project_config.h"
 #include <jb/filesystem.h>
 
-static enum { no_fault, read_fault, mkdir_fault, stat_fault } fault;
+static enum {
+  no_fault,
+  read_fault,
+  mkdir_fault,
+  stat_fault,
+  cache_fault
+} fault;
 static hal_status_t stat_error;
 static bool stat_follow, stat_link;
 static unsigned hits, failures;
+/* The CMake cache that cache_fault removes before the first directory a
+ * command creates. */
+static const char *race_cache;
 /* With esp_stub the ESP-IDF build succeeds without running and leaves the
  * artifact directory to the test. */
 static bool esp_stub;
@@ -87,6 +96,11 @@ hal_status_t jh_test_fs_mkdir(const char *path, bool parents) {
   if (fault == mkdir_fault) {
     ++hits;
     return HAL_ENOMEM;
+  }
+  if (fault == cache_fault) {
+    fault = no_fault;
+    ++hits;
+    (void)jb_fs_remove(race_cache, false);
   }
   return jb_fs_mkdir(path, parents);
 }
@@ -223,7 +237,7 @@ static bool write_text(const char *path, const char *text) {
 #endif
 #define ESP_ARTIFACTS                                                          \
   ", \"artifacts\": {\"applicationBinary\": \"application.bin\", "             \
-  "\"compileCommands\": \"compile_commands.json\"}"
+  "\"compileCommands\": \"idf_compile_commands.json\"}"
 #define ESP_IMAGES                                                             \
   ", \"flashImages\": [{\"offset\": \"0x0\", \"path\": \"bootloader.bin\"}, "  \
   "{\"offset\": \"0x10000\", \"path\": \"application.bin\"}]"
@@ -300,7 +314,7 @@ static void check_esp_manifests(const char *root, const char *build_root) {
           join_path(jb_string_data(&build), "firmware", &artifacts) &&
           join_path(jb_string_data(&artifacts), "jh_esp_idf_artifacts.json",
                     &manifest) &&
-          join_path(jb_string_data(&artifacts), "compile_commands_patched.json",
+          join_path(jb_string_data(&artifacts), "compile_commands.json",
                     &database) &&
           jb_fs_mkdir(jb_string_data(&vscode), true) == HAL_OK &&
           jb_fs_mkdir(jb_string_data(&artifacts), true) == HAL_OK;
@@ -317,7 +331,7 @@ static void check_esp_manifests(const char *root, const char *build_root) {
       {&project, "hal_project_config.h", "\n"},
       {&artifacts, "bootloader.bin", "bootloader\n"},
       {&artifacts, "application.bin", "application\n"},
-      {&artifacts, "compile_commands.json",
+      {&artifacts, "idf_compile_commands.json",
        "[{\"directory\": \"build\", \"file\": \"app.c\", "
        "\"command\": \"cc -c app.c\"}]\n"},
       {&build, "outside.bin", "outside\n"},
@@ -448,6 +462,101 @@ static void check_esp_manifests(const char *root, const char *build_root) {
     jb_string_destroy(owned[i]);
 }
 
+/* ---- A project clean between the plan and the locks of jh compile ---- */
+
+/* jh compile --configure-only plans the reset of a stale CMake cache, which
+ * is gone before the first directory the build creates under its project
+ * lock, as after a project clean that ended before that lock. The reset
+ * still removes CMakeFiles and the configure runs. self, given as CMake and
+ * Python, configures at once (main). */
+static void check_cache_race(const char *root, const char *build_root,
+                             const char *self) {
+  jb_string_t project = {0}, vscode = {0}, file = {0}, program = {0};
+  jb_string_t text = {0}, tree = {0}, cache = {0}, files = {0};
+  jb_string_t *const owned[] = {&project, &vscode, &file,  &program,
+                                &text,    &tree,   &cache, &files};
+  bool ready = true;
+  for (size_t i = 0; i < COUNTOF(owned); ++i)
+    ready = jb_string_init(owned[i], jb_heap_allocator()) == HAL_OK && ready;
+  ready = ready && join_path(build_root, "cli-failures cache", &project) &&
+          join_path(jb_string_data(&project), ".vscode", &vscode) &&
+          jb_fs_mkdir(jb_string_data(&vscode), true) == HAL_OK &&
+          join_path(jb_string_data(&project), "hal_project_config.h", &file) &&
+          write_text(jb_string_data(&file), "\n") &&
+          jb_string_assign(&program, self, strlen(self)) == HAL_OK;
+  /* A JSON string without escapes; Windows also accepts / in the path. */
+  for (char *c = ready ? jb_string_mutable_data(&program) : NULL; c && *c; ++c)
+    if (*c == '\\')
+      *c = '/';
+  ready =
+      ready &&
+      jh_join(&text,
+              JH_PARTS(jh_span("{\"project\": \"Cache fixture\", \"module\": "
+                               "\"app\", \"toolchain\": \"cmake\", "
+                               "\"target\": \"rp2040\", \"board\": \"pico\", "
+                               "\"buildDir\": \"${project}/.build\", "
+                               "\"cmakeBuildDir\": \"${buildDir}/cmake\", "
+                               "\"cmake\": {\"executable\": \""),
+                       jh_string_span(&program),
+                       jh_span("\", \"generator\": \"Ninja\", "
+                               "\"sourceDir\": \"${project}\"}}\n"))) ==
+          HAL_OK &&
+      join_path(jb_string_data(&vscode), "jaszczurhal.project.json", &file) &&
+      write_text(jb_string_data(&file), jb_string_data(&text));
+  const char *args[] = {"jh",       "compile",   "--root",
+                        root,       "--project", jb_string_data(&project),
+                        "--python", self,        "--json",
+                        "--dry-run"};
+  jh_cli_t planned = {.json = true};
+  jb_json_tree_t *result = NULL;
+  jb_json_tree_view_t view = {0};
+  jb_json_span_t span = {0};
+  ready =
+      ready && cli_dispatch(&planned, COUNTOF(args), args) == 0 &&
+      planned.failure.status == HAL_OK &&
+      jh_json_loads_text(jh_string_span(&planned.result), &result) == HAL_OK &&
+      jb_json_tree_root(result, &view) == HAL_OK &&
+      jh_json_string(
+          jh_json_field(jh_json_field(view, "plan"), "cmakeBuildDir"), &span) &&
+      jb_string_assign(&tree, span.data, span.length) == HAL_OK &&
+      join_path(jb_string_data(&tree), "CMakeCache.txt", &cache) &&
+      join_path(jb_string_data(&tree), "CMakeFiles", &files) &&
+      jb_fs_mkdir(jb_string_data(&files), true) == HAL_OK &&
+      write_text(jb_string_data(&cache),
+                 "CMAKE_HOME_DIRECTORY:INTERNAL=/elsewhere\n"
+                 "CMAKE_GENERATOR:INTERNAL=Ninja\n");
+  jb_json_tree_destroy(result);
+  result = NULL;
+  cli_destroy(&planned);
+  expect(ready, "stale CMake cache fixture");
+  if (ready) {
+    args[COUNTOF(args) - 1] = "--configure-only";
+    race_cache = jb_string_data(&cache);
+    fault = cache_fault;
+    hits = 0;
+    jh_cli_t ctx = {.json = true};
+    cli_dispatch(&ctx, COUNTOF(args), args);
+    fault = no_fault;
+    jb_fs_info_t info;
+    expect(hits == 1 && ctx.failure.status == HAL_OK &&
+               jh_json_loads_text(jh_string_span(&ctx.result), &result) ==
+                   HAL_OK &&
+               jb_json_tree_root(result, &view) == HAL_OK &&
+               jh_json_field(jh_json_field(view, "plan"), "resetCache").tree !=
+                   NULL &&
+               jb_fs_status(jb_string_data(&files), false, &info) == HAL_ENOENT,
+           "a planned cache reset after a project clean");
+    if (ctx.failure.status != HAL_OK)
+      fprintf(stderr, "cache reset after a clean: %s\n",
+              jb_string_data(&ctx.failure.message));
+    jb_json_tree_destroy(result);
+    cli_destroy(&ctx);
+  }
+  (void)jb_fs_remove(jb_string_data(&project), true);
+  for (size_t i = 0; i < COUNTOF(owned); ++i)
+    jb_string_destroy(owned[i]);
+}
+
 static hal_status_t count_file(void *user, const char *path,
                                jb_json_span_t relative, const char *name) {
   (void)path;
@@ -458,6 +567,9 @@ static hal_status_t count_file(void *user, const char *path,
 }
 
 int main(int argc, char **argv) {
+  /* The CMake of check_cache_race: its configure succeeds at once. */
+  if (argc > 1 && strcmp(argv[1], "-S") == 0)
+    return 0;
   if (argc != 3)
     return 64;
   jb_string_t directory = {0}, header = {0}, output = {0}, dependency = {0};
@@ -585,6 +697,7 @@ int main(int argc, char **argv) {
          "an unadorned helper error is not an allocation failure");
   jh_failure_destroy(&context.failure);
   check_esp_manifests(argv[1], argv[2]);
+  check_cache_race(argv[1], argv[2], argv[0]);
   check_serial_commands();
 done:
   jb_string_destroy(&dependency);

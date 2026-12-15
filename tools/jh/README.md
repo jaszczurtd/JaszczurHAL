@@ -1202,14 +1202,18 @@ absolute path and SHA-256 of that script. Flash verifies the script and runs
 it with the ESP-IDF Python interpreter. If the script changes during the
 flash, the artifact check that follows fails.
 
-A failure prints `jh: stage=<stage> failed: <message>` and writes the same line
-to `jh_esp_idf_failure.txt` in the build directory. The command then exits
+A failure prints `jh: stage=<stage> failed: <message>`. Once the command holds
+the lock of its build directory, it also writes the same line to
+`jh_esp_idf_failure.txt` there. A failure before that point, such as an
+unresolved project, a canceled wait for a lock or a build directory that
+changed during that wait, leaves the file alone. The command then exits
 with 1, with 4 when memory runs out or `jh esp flash` refuses the port, and
 with 130 when canceled. The host Python
 that exports the ESP-IDF environment and runs the component manager is
 `JH_COMPONENT_PYTHON`, or `python3` (`python` on Windows) from `PATH`, the
-interpreter the `scripts/ensure_*.sh` scripts use; jh-vscode sets
-`JH_COMPONENT_PYTHON` to its own interpreter.
+interpreter the `scripts/ensure_*.sh` scripts use. `jh compile --python`
+replaces `JH_COMPONENT_PYTHON` for its build, and jh-vscode passes its own
+interpreter there.
 
 ## Firmware builds
 
@@ -1228,12 +1232,17 @@ and the objdump of the memory map overview. An ESP-IDF project gets its `jh esp
 build` and `jh esp artifacts` commands instead. The options are `--target`,
 `--board`, `--assembly`, `--variant`, `--port`, `--bootsel-volume` and
 `--verbose` of jh-vscode, `--debug` for the debug build and `--python <path>`.
-`--dry-run` without `--json` prints the commands as `jh-vscode build --verbose`
-does.
+`--manifest-only` skips the local selection in
+`.vscode/jaszczurhal.local.json`, so only the manifest, the settings and the
+options select the build. `--dry-run` without `--json` prints the commands as
+`jh-vscode build --verbose` does.
 
 `Python3_EXECUTABLE` of the configure is `--python`, else
 `JH_COMPONENT_PYTHON`, else `python3` (`python` on Windows) from `PATH`, with
-links resolved; jh-vscode passes its own interpreter. The Pico SDK writes this
+links resolved; jh-vscode passes its own interpreter. For an ESP-IDF project,
+`--python` with its links resolved becomes `JH_COMPONENT_PYTHON` of the build
+and takes precedence over that variable; without the option the build keeps
+the variable from the environment. The Pico SDK writes this
 path into the boot stage 2 commands, so another spelling of the same
 interpreter rebuilds and relinks RP firmware once. Below a Windows `buildRoot`
 of `host-environment.json` each variant has its own CMake tree,
@@ -1256,6 +1265,16 @@ project go to `.jh-vscode-cache-keys.json` in the CMake tree, in the format
 jh-vscode writes, so the next configure forgets the keys the project dropped.
 ESP-IDF projects configure inside `jh esp build` and exit with 2 here. A failed
 step exits with 5, the build failure code of jh-vscode.
+
+Before the lock of the artifact directory, the configure and the build take
+the project lock, a lock of the project directory itself. `jh esp` takes it
+too, and `jh project clean` takes it exclusively, so a build waits for a
+running clean and a clean waits for running builds. The waiting command prints
+`waiting for project lock <dir>`, and a build that waited plans again. On
+POSIX hosts builds share this lock, so builds of different artifact
+directories of one project can run at the same time. Windows uses a named
+mutex, which has no shared mode, so builds of one project run there one after
+another.
 
 Without `--dry-run` and `--configure-only` the command builds the firmware,
 under the same lock. It first removes `firmware.elf`, `.bin`, `.hex`, `.map`,
@@ -1303,14 +1322,85 @@ artifact and CMake build trees, including when building neutral firmware.
 `--dry-run`, `--configure-only` and `--compile-db`.
 `--compile-db` runs the CMake target `firmware_compile_db` or the manifest's
 `compileDb` target while keeping the published firmware files. It looks for
-`compile_commands.json` in the CMake tree and then in the artifact directory.
+`compile_commands.json` in the selected CMake tree. A custom `compileDb`
+target can also generate a fresh database directly in the artifact directory.
 For ESP-IDF, it builds and checks the artifacts before reading the database
-named by the manifest. The command writes `compile_commands_patched.json`
-in the artifact directory. The JSON plan reports the path as `compileDatabase`.
+named by the manifest. The command makes the database available as
+`compile_commands.json` in the artifact directory. The JSON plan reports the
+path as `compileDatabase`. A manifest that explicitly names the older
+`compile_commands_patched.json` keeps that filename during the transition.
 An invalid database or a write error exits with 1.
 
 SIGINT, SIGTERM or SIGHUP cancels the configure or the build with 130; a
 SIGTERM or SIGHUP the caller ignores stays ignored.
+
+## Example configurations and Git hooks
+
+`jh example list --root <path>` lists every example's targets, assemblies and
+variants. Use `--example <name>` to select one or `--json` to read the build
+records. `jh config matrix --root <path> --project <path> --json` returns the
+same build records for one project. The configuration reader omits builds
+that the project header rejects with `#error`.
+
+`jh example build --root <path> --target <id> [--example <name>]` builds
+the selected configurations. Repeat `--example` to select several examples.
+`--jobs` sets the total build budget. The dispatcher writes the output and
+error stream of each assembly and variant to `.build/examples/logs`.
+
+`jh repository install-hooks --root <path>` configures the checkout's
+`.githooks` directory and makes its hooks executable on POSIX. Pass
+`--absolute` when the repository stores an absolute `core.hooksPath`.
+The HAL hooks call `repository normalize` for staged text files and
+`repository check-message` to validate the commit subject. A partially staged
+file is normalized from its index blob, so unstaged edits stay untouched.
+
+## VS Code and quality tools
+
+`jh ide vscode sync --project <path> [--root <path>]` updates tasks,
+developer settings and Cortex-Debug profiles. It preserves custom tasks,
+inputs, launch profiles and settings. Without `--root`, the project's
+`jaszczurhal.root` setting selects the HAL checkout. Use
+`jh ide vscode check` with the same arguments to check for drift.
+`--dry-run --json` returns the three documents without writing files.
+
+`jh sbom --root <path> --check` compares the tracked CycloneDX document with
+the result of the inventory and the pinned dependencies. Omit `--check`
+to refresh the document.
+
+`jh cpd gate --root <path>` runs the HAL duplicate checks with the declared
+C/C++ and Python thresholds. A consumer can call `jh cpd scan` with an
+explicit source list, language, threshold and output report. Use
+`jh cpd inspect --file <report> --root <path> --json` to read a report.
+The HAL and Fiesta scripts use `jh gate run` to run their named stages
+in order and record durations.
+
+## Native host-tool installer
+
+Set `JH_WITH_INSTALLER=ON` to enable `jh components ensure` in the launcher.
+This option requires a jhbase revision with external installer sources and
+the shared tool recipes. The bootstrap prepares the pinned libarchive,
+zlib and curl checkouts outside jhbase. To prepare them separately, run
+`cmake -P cmake/jh_install_dependencies.cmake`. On Linux, install the OpenSSL
+development package (`libssl-dev` on Debian and Ubuntu).
+
+`jh components ensure --root <path> --name <component>` installs or checks Unity,
+cppcheck, PMD, the RISC-V or Xtensa toolchain, the minimum CMake, or ccache.
+`--check` only verifies the installation. Use `--json` to read the resolved
+path and set `JHBASE_TOOLS_ROOT` to share an installation with jhbase. If the
+variable is unset, HAL uses `.build/component-tools` under its dependency root.
+The same command prepares the Git sources in the HAL catalog, including
+Pico SDK, FreeRTOS and ESP-IDF with their pinned submodules. For Pico SDK,
+FreeRTOS, ESP-IDF and jhbase, `--component-dir <path>` selects a checkout the
+caller manages, and jh only verifies it. Other components are prepared in that
+directory, like `--dir` of `scripts/component_manager.py`. There jh replaces
+only an empty directory or a clean checkout, and keeps the previous checkout
+unless jh installed it and it is unchanged. It refuses a directory with other
+files, a file system root and the working directory.
+
+On Linux, `--name picotool` builds the version from the HAL pin into
+`.build/tools/picotool` and verifies the commands provided by the available
+USB and signing dependencies. Prepare the Pico SDK first. Use `--sdk-dir`
+to select its checkout explicitly.
 
 ## Memory checks
 
@@ -1370,3 +1460,33 @@ until reporting finishes. Validation and PCRE2 use only caller-owned scratch.
 abandoned growth buffers in the arena. Measuring preserves the work budget.
 The [device reader](device/jh_firmware_read.h) selects the build's physical
 flash map and delegates device access to the managed programmer.
+
+## Host setup and standalone utilities
+
+With `JH_WITH_INSTALLER=ON`, `runmefirst.ps1` uses `jh windows tools`
+to resolve Windows programs, verify or repair the managed archives, and
+publish both tool-state files. The first launch uses an available CMake
+3.22+ or the pinned bootstrap archive. With Visual Studio 2026 and CMake older
+than 4.2, it prepares Ninja if the system and Visual Studio lack it.
+`-Force` selects managed tools and `-VerifyOnly` checks the existing installation.
+`jh windows inventory` lists the detected host tools and reports the
+results of optional editor checks.
+
+`jh esp setup --root <checkout>` prepares the pinned sources, SDK tools
+and reviewed Espressif package versions. `--check` verifies the installed
+tooling and `--sources-only` limits the operation to the checkout.
+The SDK's own Python installer and build remain dependencies.
+
+- `jh project clean --root <checkout> --project <dir>` withdraws only the
+  selected managed build outputs. The artifact directory keeps the build lock.
+  `--target`, `--board`, `--assembly`, `--variant` and `--manifest-only`
+  select the build as for `jh compile`. The command first waits for running
+  builds of the project; see the project lock in
+  [Firmware builds](#firmware-builds).
+- `jh ide extensions --root <checkout>` lists missing recommendations. Use
+  `--install` to request installation in the current editor profile.
+- `jh artifact image-base64 --file <image>` emits a C declaration to stdout
+  or to `--output`, with optional `--name` and `--line-width`.
+- `jh ota firewall --check` checks the scoped OTA rule and `--dry-run`
+  shows the configuration. The Linux backend handles TCP and UDP. The
+  Windows backend applies the TCP callback rule to the Private profile.

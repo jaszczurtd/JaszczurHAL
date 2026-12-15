@@ -5,19 +5,18 @@ Each directory under examples/ is an ordinary JaszczurHAL project: its
 hal_project_config.h declares targets, features and variants, and its
 checked-in .vscode/jaszczurhal.project.json holds the tooling metadata. This
 script keeps the derived VS Code files in sync with those two and builds every
-configuration through jh compile.
+configuration through jh example build.
 """
 
 from __future__ import annotations
 
 import argparse
-from concurrent.futures import ThreadPoolExecutor, as_completed
 import json
 import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
-import time
 from typing import Any
 
 from vscode_task_config import write_text_lf
@@ -29,6 +28,8 @@ EXAMPLES_DIR = REPO_ROOT / "examples"
 REFERENCE_VSCODE_DIR = REPO_ROOT / "vscode" / "examples"
 MANIFEST = Path(".vscode") / "jaszczurhal.project.json"
 BUILD_TARGETS = ["rp2040", "rp2350-arm", "rp2350-riscv", "stm32g474", "esp32s3"]
+# How long jh gets to stop after a second Ctrl+C before it is killed.
+STOP_GRACE_SECONDS = 3
 
 
 def json_text(data: Any) -> str:
@@ -102,7 +103,7 @@ def settings_for(example_dir: Path, manifest: dict[str, Any]) -> dict[str, Any]:
         # As in a project outside the library, IntelliSense follows the
         # database of the last refresh, base or variant: a CMake Tools
         # provider would serve its own base configure instead.
-        **project_view_settings(f"{output_dir}/compile_commands_patched.json"),
+        **project_view_settings(f"{output_dir}/compile_commands.json"),
         "cmake.sourceDirectory": "${workspaceFolder}/../../cmake/jh_firmware_project",
         "cmake.buildDirectory": f"{build_dir}/cmake-tools/{target}-{assembly or board}",
         "cmake.generator": "Ninja",
@@ -180,7 +181,7 @@ def reference_settings() -> dict[str, Any]:
         "jaszczurhal.buildDir": "${workspaceFolder}/.build",
         "jaszczurhal.verbose": False,
         **project_view_settings(
-            "${workspaceFolder}/.build/compile_commands_patched.json"
+            "${workspaceFolder}/.build/compile_commands.json"
         ),
         "cmake.sourceDirectory": (
             "${workspaceFolder}/../../JaszczurHAL/cmake/jh_firmware_project"
@@ -224,40 +225,64 @@ def example_vscode_files(example_dir: Path) -> dict[str, Any]:
     )
     if findings:
         raise ValueError("\n".join(findings))
-    target, board, assembly = manifest_selection(example_dir, manifest)
+    from vscode_task_config import native_vscode_files
+
+    documents = native_vscode_files(example_dir, module="", templates_only=True)
     return {
         "settings.json": settings_for(example_dir, manifest),
-        "tasks.json": tasks_for(target, board, example_dir, assembly),
-        "launch.json": launch_for(example_dir, manifest),
+        "tasks.json": documents["tasks.json"],
+        "launch.json": documents["launch.json"],
         "keybindings.reference.json": keybindings_for(),
         "extensions.json": extensions_for(),
     }
 
 
-def generated_files() -> dict[Path, Any]:
-    files = {
+def reference_files() -> dict[Path, Any]:
+    return {
         REFERENCE_VSCODE_DIR / name: data
         for name, data in reference_template_files().items()
     }
+
+
+def example_files() -> dict[Path, Any]:
+    files = {}
     for example_dir in example_dirs():
         for name, data in example_vscode_files(example_dir).items():
             files[example_dir / ".vscode" / name] = data
     return files
 
 
+def drift(files: dict[Path, Any]) -> list[str]:
+    return [
+        path.relative_to(REPO_ROOT).as_posix()
+        for path, data in files.items()
+        if (path.read_text(encoding="utf-8") if path.is_file() else "")
+        != json_text(data)
+    ]
+
+
+def write_files(files: dict[Path, Any]) -> None:
+    for path, data in files.items():
+        path.parent.mkdir(exist_ok=True)
+        write_text_lf(path, json_text(data))
+
+
 def sync_generated_files(*, check: bool) -> int:
+    # jh renders the example tasks and debug profiles from the templates in
+    # vscode/examples, so generate writes those first. A check compares the
+    # examples only when the templates are current; otherwise the templates
+    # are the drift, and the examples follow them in the next generate.
     try:
-        files = generated_files()
+        templates = reference_files()
+        mismatches = drift(templates) if check else []
+        if not check:
+            write_files(templates)
+        examples = {} if mismatches else example_files()
     except ValueError as error:
         print(f"error: {error}", file=sys.stderr)
         return 1
     if check:
-        mismatches = [
-            path.relative_to(REPO_ROOT).as_posix()
-            for path, data in files.items()
-            if (path.read_text(encoding="utf-8") if path.is_file() else "")
-            != json_text(data)
-        ]
+        mismatches += drift(examples)
         if mismatches:
             print(
                 "error: generated VS Code file drift: " + ", ".join(mismatches),
@@ -266,25 +291,19 @@ def sync_generated_files(*, check: bool) -> int:
             print("Run: scripts/examples_dispatcher.py generate", file=sys.stderr)
             return 1
         return 0
-    for path, data in files.items():
-        path.parent.mkdir(exist_ok=True)
-        write_text_lf(path, json_text(data))
-    print(f"generated {len(files)} VS Code files", flush=True)
+    write_files(examples)
+    print(f"generated {len(templates) + len(examples)} VS Code files", flush=True)
     return 0
 
 
-def example_builds(example_dir: Path) -> list[Any]:
-    """Every configuration the example builds, from its header and manifest."""
-    return workflow().project_builds(example_dir, read_manifest(example_dir))
-
-
-def manifest_board(example_dir: Path, target: str) -> str:
-    """Board the manifest selects for ``target``, ignoring the gitignored
-    local selection so every machine builds the same configurations."""
-    config = workflow().load_project_config(
-        example_dir, target_override=target, use_local_state=False
+def native_example_list(
+    jh: str, environment: dict[str, str] | None, *options: str
+) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [jh, "example", "list", "--root", str(REPO_ROOT), "--input-root", str(EXAMPLES_DIR),
+         *options],
+        stdout=subprocess.PIPE, encoding="utf-8", env=environment, check=False,
     )
-    return str(config["board"])
 
 
 def selected_example_dirs(names: list[str]) -> list[Path]:
@@ -293,217 +312,91 @@ def selected_example_dirs(names: list[str]) -> list[Path]:
     return example_dirs()
 
 
-def command_label(example_dir: Path, target: str, variant: str | None) -> str:
-    suffix = f":{variant}" if variant else ""
-    return f"{example_dir.name}{suffix}@{target}"
+def wait_for_examples(process: subprocess.Popen) -> int:
+    if process.stdout is not None:
+        for line in process.stdout:
+            print(line, end="", flush=True)
+    return process.wait()
 
 
-def tail(path: Path, lines: int = 80) -> str:
+def interrupt_examples(process: subprocess.Popen, windows: bool) -> None:
+    """Ctrl+C: jh cancels its compilers and reaps their process groups. A
+    second Ctrl+C ends a jh that does not finish: on Windows a console break
+    reaches its process group, on POSIX it shares the terminal's foreground
+    group, which already got the interrupt, so it gets SIGTERM; after
+    STOP_GRACE_SECONDS it is killed."""
+    process.send_signal(signal.CTRL_BREAK_EVENT if windows else signal.SIGINT)
     try:
-        data = path.read_text(encoding="utf-8", errors="replace").splitlines()
-    except OSError:
-        return ""
-    return "\n".join(data[-lines:])
-
-
-def dispatcher_log_path(target: str, example_name: str) -> Path:
-    # Next to the example builds, which the gate's clean start removes.
-    return REPO_ROOT / ".build" / "examples" / "logs" / (
-        f"jh_examples_dispatcher_{target}_{example_name}.log"
-    )
-
-
-def run_one_example(
-    jh: str,
-    example_dir: Path,
-    target: str,
-    selector: list[str],
-    variants: list[str | None],
-    parallel_level: int,
-    verbose: bool,
-    build_environment: dict[str, str] | None = None,
-) -> tuple[bool, str, Path, float]:
-    """Build the variants of one example for one board or assembly;
-    ``selector`` is ``["--board", id]`` or ``["--assembly", key]``."""
-    started = time.monotonic()
-    where = f"{target}/{selector[1]}" if selector[0] == "--assembly" else target
-    log_path = dispatcher_log_path(where.replace("/", "-"), example_dir.name)
-    label = f"{example_dir.name}@{where}"
-    log_path.parent.mkdir(parents=True, exist_ok=True)
-    base_command = [
-        jh,
-        "compile",
-        "--root",
-        str(REPO_ROOT),
-        "--project",
-        str(example_dir),
-        "--python",
-        sys.executable,
-        "--target",
-        target,
-        *selector,
-    ]
-    if verbose:
-        base_command.append("--verbose")
-    with log_path.open("w", encoding="utf-8") as log:
-        for variant in variants:
-            command = [*base_command, "--variant", variant] if variant else base_command
-            if verbose:
-                print("+ " + " ".join(command), file=log)
-            result = subprocess.run(
-                command,
-                cwd=REPO_ROOT,
-                stdout=log,
-                stderr=subprocess.STDOUT,
-                encoding="utf-8",
-                env={
-                    **(os.environ if build_environment is None else build_environment),
-                    "CMAKE_BUILD_PARALLEL_LEVEL": str(parallel_level),
-                    "JH_VSCODE_MEMORY_OVERVIEW": "0",
-                },
-                check=False,
-            )
-            if result.returncode != 0:
-                return (
-                    False,
-                    command_label(example_dir, where, variant),
-                    log_path,
-                    time.monotonic() - started,
-                )
-    return True, label, log_path, time.monotonic() - started
+        wait_for_examples(process)
+        return
+    except KeyboardInterrupt:
+        pass
+    process.send_signal(signal.CTRL_BREAK_EVENT if windows else signal.SIGTERM)
+    try:
+        process.wait(timeout=STOP_GRACE_SECONDS)
+    except (subprocess.TimeoutExpired, KeyboardInterrupt):
+        process.kill()
+        process.wait()
 
 
 def build(args: argparse.Namespace) -> int:
-    groups: list[tuple[Path, list[str], list[str | None]]] = []
-    skipped: list[str] = []
-    try:
-        for example_dir in selected_example_dirs(args.example or []):
-            if not example_dir.is_dir():
-                print(f"error: missing example directory: {example_dir}", file=sys.stderr)
-                return 1
-            # A device tree example builds every assembly of the target; the
-            # board path builds the manifest's board.
-            by_selector: dict[tuple[str, ...], list[str | None]] = {}
-            for item in example_builds(example_dir):
-                if item.target.id != args.target:
-                    continue
-                selector = ("--assembly", item.assembly) if item.assembly else ()
-                by_selector.setdefault(selector, []).append(
-                    item.variant.id if item.variant else None
-                )
-            if not by_selector:
-                skipped.append(command_label(example_dir, args.target, None))
-                continue
-            for selector, variants in by_selector.items():
-                groups.append((
-                    example_dir,
-                    list(selector) or ["--board", manifest_board(example_dir, args.target)],
-                    variants,
-                ))
-    except ValueError as error:
-        print(f"error: {error}", file=sys.stderr)
-        return 1
-
-    for item in skipped:
-        print(f"skip {item} (the example does not build for this target)", flush=True)
-    if not groups:
-        print(f"no examples to build for target {args.target}")
-        return 0
-
-    compiler_budget = max(1, int(args.jobs or 1))
-    workers = min(2, compiler_budget, len(groups))
-    parallel_level = max(1, compiler_budget // workers)
-    print(
-        f"scheduler: {workers} project worker(s), "
-        f"{parallel_level} compiler job(s) each",
-        flush=True,
-    )
-    failures: list[tuple[str, Path]] = []
-    cache = None
-    if getattr(args, "compiler_cache", False):
-        try:
-            cache = compiler_cache_environment(REPO_ROOT, args.target)
-        except (ValueError, RuntimeError, OSError) as error:
-            print(f"error: {error}; run scripts/ensure_ccache.sh", file=sys.stderr)
-            return 1
-    # Prepare the same native executable once for all project workers.
     import project_config
 
     try:
         runtime = workflow()
-        jh = project_config.jh_executable(
-            runtime.cmake_program({}), runtime.cmake_process_environment()
-        )
-    except project_config.ProjectConfigError as error:
+        environment = runtime.cmake_process_environment()
+        executable = project_config.jh_executable(runtime.cmake_program({}), environment)
+        command = [executable, "example", "build", "--root", str(REPO_ROOT),
+                   "--input-root", str(EXAMPLES_DIR), "--target", args.target,
+                   "--jobs", str(max(1, args.jobs or 1)), "--python", sys.executable]
+        for name in args.example or []:
+            command.extend(("--example", name))
+        if args.verbose:
+            command.append("--verbose")
+        cache = (compiler_cache_environment(REPO_ROOT, args.target, environment)
+                 if args.compiler_cache else None)
+        if cache:
+            environment = cache[1]
+        capture = sys.stdout is not sys.__stdout__
+        windows = os.name == "nt"
+        with subprocess.Popen(
+            command, cwd=REPO_ROOT, env=environment,
+            stdout=subprocess.PIPE if capture else None,
+            encoding="utf-8" if capture else None,
+            creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if windows else 0,
+        ) as process:
+            try:
+                status = wait_for_examples(process)
+            except KeyboardInterrupt:
+                interrupt_examples(process, windows)
+                return 130
+        if status == 130 or status == -signal.SIGINT:
+            return 130
+        if cache:
+            statistics = subprocess.run([str(cache[0]), "--show-log-stats"],
+                                        env=environment, check=False)
+            if statistics.returncode:
+                print("error: cannot read compiler cache statistics", file=sys.stderr)
+                return 1
+    except (OSError, ValueError, RuntimeError, project_config.ProjectConfigError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 1
-    worker_options = {"build_environment": cache[1]} if cache else {}
-    with ThreadPoolExecutor(max_workers=workers) as pool:
-        futures = {
-            pool.submit(
-                run_one_example,
-                jh,
-                example_dir,
-                args.target,
-                selector,
-                variants,
-                parallel_level,
-                args.verbose,
-                **worker_options,
-            ): example_dir
-            for example_dir, selector, variants in groups
-        }
-        for future in as_completed(futures):
-            ok, label, log_path, elapsed = future.result()
-            if ok:
-                print(f"pass {label} ({elapsed:.1f}s)", flush=True)
-            else:
-                print(
-                    f"fail {label} ({elapsed:.1f}s, log: {log_path})",
-                    flush=True,
-                )
-                failures.append((label, log_path))
-
-    if cache:
-        result = subprocess.run([str(cache[0]), "--show-log-stats"], env=cache[1], check=False)
-        if result.returncode:
-            print("error: cannot read compiler cache statistics", file=sys.stderr)
-            return 1
-    if failures:
-        label, log_path = failures[0]
-        print(f"\nfirst failure: {label}", file=sys.stderr)
-        print(tail(log_path), file=sys.stderr)
-        return 1
-    configurations = sum(len(variants) for _, _, variants in groups)
-    projects = len({example_dir for example_dir, _, _ in groups})
-    print(
-        f"built {configurations} configuration(s) from {projects} "
-        f"example project(s) for {args.target}",
-        flush=True,
-    )
-    return 0
+    return status
 
 
 def list_examples() -> int:
+    import project_config
+
     try:
-        for example_dir in example_dirs():
-            by_target: dict[str, list[str]] = {}
-            for item in example_builds(example_dir):
-                axis = f"{item.target.id}/{item.assembly}" if item.assembly else item.target.id
-                by_target.setdefault(axis, []).append(
-                    item.variant.id if item.variant else "base"
-                )
-            print(
-                f"{example_dir.name}: "
-                + "; ".join(
-                    f"{target} ({', '.join(variants)})"
-                    for target, variants in by_target.items()
-                )
-            )
-    except ValueError as error:
+        runtime = workflow()
+        environment = runtime.cmake_process_environment()
+        jh = project_config.jh_executable(runtime.cmake_program({}), environment)
+        result = native_example_list(jh, environment)
+    except (OSError, project_config.ProjectConfigError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 1
-    return 0
+    print(result.stdout, end="")
+    return result.returncode
 
 
 def main(argv: list[str]) -> int:

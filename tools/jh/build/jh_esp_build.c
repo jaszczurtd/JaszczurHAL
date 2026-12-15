@@ -37,170 +37,27 @@ void jh_esp_result_destroy(jh_esp_result_t *result) {
 
 /* ---- Version pin (component_manager.parse_config) ---- */
 
-typedef struct {
-  const char *ref, *version, *targets, *directory;
-} pin_t;
-
-/* shlex.split(raw, comments=True, posix=True) of one value: the words of
- * raw, quotes and escapes removed, a comment ending it. */
-static bool config_words(jh_esp_t *e, const char *raw, jb_vector_t *words) {
-  jb_string_t word = {0};
-  if (!esp_storage(e, jb_string_init(&word, jb_heap_allocator())))
-    return false;
-  bool active = false;
-  hal_status_t status = HAL_OK;
-  for (const char *c = raw; *c != '\0' && status == HAL_OK && esp_ok(e);) {
-    if (*c == ' ' || *c == '\t' || *c == '\r' || *c == '\n') {
-      if (active)
-        (void)esp_push(e, words, jh_string_span(&word));
-      jb_string_clear(&word);
-      active = false;
-      ++c;
-    } else if (*c == '#') {
-      break;
-    } else if (*c == '\\') {
-      if (c[1] == '\0') {
-        (void)ESP_FAIL(e, jh_span("No escaped character"));
-        break;
-      }
-      status = jb_string_append(&word, c + 1, 1);
-      active = true;
-      c += 2;
-    } else if (*c == '\'' || *c == '"') {
-      const char quote = *c++;
-      while (*c != quote && *c != '\0' && status == HAL_OK) {
-        if (quote == '"' && *c == '\\' && (c[1] == '"' || c[1] == '\\'))
-          ++c;
-        status = jb_string_append(&word, c, 1);
-        ++c;
-      }
-      if (*c != quote) {
-        (void)ESP_FAIL(e, jh_span("No closing quotation"));
-        break;
-      }
-      ++c;
-      active = true;
-    } else {
-      status = jb_string_append(&word, c, 1);
-      active = true;
-      ++c;
-    }
-  }
-  if (esp_storage(e, status) && active)
-    (void)esp_push(e, words, jh_string_span(&word));
-  jb_string_destroy(&word);
-  return esp_ok(e);
-}
-
-static bool config_key(jb_json_span_t key) {
-  if (key.length == 0 || !jh_ascii_is_upper(key.data[0]))
-    return false;
-  for (size_t i = 1; i < key.length; ++i)
-    if (!jh_ascii_is_upper(key.data[i]) && !jh_ascii_is_digit(key.data[i]) &&
-        key.data[i] != '_')
-      return false;
-  return true;
-}
-
-/* _pin_config: the values of third_party/esp_idf_version.conf. */
-static bool load_pin(jh_esp_t *e, pin_t *pin) {
+/* Values of third_party/esp_idf_version.conf. */
+bool esp_load_sdk_pin(jh_esp_t *e, jh_esp_pin_t *pin) {
   const char *path = esp_join(e, esp_join(e, e->repo_root, "third_party"),
                               "esp_idf_version.conf");
-  if (esp_ok(e) && !esp_is_file(path))
-    return ESP_FAIL(e, jh_span("Component config not found: "), jh_span(path));
-  jb_file_data_t data = {0};
-  jb_string_t text = {0};
-  jb_vector_t keys = {0}, values = {0}, words = {0};
-  if (!esp_read(e, path, &data) ||
-      !esp_storage(e, jb_string_init(&text, jb_heap_allocator())) ||
-      !esp_list_init(e, &keys) || !esp_list_init(e, &values) ||
-      !esp_list_init(e, &words) ||
-      !esp_decode_text(
-          e, (jb_json_span_t){(const char *)data.data, data.length}, &text))
-    goto done;
-  const char *cursor = jb_string_data(&text);
-  for (size_t number = 1; *cursor != '\0' && esp_ok(e); ++number) {
-    const char *end = strchr(cursor, '\n');
-    const size_t length = end != NULL ? (size_t)(end - cursor) : strlen(cursor);
-    const jb_json_span_t raw_line = {cursor, length};
-    cursor += length + (end != NULL ? 1u : 0u);
-    const jb_json_span_t line = esp_strip(raw_line);
-    if (line.length == 0 || line.data[0] == '#')
-      continue;
-    const char *equal = memchr(line.data, '=', line.length);
-    const char *where = ESP_TEXT(e, jh_span(path), jh_span(":"),
-                                 jh_span(esp_decimal(e, number)));
-    if (equal == NULL) {
-      (void)ESP_FAIL(e, jh_span("Invalid config line "), jh_span(where));
-      break;
+  jb_vector_t keys = {0}, values = {0};
+  if (esp_read_pins(e, path, &keys, &values)) {
+    static const char *const required[] = {"ESP_IDF_REF", "ESP_IDF_VERSION",
+                                           "ESP_IDF_TARGETS"};
+    const char **const fields[] = {&pin->ref, &pin->version, &pin->targets};
+    for (size_t i = 0; i < COUNTOF(required) && esp_ok(e); ++i) {
+      const char *value = esp_pin_value(&keys, &values, required[i]);
+      *fields[i] = ESP_TEXT(e, jh_span(value));
+      if (value[0] == '\0')
+        (void)ESP_FAIL(e, jh_span(required[i]), jh_span(" missing in "),
+                       jh_span(path));
     }
-    const jb_json_span_t key =
-        esp_strip((jb_json_span_t){line.data, (size_t)(equal - line.data)});
-    if (!config_key(key)) {
-      (void)ESP_FAIL(e, jh_span("Invalid config key "), jh_span(where),
-                     jh_span(": "), key);
-      break;
-    }
-    jh_list_destroy(&words);
-    (void)jh_list_init(&words);
-    const char *value = ESP_TEXT(
-        e, ((jb_json_span_t){equal + 1,
-                             line.length - (size_t)(equal + 1 - line.data)}));
-    jh_failure_t error;
-    jh_failure_init(&error);
-    jh_failure_t *saved = e->failure;
-    e->failure = &error;
-    (void)config_words(e, value, &words);
-    e->failure = saved;
-    if (error.status != HAL_OK)
-      (void)ESP_FAIL(e, jh_span("Invalid config value "), jh_span(where),
-                     jh_span(": "), jh_string_span(&error.message));
-    jh_failure_destroy(&error);
-    if (!esp_ok(e))
-      break;
-    if (jb_vector_size(&words) > 1) {
-      (void)ESP_FAIL(e, jh_span("Config value must be quoted at "),
-                     jh_span(where));
-      break;
-    }
-    const jb_json_span_t parsed = jb_vector_size(&words) != 0
-                                      ? jh_string_span(jh_list_at(&words, 0))
-                                      : jh_span("");
-    bool replaced = false;
-    for (size_t i = 0; i < jb_vector_size(&keys) && !replaced; ++i)
-      if (jh_span_equal(jh_string_span(jh_list_at(&keys, i)), key)) {
-        jb_string_t *slot = jb_vector_at(&values, i);
-        replaced =
-            esp_storage(e, jb_string_assign(slot, parsed.data, parsed.length));
-      }
-    if (!replaced) {
-      (void)esp_push(e, &keys, key);
-      (void)esp_push(e, &values, parsed);
-    }
+    pin->directory =
+        ESP_TEXT(e, jh_span(esp_pin_value(&keys, &values, "ESP_IDF_DIR")));
   }
-  static const char *const required[] = {"ESP_IDF_REF", "ESP_IDF_VERSION",
-                                         "ESP_IDF_TARGETS"};
-  const char *found[4] = {"", "", "", ""};
-  static const char *const names[] = {"ESP_IDF_REF", "ESP_IDF_VERSION",
-                                      "ESP_IDF_TARGETS", "ESP_IDF_DIR"};
-  for (size_t n = 0; n < COUNTOF(names); ++n)
-    for (size_t i = 0; i < jb_vector_size(&keys); ++i)
-      if (strcmp(esp_at(&keys, i), names[n]) == 0)
-        found[n] = ESP_TEXT(e, jh_string_span(jh_list_at(&values, i)));
-  for (size_t n = 0; n < COUNTOF(required) && esp_ok(e); ++n)
-    if (found[n][0] == '\0')
-      (void)ESP_FAIL(e, jh_span(required[n]), jh_span(" missing in "),
-                     jh_span(path));
-  pin->ref = found[0];
-  pin->version = found[1];
-  pin->targets = found[2];
-  pin->directory = found[3];
-done:
-  jh_list_destroy(&words);
   jh_list_destroy(&values);
   jh_list_destroy(&keys);
-  jb_string_destroy(&text);
-  jb_file_release(&data);
   return esp_ok(e);
 }
 
@@ -341,7 +198,7 @@ static bool feature_dependencies(jh_esp_t *e, bool verify_only) {
 /* prepare_sdk: verify the pinned SDK and its tools, otherwise synchronize
  * them and verify again (local edits stay in place; build only from the
  * pinned sources). */
-static bool prepare_sdk(jh_esp_t *e, const pin_t *pin) {
+static bool prepare_sdk(jh_esp_t *e, const jh_esp_pin_t *pin) {
   const char *override = e->options->idf_dir;
   jb_vector_t environment = {0};
   jb_string_t value = {0}, out = {0}, err = {0};
@@ -397,8 +254,6 @@ done:
   jh_list_destroy(&environment);
   return esp_ok(e);
 }
-
-static bool export_key(jb_json_span_t key) { return config_key(key); }
 
 /* exported_environment: the environment of idf_tools.py export. */
 static bool export_environment(jh_esp_t *e) {
@@ -483,7 +338,7 @@ static bool export_environment(jh_esp_t *e) {
     if (line.length == 0 || equal == NULL)
       continue;
     const jb_json_span_t key = {line.data, (size_t)(equal - line.data)};
-    if (!export_key(key)) {
+    if (!esp_config_key(key)) {
       (void)ESP_FAIL(e, jh_span("Invalid ESP-IDF environment key: "),
                      esp_repr(e, key));
       break;
@@ -541,8 +396,8 @@ done:
 }
 
 bool esp_library_sdk(jh_esp_t *e, bool prepare) {
-  pin_t pin = {"", "", "", ""};
-  if (!load_pin(e, &pin))
+  jh_esp_pin_t pin = {"", "", "", ""};
+  if (!esp_load_sdk_pin(e, &pin))
     return false;
   if (prepare)
     return prepare_sdk(e, &pin) && export_environment(e);
@@ -731,7 +586,8 @@ done:
 
 /* _report_failure: "stage=<stage> failed: <message>", also in the build
  * directory's jh_esp_idf_failure.txt once it is known. */
-static void report_failure(jh_esp_t *e, const char *stage) {
+static void report_failure(jh_esp_t *e, const char *stage,
+                           bool owns_directory) {
   jh_failure_t *failure = e->failure;
   const hal_status_t status = failure->status;
   int exit_code = status == HAL_ENOMEM || failure->exit_code == 4 ? 4
@@ -750,7 +606,7 @@ static void report_failure(jh_esp_t *e, const char *stage) {
     return;
   }
   (void)jh_fail(failure, status, exit_code, JH_PARTS(jh_string_span(&message)));
-  if (e->build_dir != NULL) {
+  if (owns_directory && e->build_dir != NULL) {
     jb_string_t text = {0}, path = {0};
     hal_status_t written = jb_string_init(&text, jb_heap_allocator());
     if (written == HAL_OK)
@@ -799,6 +655,7 @@ static bool resolve_build(jh_esp_t *e, const char **stage) {
 
 /* Forget a model resolved before waiting for the build lock. */
 static void reset_model(jh_esp_t *e) {
+  e->build_dir = NULL;
   esp_model_destroy(&e->model);
   esp_model_init(&e->model);
   jb_json_tree_destroy(e->tables);
@@ -826,18 +683,9 @@ static bool lock_build(jh_esp_t *e, const char **stage, jb_file_lock_t **lock) {
   hal_status_t status =
       esp_ok(e) ? jb_fs_mkdir(locked, true) : e->failure->status;
   bool waited = false;
-  if (status == HAL_OK) {
-    status =
-        jb_file_lock_acquire(path, 0, o->canceled, o->cancel_context, lock);
-    if (status == HAL_EBUSY) {
-      waited = true;
-      (void)fprintf(e->log, "waiting for another build of %s (%s)\n", locked,
-                    path);
-      (void)fflush(e->log);
-      status = jb_file_lock_acquire(path, UINT32_MAX, o->canceled,
-                                    o->cancel_context, lock);
-    }
-  }
+  if (status == HAL_OK)
+    status = jh_process_lock_build(path, locked, e->log, o->canceled,
+                                   o->cancel_context, &waited, lock);
   if (status != HAL_OK) {
     if (esp_ok(e) && status == HAL_ECANCELED)
       (void)jh_fail_text(e->failure, status, 130, "canceled");
@@ -845,20 +693,20 @@ static bool lock_build(jh_esp_t *e, const char **stage, jb_file_lock_t **lock) {
       (void)jh_fail(e->failure, status, 1,
                     JH_PARTS(jh_span("cannot lock "), jh_span(path),
                              jh_span(": "),
-                             jh_span(hal_status_to_string(status))));
+                             jh_span(jh_process_lock_reason(status))));
     e->build_dir = NULL; /* The current lock owner owns the diagnostic. */
     return false;
   }
   if (!waited)
     return true;
   reset_model(e);
-  if (resolve_build(e, stage) && strcmp(e->build_dir, locked) != 0)
-    (void)ESP_FAIL(e,
-                   jh_span("the build directory changed while waiting for "
-                           "the build lock "),
-                   jh_span(locked));
-  e->build_dir = locked; /* The diagnostic belongs to the locked directory. */
-  return esp_ok(e);
+  if (!resolve_build(e, stage))
+    return false;
+  return strcmp(e->build_dir, locked) == 0 ||
+         ESP_FAIL(e,
+                  jh_span("the build directory changed while waiting for "
+                          "the build lock "),
+                  jh_span(locked));
 }
 
 /* Keep the published manifest intact on a stale or damaged build, including
@@ -905,20 +753,45 @@ hal_status_t jh_esp_run(const jh_esp_options_t *options,
   esp_model_init(&e.model);
   (void)jh_list_init(&e.environment);
   const char *stage = "resolve-project";
+  bool owns_diagnostics = false;
   const bool build = options->action == JH_ESP_ACTION_BUILD;
   const bool flash = options->action == JH_ESP_ACTION_FLASH;
   char expected[65] = {0};
   jb_file_lock_t *lock = NULL;
+  jh_process_directory_lock_t *project_lock = NULL;
   jb_string_t build_log = {0};
   size_t flash_images = 0;
-  pin_t pin = {"", "", "", ""};
+  jh_esp_pin_t pin = {"", "", "", ""};
   if (!esp_list_init(&e, &e.strings))
     goto done;
   e.repo_root =
       esp_resolve(&e, esp_expand_user(&e, options->root), options->base);
-  if (!resolve_build(&e, &stage) ||
-      (!options->build_lock_held && !lock_build(&e, &stage, &lock)))
+  if (!resolve_build(&e, &stage))
     goto done;
+  if (!options->build_lock_held) {
+    bool waited = false;
+    stage = "lock-project";
+    const hal_status_t guarded = jh_process_lock_directory_mode(
+        e.model.project_dir, true, options->canceled, options->cancel_context,
+        &waited, e.log, &project_lock);
+    if (guarded != HAL_OK) {
+      (void)jh_fail(failure, guarded, guarded == HAL_ECANCELED ? 130 : 1,
+                    JH_PARTS(jh_span("cannot lock project "),
+                             jh_span(e.model.project_dir), jh_span(": "),
+                             jh_span(jh_process_lock_reason(guarded))));
+      e.build_dir = NULL;
+      goto done;
+    }
+    if (waited) {
+      reset_model(&e);
+      if (!resolve_build(&e, &stage))
+        goto done;
+    }
+    if (!lock_build(&e, &stage, &lock)) {
+      goto done;
+    }
+  }
+  owns_diagnostics = true;
   stage = "validate-command";
   if (!build && options->clean) {
     (void)ESP_FAIL(&e,
@@ -934,7 +807,7 @@ hal_status_t jh_esp_run(const jh_esp_options_t *options,
     goto done;
   }
   stage = "load-version-pin";
-  if (!load_pin(&e, &pin))
+  if (!esp_load_sdk_pin(&e, &pin))
     goto done;
   e.idf_version = pin.version;
   e.idf_commit = pin.ref;
@@ -1053,11 +926,13 @@ hal_status_t jh_esp_run(const jh_esp_options_t *options,
                                e.model.device_tree ? e.model.assembly : "")));
 done:
   if (failure->status != HAL_OK)
-    report_failure(&e, stage);
+    report_failure(&e, stage, owns_diagnostics);
   hal_status_t released = jb_file_lock_release(&lock);
   if (released != HAL_OK && esp_ok(&e))
     (void)jh_fail(failure, released, 1,
                   JH_PARTS(jh_span("cannot release the ESP-IDF build lock")));
+  if (jh_process_unlock_directory(&project_lock) != HAL_OK && esp_ok(&e))
+    (void)jh_fail_text(failure, HAL_EIO, 1, "cannot release project lock");
   jb_string_destroy(&build_log);
   jh_list_destroy(&e.environment);
   esp_model_destroy(&e.model);

@@ -84,6 +84,9 @@ linux_images: set[str] = set()
 for name, job in WORKFLOW["jobs"].items():
     runner = job["runs-on"]
     if runner.startswith("windows-"):
+        for step in job["steps"]:
+            for path in re.findall(r"'(tests/[^']+\.py)'", step.get("run", "")):
+                require((ROOT / path).is_file(), f"{name}: missing test script {path}")
         continue
     require(runner.startswith("ubuntu-"), f"{name}: unexpected runner {runner}")
     linux_images.add(runner)

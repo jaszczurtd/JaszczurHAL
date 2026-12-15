@@ -1418,11 +1418,6 @@ add_test(NAME test_cpd_gate
         ${CMAKE_CURRENT_SOURCE_DIR}/test_cpd_gate.py
         ${CMAKE_CURRENT_SOURCE_DIR}/..
 )
-add_test(NAME test_ota_firewall_config
-    COMMAND ${Python3_EXECUTABLE}
-        ${CMAKE_CURRENT_SOURCE_DIR}/test_ota_firewall_config.py
-        ${CMAKE_CURRENT_SOURCE_DIR}/..
-)
 add_test(NAME test_serial_io
     COMMAND ${Python3_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/test_serial_io.py

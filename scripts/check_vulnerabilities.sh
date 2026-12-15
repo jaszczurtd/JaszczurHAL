@@ -55,7 +55,7 @@ refresh_cve_data() {
 }
 
 info "Generating CycloneDX SBOM"
-"${REPO_ROOT}/scripts/generate_sbom.py" --output "${SBOM}"
+"${REPO_ROOT}/scripts/jh" sbom --root "${REPO_ROOT}" --output "${SBOM}"
 
 ran_scanner=0
 

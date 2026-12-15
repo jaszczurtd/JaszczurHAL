@@ -1,15 +1,17 @@
 #!/usr/bin/env python3
-"""Validate exact provenance and licenses in the generated SBOM inventory."""
+"""Validate exact provenance and licenses in the generated SBOM inventory.
+
+`jh sbom` generates security/sbom.cdx.json and rejects an invalid inventory;
+the jh_cli test checks that the tracked SBOM is current and each rejection.
+This test checks the facts the tracked SBOM states against their pins.
+"""
 
 from __future__ import annotations
 
-import contextlib
 import hashlib
-import io
 import json
-from pathlib import Path
+import re
 import sys
-import tempfile
 import unittest
 
 
@@ -17,22 +19,65 @@ from repo_root import repo_root  # noqa: E402
 
 ROOT = repo_root(sys.argv, __file__)
 sys.path.insert(0, str(ROOT / "scripts"))
-import generate_sbom  # noqa: E402
 import component_manager  # noqa: E402
 from component_manager import JHBASE_PINS, parse_config, supplied_pin  # noqa: E402
+
+PLACEHOLDER = re.compile(r"\{([A-Z][A-Z0-9_]*)\}")
+PIN_FIELDS = ("version", "commit", "purl")
+
+
+def read_json(relative: str) -> dict:
+    return json.loads((ROOT / relative).read_text(encoding="utf-8"))
+
+
+def license_ids(item: dict) -> list[str]:
+    return [entry.get("expression") or entry["license"].get("id") or entry["license"]["name"]
+            for entry in item["licenses"]]
+
+
+def inventory_view(item: dict) -> dict:
+    """An SBOM component under the inventory keys its entry was written with."""
+    properties = {entry["name"]: entry["value"] for entry in item.get("properties", [])}
+    references = item.get("externalReferences", [])
+    view = {
+        "name": item["name"],
+        "type": item["type"],
+        "scope": item["scope"],
+        "version": item["version"],
+        "licenses": license_ids(item),
+        "purl": item.get("purl", ""),
+        "commit": properties.get("jaszczurhal:commit", ""),
+        "pin_file": properties.get("jaszczurhal:pin", ""),
+        "paths": [entry["url"] for entry in references if entry["type"] == "other"],
+        "upstream": next(
+            (entry["url"] for entry in references if entry["type"] == "website"), ""
+        ),
+    }
+    ancestors = item.get("pedigree", {}).get("ancestors", [])
+    if ancestors:
+        view["release"] = {
+            "version": ancestors[0]["version"],
+            "commit": ancestors[0]["purl"].rsplit("@", 1)[1],
+        }
+    return view
+
+
+SBOM = read_json("security/sbom.cdx.json")
+RAW_INVENTORY = read_json("security/third_party.json")
+INVENTORY_NAMES = {item["name"] for item in RAW_INVENTORY["components"]}
+COMPONENTS = {item["name"]: inventory_view(item) for item in SBOM["components"]}
 
 
 class SbomInventoryTests(unittest.TestCase):
     def test_runtime_components_have_verified_versions_and_licenses(self) -> None:
-        inventory = generate_sbom.load_inventory(ROOT / "security/third_party.json")
-        generate_sbom.validate_inventory(inventory)
-        self.assertEqual(
-            "LicenseRef-JaszczurHAL-Attribution",
-            inventory["project"]["license"],
-        )
-        self.assertTrue((ROOT / inventory["project"]["license_file"]).is_file())
+        project = SBOM["metadata"]["component"]
+        self.assertEqual(["LicenseRef-JaszczurHAL-Attribution"], license_ids(project))
+        license_files = [entry["url"] for entry in project["externalReferences"]
+                         if entry["type"] == "license"]
+        self.assertEqual(1, len(license_files))
+        self.assertTrue((ROOT / license_files[0]).is_file())
 
-        components = {item["name"]: item for item in inventory["components"]}
+        components = COMPONENTS
         expected = {
             "Semtech SX126x driver":
                 "a10c5dfdf89788c6ac805e9fe98889de44175aa2",
@@ -74,9 +119,8 @@ class SbomInventoryTests(unittest.TestCase):
         )
 
     def test_cyw43_vendor_pin_matches_inventory_and_provenance(self) -> None:
-        inventory = generate_sbom.load_inventory(ROOT / "security/third_party.json")
         pin = parse_config(ROOT / "third_party/cyw43_driver_version.conf")
-        components = {item["name"]: item for item in inventory["components"]}
+        components = COMPONENTS
 
         driver = components["cyw43-driver"]
         self.assertEqual(pin["CYW43_DRIVER_REF"], driver["commit"])
@@ -117,8 +161,7 @@ class SbomInventoryTests(unittest.TestCase):
         self.assertTrue((ROOT / pin["CYW43_DRIVER_DIR"]).is_dir())
 
     def test_pico_sdk_and_picotool_pins_match_inventory(self) -> None:
-        inventory = generate_sbom.load_inventory(ROOT / "security/third_party.json")
-        components = {item["name"]: item for item in inventory["components"]}
+        components = COMPONENTS
         for name, conf, prefix, repository in (
             ("Raspberry Pi Pico SDK", "pico_sdk_version.conf", "PICO_SDK", "pico-sdk"),
             ("picotool", "picotool_version.conf", "PICOTOOL", "picotool"),
@@ -135,8 +178,7 @@ class SbomInventoryTests(unittest.TestCase):
                 self.assertIn(f"third_party/{conf}", component["paths"])
 
     def test_release_pins_use_cve_scannable_versions(self) -> None:
-        inventory = generate_sbom.load_inventory(ROOT / "security/third_party.json")
-        components = {item["name"]: item for item in inventory["components"]}
+        components = COMPONENTS
         cases = (
             ("Cppcheck", supplied_pin(ROOT, "cppcheck")[0], "CPPCHECK", "cppcheck",
              "third_party/jhbase/third_party/cppcheck_version.conf"),
@@ -155,8 +197,7 @@ class SbomInventoryTests(unittest.TestCase):
                 self.assertIn(pin_file, component["paths"])
 
     def test_jhbase_pin_and_supplied_tool_pins_match_inventory(self) -> None:
-        inventory = generate_sbom.load_inventory(ROOT / "security/third_party.json")
-        components = {item["name"]: item for item in inventory["components"]}
+        components = COMPONENTS
         pin = parse_config(ROOT / "third_party/jhbase_version.conf")
         jhbase = components["jhbase"]
         self.assertEqual(pin["JHBASE_REF"], jhbase["commit"])
@@ -181,15 +222,13 @@ class SbomInventoryTests(unittest.TestCase):
                 self.assertNotIn(f"third_party/{supplied.config}", paths)
 
     def test_esp_idf_tool_inventory_matches_the_pinned_tool_snapshot(self) -> None:
-        inventory = generate_sbom.load_inventory(ROOT / "security/third_party.json")
-        snapshot_path = ROOT / "security/esp_idf_tools.json"
-        snapshot = json.loads(snapshot_path.read_text(encoding="utf-8"))
+        snapshot = read_json("security/esp_idf_tools.json")
         pin = parse_config(ROOT / "third_party/esp_idf_version.conf")
-        components = {item["name"]: item for item in inventory["components"]}
-        tool_components = generate_sbom.esp_idf_tool_components(snapshot_path)
-        tool_components_by_name = {
-            item["name"]: item for item in tool_components
-        }
+        components = {name: item for name, item in COMPONENTS.items()
+                      if name in INVENTORY_NAMES}
+        tool_components_by_name = {name: item for name, item in COMPONENTS.items()
+                                   if name not in INVENTORY_NAMES}
+        tool_components = list(tool_components_by_name.values())
 
         self.assertEqual(2, snapshot["schemaVersion"])
         self.assertEqual(pin["ESP_IDF_VERSION"], snapshot["espIdf"]["version"])
@@ -206,25 +245,35 @@ class SbomInventoryTests(unittest.TestCase):
             item["displayName"] for item in snapshot_tools
         }
         self.assertEqual(snapshot_component_names, set(tool_components_by_name))
-        self.assertTrue(snapshot_component_names.isdisjoint(components))
+        self.assertTrue(snapshot_component_names.isdisjoint(INVENTORY_NAMES))
         self.assertFalse(any(
             "security/esp_idf_tools.json" in component.get("paths", [])
-            for component in inventory["components"]
+            for component in RAW_INVENTORY["components"]
         ))
         self.assertTrue(
             {item["purl"] for item in tool_components}.isdisjoint(
-                component.get("purl")
-                for component in inventory["components"]
-                if component.get("purl")
+                component["purl"]
+                for component in components.values()
+                if component["purl"]
             )
         )
-        for tool in snapshot_tools:
-            component = tool_components_by_name[tool["displayName"]]
-            self.assertEqual("development", component["scope"])
-            self.assertEqual(tool["version"], component["version"])
-            self.assertEqual([tool["license"]], component["licenses"])
-            self.assertEqual(tool["upstream"], component["upstream"])
-            self.assertIn("security/esp_idf_tools.json", component["paths"])
+        purl_types = {
+            group: snapshot["sbom"][group]["purlType"]
+            for group in ("binaryTools", "pythonTools")
+        }
+        for group in purl_types:
+            for tool in snapshot[group]:
+                component = tool_components_by_name[tool["displayName"]]
+                self.assertEqual("development", component["scope"])
+                self.assertEqual(tool["version"], component["version"])
+                self.assertEqual([tool["license"]], component["licenses"])
+                self.assertEqual(tool["upstream"], component["upstream"])
+                self.assertEqual(snapshot["sbom"]["paths"], component["paths"])
+                self.assertIn("security/esp_idf_tools.json", component["paths"])
+                self.assertEqual(
+                    f"pkg:{purl_types[group]}/{tool['name']}@{tool['version']}",
+                    component["purl"],
+                )
 
         normalization = snapshot["licenseNormalization"]
         for tool in snapshot["binaryTools"]:
@@ -282,14 +331,7 @@ class SbomInventoryTests(unittest.TestCase):
             )
 
     def test_generated_sbom_retains_license_file_and_exact_commits(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="jh-sbom-") as text:
-            output = Path(text) / "sbom.json"
-            generate_sbom.generate(ROOT / "security/third_party.json", output)
-            sbom = json.loads(output.read_text(encoding="utf-8"))
-            self.assertEqual(
-                (ROOT / "security/sbom.cdx.json").read_bytes(),
-                output.read_bytes(),
-            )
+        sbom = SBOM
         project = sbom["metadata"]["component"]
         self.assertEqual("LicenseRef-JaszczurHAL-Attribution",
                          project["licenses"][0]["license"]["id"])
@@ -325,14 +367,6 @@ class SbomInventoryTests(unittest.TestCase):
             if ref["type"] == "other"
         }
         self.assertIn("third_party/LICENSE.BLUEDROID-SBC", bluedroid_paths)
-        expected_tools = {
-            item["name"]: generate_sbom.make_component(item)
-            for item in generate_sbom.esp_idf_tool_components(
-                ROOT / "security/esp_idf_tools.json"
-            )
-        }
-        for name, expected in expected_tools.items():
-            self.assertEqual(expected, components[name])
         xtensa = next(
             item
             for item in sbom["components"]
@@ -345,9 +379,7 @@ class SbomInventoryTests(unittest.TestCase):
 
     def test_cjson_pin_and_release_match_inventory(self) -> None:
         pin = parse_config(ROOT / "third_party/cjson_version.conf")
-        inventory = generate_sbom.load_inventory(ROOT / "security/third_party.json")
-        cjson = next(item for item in inventory["components"]
-                     if item["name"] == "cJSON")
+        cjson = COMPONENTS["cJSON"]
         self.assertEqual(pin["CJSON_REF"], cjson["commit"])
         self.assertEqual(pin["CJSON_VERSION"], cjson["version"])
         # The pin is v1.7.19 plus later fixes; advisories end at v1.7.19.
@@ -358,21 +390,21 @@ class SbomInventoryTests(unittest.TestCase):
         )
 
     def test_pinned_entries_derive_from_their_pin_files(self) -> None:
-        raw = json.loads((ROOT / "security/third_party.json").read_text(encoding="utf-8"))
-        pinned = [item for item in raw["components"] if "pin" in item]
+        pinned = [item for item in RAW_INVENTORY["components"] if "pin" in item]
         self.assertGreaterEqual(len(pinned), 20)
         referenced = set()
         for item in pinned:
             with self.subTest(component=item["name"]):
-                for field in generate_sbom.PIN_FIELDS:
+                for field in PIN_FIELDS:
                     if field in item:
-                        self.assertRegex(item[field], generate_sbom.PLACEHOLDER.pattern)
+                        self.assertRegex(item[field], PLACEHOLDER.pattern)
                 pin = item["pin"]
                 referenced.add(pin.get("file") or f"component:{pin['component']}")
-                expanded = generate_sbom.expand_pin(item, ROOT)
-                self.assertNotIn("pin", expanded)
-                self.assertFalse(generate_sbom.PLACEHOLDER.search(expanded["version"]))
-                if "commit" in expanded:
+                expanded = COMPONENTS[item["name"]]
+                self.assertTrue(expanded["pin_file"])
+                for field in PIN_FIELDS:
+                    self.assertFalse(PLACEHOLDER.search(expanded[field]), field)
+                if "commit" in item:
                     self.assertRegex(expanded["commit"], r"^[0-9a-f]{40}$")
         # Every managed component's pin is the source of at least one entry.
         for name, spec in component_manager.GIT_COMPONENTS.items():
@@ -382,84 +414,27 @@ class SbomInventoryTests(unittest.TestCase):
             self.assertIn(f"component:{name}", referenced, name)
         self.assertIn("third_party/picotool_version.conf", referenced)
         # The SBOM names the pin file an entry was read from, repository-relative.
-        unity = generate_sbom.expand_pin(
-            next(item for item in pinned if item["name"] == "Unity"), ROOT
-        )
+        unity = COMPONENTS["Unity"]
         self.assertEqual("third_party/jhbase/third_party/unity_version.conf", unity["pin_file"])
         self.assertEqual(parse_config(supplied_pin(ROOT, "unity")[1])["UNITY_REF"], unity["commit"])
 
-    def test_literal_copies_of_pinned_values_are_rejected(self) -> None:
-        raw = json.loads((ROOT / "security/third_party.json").read_text(encoding="utf-8"))
-        sdk = next(item for item in raw["components"] if item["name"] == "Raspberry Pi Pico SDK")
-        copied = dict(sdk, commit="0" * 40)
-        with self.assertRaisesRegex(ValueError, "derived from third_party/pico_sdk_version.conf"):
-            generate_sbom.expand_pin(copied, ROOT)
-        unknown = dict(sdk, version="{PICO_SDK_NO_SUCH_KEY}")
-        with self.assertRaisesRegex(ValueError, "does not define"):
-            generate_sbom.expand_pin(unknown, ROOT)
-        unpinned = {key: value for key, value in sdk.items() if key != "pin"}
-        with self.assertRaisesRegex(ValueError, "without a pin"):
-            generate_sbom.expand_pin(unpinned, ROOT)
-        bad_pin = dict(sdk, pin={"file": "third_party/missing_version.conf"})
-        with self.assertRaisesRegex(ValueError, "missing"):
-            generate_sbom.expand_pin(bad_pin, ROOT)
-
     def test_release_becomes_the_sbom_pedigree(self) -> None:
-        component = {
-            "name": "Lib",
-            "version": "1.0",
-            "commit": "a" * 40,
-            "licenses": ["MIT"],
-            "purl": f"pkg:github/owner/lib@{'a' * 40}",
-            "release": {"version": "1.0", "commit": "b" * 40},
-        }
-        item = generate_sbom.make_component(component)
-        self.assertEqual(f"pkg:github/owner/lib@{'a' * 40}", item["purl"])
+        # The pinned commit stays the purl; the release it descends from is
+        # the ancestor advisories are matched against.
+        cjson = next(item for item in SBOM["components"] if item["name"] == "cJSON")
+        raw = next(item for item in RAW_INVENTORY["components"] if item["name"] == "cJSON")
+        commit = COMPONENTS["cJSON"]["commit"]
+        self.assertEqual(f"pkg:github/DaveGamble/cJSON@{commit}", cjson["purl"])
         self.assertEqual(
-            [{"type": "library", "name": "Lib", "version": "1.0",
-              "purl": f"pkg:github/owner/lib@{'b' * 40}"}],
-            item["pedigree"]["ancestors"],
+            [{"type": "library", "name": "cJSON", "version": raw["release"]["version"],
+              "purl": f"pkg:github/DaveGamble/cJSON@{raw['release']['commit']}"}],
+            cjson["pedigree"]["ancestors"],
         )
-        del component["release"]
-        self.assertNotIn("pedigree", generate_sbom.make_component(component))
-
-    def test_inventory_rejects_unusable_releases(self) -> None:
-        inventory = generate_sbom.load_inventory(ROOT / "security/third_party.json")
-        cases = {
-            "pinned to its release": lambda item: item["release"].update(
-                commit=item["commit"]),
-            "no exact commit": lambda item: item["release"].update(
-                commit=item["release"]["commit"][:7]),
-            "needs a version": lambda item: item["release"].update(version=""),
-            "needs a GitHub purl": lambda item: item.update(
-                purl="pkg:generic/cjson@1.7.19"),
-        }
-        for message, change in cases.items():
-            with self.subTest(message):
-                broken = json.loads(json.dumps(inventory))
-                change(next(item for item in broken["components"]
-                            if item["name"] == "cJSON"))
-                with self.assertRaisesRegex(ValueError, message):
-                    generate_sbom.validate_inventory(broken)
-
-    def test_sbom_check_detects_missing_and_stale_output(self) -> None:
-        inventory = ROOT / "security/third_party.json"
-        tools = ROOT / "security/esp_idf_tools.json"
-        with tempfile.TemporaryDirectory(prefix="jh-sbom-check-test-") as text:
-            output = Path(text) / "sbom.cdx.json"
-            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(
-                io.StringIO()
-            ):
-                self.assertFalse(generate_sbom.check(inventory, output, tools))
-
-            generate_sbom.generate(inventory, output, tools)
-            with contextlib.redirect_stdout(io.StringIO()):
-                self.assertTrue(generate_sbom.check(inventory, output, tools))
-
-            output.write_text("{}\n", encoding="utf-8")
-            with contextlib.redirect_stderr(io.StringIO()):
-                self.assertFalse(generate_sbom.check(inventory, output, tools))
-
+        released = {item["name"] for item in RAW_INVENTORY["components"] if "release" in item}
+        self.assertEqual(
+            released,
+            {item["name"] for item in SBOM["components"] if "pedigree" in item},
+        )
 
 if __name__ == "__main__":
     unittest.main(argv=[sys.argv[0]])

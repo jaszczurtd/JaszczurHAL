@@ -56,9 +56,7 @@ def build_declaration(name: str, encoded: str, line_width: int) -> str:
     return "\n".join(lines) + "\n"
 
 
-def main() -> int:
-    args = parse_args()
-
+def encode_local_path(args: argparse.Namespace) -> int:
     try:
         validate_identifier(args.name)
 
@@ -80,6 +78,27 @@ def main() -> int:
         return 2
 
     return 0
+
+
+def main() -> int:
+    from project_config import run_jh_utility
+
+    options = parse_args()
+    try:
+        for path in (options.image, options.output):
+            if path is not None:
+                path.encode("utf-8")
+    except UnicodeEncodeError:
+        # POSIX can pass byte paths through Python's surrogateescape. jh's
+        # host filesystem API only accepts UTF-8 paths.
+        return encode_local_path(options)
+    command = [
+        "artifact", "image-base64", f"--file={options.image}", f"--name={options.name}",
+        f"--line-width={options.line_width}",
+    ]
+    if options.output:
+        command.append(f"--output={options.output}")
+    return run_jh_utility(command)
 
 
 if __name__ == "__main__":

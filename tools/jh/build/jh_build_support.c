@@ -22,11 +22,16 @@ static bool same_byte(char a, char b) {
 #endif
 }
 
-size_t jh_build_prefix_length(const char *path, const char *parent) {
-  size_t length = strlen(parent);
-  while (length > 1 && jh_build_separator(parent[length - 1]) &&
-         !(length == 3 && parent[1] == ':'))
+size_t jh_build_trimmed_length(const char *path) {
+  size_t length = strlen(path);
+  while (length > 1 && jh_build_separator(path[length - 1]) &&
+         !(length == 3 && path[1] == ':'))
     --length;
+  return length;
+}
+
+size_t jh_build_prefix_length(const char *path, const char *parent) {
+  const size_t length = jh_build_trimmed_length(parent);
   for (size_t i = 0; i < length; ++i)
     if (path[i] == '\0' || !same_byte(path[i], parent[i]))
       return SIZE_MAX;

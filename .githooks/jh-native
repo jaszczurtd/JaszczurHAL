@@ -1,0 +1,20 @@
+# Shared by the two Git hook entry points. Called from the worktree root.
+jh_hook_executable() {
+    root=$1
+    if [ "${JH_EXECUTABLE_ROOT:-}" = "$root" ] && [ -x "${JH_EXECUTABLE:-}" ]; then
+        printf '%s\n' "$JH_EXECUTABLE"
+        return
+    fi
+    snapshot=$2/tree
+    result=$2/result
+    mkdir -p "$snapshot" || return
+    git checkout-index --all --prefix="$snapshot/" || return
+    if JH_DEPENDENCY_ROOT="${JH_DEPENDENCY_ROOT:-$root}" \
+            JH_OUTPUT_ROOT="${JH_OUTPUT_ROOT:-$root/.build/host-tools}" \
+            "${JH_BOOTSTRAP_CMAKE:-cmake}" "-DJH_ROOT=$snapshot" "-DJH_RESULT_FILE=$result" \
+            -P "$snapshot/scripts/jh_bootstrap.cmake" >&2; then
+        head -n 1 "$result"
+    else
+        return 1
+    fi
+}

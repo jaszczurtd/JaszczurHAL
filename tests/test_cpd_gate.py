@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 from pathlib import Path
 import sys
 import tempfile
@@ -116,36 +117,6 @@ class CpdGateTests(unittest.TestCase):
 
         self.assertEqual({"scripts/tool.py"}, sources)
 
-    def test_report_parser_preserves_tokens_and_occurrences(self) -> None:
-        report_text = """<?xml version="1.0" encoding="UTF-8"?>
-<pmd-cpd xmlns="https://pmd-code.org/schema/cpd-report">
-  <file path="src/a.cpp" totalNumberOfTokens="800"/>
-  <file path="src/b.cpp" totalNumberOfTokens="900"/>
-  <file path="src/c.cpp" totalNumberOfTokens="500"/>
-  <file path="src/d.cpp" totalNumberOfTokens="600"/>
-  <duplication lines="20" tokens="600">
-    <file path="src/a.cpp" line="10" endline="29"
-          begintoken="100" endtoken="699"/>
-    <file path="src/b.cpp" line="30" endline="49"
-          begintoken="1000" endtoken="1599"/>
-  </duplication>
-  <duplication lines="12" tokens="400">
-    <file path="src/c.cpp" line="1" endline="12"
-          begintoken="2000" endtoken="2399"/>
-    <file path="src/d.cpp" line="2" endline="13"
-          begintoken="3000" endtoken="3399"/>
-  </duplication>
-</pmd-cpd>
-"""
-        with tempfile.TemporaryDirectory(prefix="jh-cpd-report-") as text:
-            report = Path(text) / "report.xml"
-            report.write_text(report_text, encoding="utf-8")
-            parsed = cpd.parse_report(report, ROOT)
-        self.assertEqual([600, 400], [group.tokens for group in parsed.groups])
-        self.assertEqual(800, parsed.file_tokens["src/a.cpp"])
-        self.assertEqual(100, parsed.groups[0].occurrences[0].begin_token)
-        self.assertEqual(699, parsed.groups[0].occurrences[0].end_token)
-
     def test_every_reported_group_is_blocking_without_a_baseline(self) -> None:
         self.assertEqual(100, cpd.MINIMUM_TOKENS)
         self.assertEqual(50, cpd.SCRIPTS_PYTHON_MINIMUM_TOKENS)
@@ -256,6 +227,43 @@ class CpdGateTests(unittest.TestCase):
             any(path.startswith("tools/jh/tests/") for path in production)
         )
         self.assertIn("tools/jh/tests/c_layer_consumer.c", tests)
+
+    def test_main_uses_policy_from_requested_checkout(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="jh-cpd-policy-") as directory:
+            root = Path(directory)
+            policy_path = root / "config/tooling/cpd.json"
+            policy_path.parent.mkdir(parents=True)
+            policy = json.loads((ROOT / "config/tooling/cpd.json").read_text(
+                encoding="utf-8"
+            ))
+            policy.update(minimumTokens={"cpp": 109, "python": 53})
+            policy["excludedPathParts"].append("temporary")
+            policy["extensions"]["cpp"] = [".C"]
+            policy_path.write_text(json.dumps(policy), encoding="utf-8")
+            for name in ("src/main.c", "src/temporary/generated.c", "tools/jh/tests/test.c",
+                         "tests/test.c", "examples/example.c", "scripts/tool.py"):
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.touch()
+            with (
+                mock.patch.object(cpd, "resolve_pmd", return_value=Path("pmd")),
+                mock.patch.object(cpd, "run_scan", return_value=cpd.CpdReport([], {}))
+                as run_scan,
+                mock.patch.object(sys, "argv", ["run_cpd.py", "--repo-root",
+                                               directory, "--output-dir", directory]),
+            ):
+                self.assertEqual(0, cpd.main())
+            self.assertEqual([109, 109, 53], [call.args[6] for call in run_scan.call_args_list])
+            self.assertEqual([root.resolve() / "src/main.c"], run_scan.call_args_list[0].args[5])
+
+            del policy["coverage"]
+            policy_path.write_text(json.dumps(policy), encoding="utf-8")
+            with (
+                mock.patch.object(cpd, "run_scan") as run_scan,
+                mock.patch.object(sys, "argv", ["run_cpd.py", "--repo-root", directory]),
+            ):
+                self.assertEqual(2, cpd.main())
+            run_scan.assert_not_called()
 
 
 if __name__ == "__main__":

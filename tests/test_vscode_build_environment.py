@@ -722,7 +722,7 @@ with tempfile.TemporaryDirectory(prefix="jh ESP-IDF VS Code ") as temporary_text
     refresh_args = runtime.build_parser().parse_args(
         ["refresh-intellisense", "--project", str(project)]
     )
-    patched_path = build_dir / "compile_commands_patched.json"
+    patched_path = build_dir / "compile_commands.json"
     # jh publishes the database. The adapter consumes the path in its plan.
     build_dir.mkdir(parents=True, exist_ok=True)
     original_database = json.dumps([{

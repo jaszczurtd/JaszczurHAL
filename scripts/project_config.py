@@ -22,7 +22,9 @@ import json
 import os
 from pathlib import Path
 import re
+import signal
 import subprocess
+import sys
 import tempfile
 from typing import Any, Iterable, Mapping, Sequence
 
@@ -295,6 +297,48 @@ def jh_executable(cmake: str = "cmake", environment: Mapping[str, str] | None = 
     os.environ["JH_EXECUTABLE"] = executable
     os.environ["JH_EXECUTABLE_ROOT"] = str(REPOSITORY_ROOT)
     return executable
+
+
+def run_jh_utility(arguments: Sequence[str]) -> int:
+    """Dispatch an existing standalone utility to the host CLI.
+
+    Ctrl+C reaches jh too: it stops what it can, waits for what it must not
+    interrupt (a package manager running as root) and exits with 130. The
+    launcher waits for that exit code instead of killing jh and orphaning its
+    children, and passes on a SIGINT sent to the launcher alone; a signal that
+    ends jh is reported as 128 + its number.
+    """
+    try:
+        executable = jh_executable(os.environ.get("JH_BOOTSTRAP_CMAKE") or "cmake")
+    except (OSError, ProjectConfigError) as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 1
+    previous = signal.getsignal(signal.SIGINT)
+    # An ignored or foreign handler stays; a Python handler is reset in jh.
+    replace = previous not in (signal.SIG_IGN, None)
+    started: list[subprocess.Popen[bytes]] = []
+
+    def forward(signum: int, _frame: object) -> None:
+        # jh only notes a SIGINT, so the copy a terminal Ctrl+C also sends it
+        # changes nothing. Windows has no signal for one console process.
+        if started and os.name != "nt":
+            try:
+                started[0].send_signal(signum)
+            except OSError:
+                pass
+
+    if replace:
+        signal.signal(signal.SIGINT, forward)
+    try:
+        started.append(subprocess.Popen([executable, *arguments]))
+        code = started[0].wait()
+    except OSError as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 1
+    finally:
+        if replace:
+            signal.signal(signal.SIGINT, previous)
+    return 128 - code if code < 0 else code
 
 
 @dataclass(frozen=True)

@@ -18,6 +18,23 @@ invoke(0 json inspect --help --json)
 status(HAL_OK)
 invoke(0 --version --json)
 status(HAL_OK)
+set(image "${JH_WORK}/image ż.bin")
+file(WRITE "${image}" "M")
+invoke(0 artifact image-base64 --file "${image}" --name image_fixture --line-width 3)
+if(NOT stdout STREQUAL "static const char image_fixture[] =\n    \"TQ=\"\n    \"=\";\n")
+  message(FATAL_ERROR "Base64 declaration lost padding across the line boundary: ${stdout}")
+endif()
+invoke(0 artifact image-base64 "--file=${image}" --json)
+status(HAL_OK)
+string(JSON declaration GET "${stdout}" declaration)
+contains("${declaration}" "TQ==" "base64 JSON declaration")
+file(WRITE "${image}" "")
+invoke(0 artifact image-base64 --file "${image}")
+if(NOT stdout STREQUAL "static const char image[] =\n    \"\";\n")
+  message(FATAL_ERROR "An empty image must still emit a C string: ${stdout}")
+endif()
+invoke(2 ota firewall --yes --interface eth0 --json)
+status(HAL_EINVAL)
 set(ota_file "${JH_WORK}/missing.bin")
 set(ota_upload ota upload --file "${ota_file}" --target esp32s3 --host 127.0.0.1)
 invoke(2 ${ota_upload} --json)
@@ -947,5 +964,847 @@ slashed(missing "${stderr}")
 contains("${missing}" "/esp-idf/esp32s3/waveshare-esp32-s3-zero/esp_project.elf"
   "esp artifacts of a missing build")
 file(REMOVE_RECURSE "${esp_project}")
+
+set(sbom "${JH_WORK}/generated/sbom.json")
+set(sbom_args sbom --root "${JH_HAL_SOURCE}" --output "${sbom}")
+invoke(0 ${sbom_args} --json)
+status(HAL_OK)
+file(SHA256 "${JH_HAL_SOURCE}/security/sbom.cdx.json" tracked_sbom)
+file(SHA256 "${sbom}" generated_sbom)
+if(NOT tracked_sbom STREQUAL generated_sbom)
+  message(FATAL_ERROR "native SBOM differs from the tracked inventory")
+endif()
+invoke(0 ${sbom_args} --check)
+file(WRITE "${sbom}" "{}\n")
+invoke(1 ${sbom_args} --check)
+file(READ "${sbom}" stale_sbom)
+if(NOT stale_sbom STREQUAL "{}\n")
+  message(FATAL_ERROR "SBOM check rewrote the stale output")
+endif()
+file(REMOVE "${sbom}")
+invoke(1 ${sbom_args} --check)
+if(EXISTS "${sbom}")
+  message(FATAL_ERROR "SBOM check wrote the missing output")
+endif()
+# Each inventory the generator must reject, with the rule it names.
+file(READ "${JH_HAL_SOURCE}/security/third_party.json" inventory)
+set(invalid "${JH_WORK}/invalid_inventory.json")
+# The inventory stays out of ARGN: its notes hold semicolons.
+function(sbom_rejects message action)
+  string(JSON invalid_inventory ${action} "${inventory}" ${ARGN})
+  file(WRITE "${invalid}" "${invalid_inventory}")
+  invoke(1 ${sbom_args} --inventory "${invalid}")
+  contains("${stderr}" "${message}" "SBOM inventory validation")
+endfunction()
+string(JSON sbom_count LENGTH "${inventory}" components)
+math(EXPR sbom_last "${sbom_count} - 1")
+foreach(index RANGE ${sbom_last})
+  string(JSON name GET "${inventory}" components ${index} name)
+  if(name STREQUAL "cJSON")
+    set(cjson ${index})
+  elseif(name STREQUAL "Raspberry Pi Pico SDK")
+    set(pico_sdk ${index})
+  endif()
+endforeach()
+file(STRINGS "${JH_HAL_SOURCE}/third_party/cjson_version.conf" cjson_ref
+  REGEX "^CJSON_REF=")
+string(REPLACE "CJSON_REF=" "" cjson_ref "${cjson_ref}")
+sbom_rejects("must be derived from its pin"
+  SET components 0 commit "\"0000000000000000000000000000000000000000\"")
+sbom_rejects("names undefined pin field PICO_SDK_NO_SUCH_KEY"
+  SET components ${pico_sdk} version "\"{PICO_SDK_NO_SUCH_KEY}\"")
+sbom_rejects("uses a {KEY} placeholder without a pin"
+  REMOVE components ${pico_sdk} pin)
+sbom_rejects("third_party/missing_version.conf" SET
+  components ${pico_sdk} pin "{\"file\":\"third_party/missing_version.conf\"}")
+sbom_rejects("project requires a nonempty repository"
+  REMOVE project repository)
+sbom_rejects("SBOM component has no name"
+  SET components ${cjson} name "\"\"")
+sbom_rejects("cJSON is pinned to its release"
+  SET components ${cjson} release commit "\"${cjson_ref}\"")
+sbom_rejects("cJSON release has no exact commit"
+  SET components ${cjson} release commit "\"c859b25\"")
+sbom_rejects("cJSON release needs a version"
+  SET components ${cjson} release version "\"\"")
+sbom_rejects("cJSON release needs a GitHub purl"
+  SET components ${cjson} purl "\"pkg:generic/cjson@{CJSON_VERSION}\"")
+
+set(cpd "${JH_WORK}/duplicate report.xml")
+file(WRITE "${cpd}" [=[<?xml version="1.0"?>
+<p:pmd-cpd xmlns:p="https://pmd.github.io/schema/cpd-report">
+  <file path="src/a&amp;b.c" totalNumberOfTokens="120"/>
+  <file path="src/c.c" totalNumberOfTokens="140"/>
+  <duplication tokens="100" lines="7">
+    <file path="src/a&amp;b.c" line="2" begintoken="1" endtoken="100"/>
+    <file path="src/c.c" line="3" begintoken="10" endtoken="109"/>
+    <codefragment><![CDATA[int f(void) { return 1; }]]></codefragment>
+  </duplication>
+</p:pmd-cpd>
+]=])
+invoke(0 cpd inspect --root "${JH_HAL_SOURCE}" --file "${cpd}" --json)
+status(HAL_OK)
+string(JSON occurrence GET "${stdout}" groups 0 occurrences 0 path)
+if(NOT occurrence STREQUAL "src/a&b.c")
+  message(FATAL_ERROR "CPD failed to decode and locate the first occurrence: ${stdout}")
+endif()
+string(JSON group_tokens GET "${stdout}" groups 0 tokens)
+string(JSON file_tokens GET "${stdout}" files 1 tokens)
+string(JSON begin_token GET "${stdout}" groups 0 occurrences 1 beginToken)
+string(JSON end_token GET "${stdout}" groups 0 occurrences 1 endToken)
+if(NOT "${group_tokens}:${file_tokens}:${begin_token}:${end_token}" STREQUAL "100:140:10:109")
+  message(FATAL_ERROR "CPD lost token counts or ranges: ${stdout}")
+endif()
+file(APPEND "${cpd}" "extra text")
+invoke(2 cpd inspect --root "${JH_HAL_SOURCE}" --file "${cpd}" --json)
+status(HAL_ECONFIG)
+file(WRITE "${cpd}" "<pmd-cpd bogus=/>")
+invoke(2 cpd inspect --root "${JH_HAL_SOURCE}" --file "${cpd}" --json)
+status(HAL_ECONFIG)
+
+set(cpd_repo "${JH_WORK}/CPD policy")
+file(MAKE_DIRECTORY "${cpd_repo}/config/tooling")
+file(READ "${JH_HAL_SOURCE}/config/tooling/cpd.json" cpd_policy)
+string(JSON cpd_policy SET "${cpd_policy}" minimumTokens cpp 109)
+string(JSON cpd_policy SET "${cpd_policy}" minimumTokens python 53)
+string(JSON cpd_policy SET "${cpd_policy}" excludedPathParts 1 "\"cache\"")
+file(WRITE "${cpd_repo}/config/tooling/cpd.json" "${cpd_policy}")
+set(cpd_production "src/public.C;tools/jh/cli.c")
+set(cpd_tests "examples/example.cpp;tests/test.c;tools/jh/tests/cli_test.c")
+set(cpd_scripts "scripts/tool.py")
+set(cpd_ignored
+  "src/.build/generated.c;src/cache/different.c;src/hal/generated/hal.c;src/utils/unity.c;tests/hardware/on_device.c;scripts/not_python.c")
+foreach(source IN LISTS cpd_production cpd_tests cpd_scripts cpd_ignored)
+  file(WRITE "${cpd_repo}/${source}" "\n")
+endforeach()
+if(UNIX)
+  file(WRITE "${JH_WORK}/external.c" "\n")
+  file(CREATE_LINK "${JH_WORK}/external.c" "${cpd_repo}/src/external.c" SYMBOLIC)
+  set(cpd_root "${JH_WORK}/CPD alias")
+  file(CREATE_LINK "${cpd_repo}" "${cpd_root}" SYMBOLIC)
+else()
+  set(cpd_root "${cpd_repo}")
+endif()
+set(cpd_output "${JH_WORK}/CPD output")
+set(cpd_args --root "${cpd_root}" --tool "${JH_TEST_PMD}" --output "${cpd_output}")
+invoke(0 cpd gate ${cpd_args})
+foreach(scope IN ITEMS production tests_examples scripts_python)
+  if(scope STREQUAL "production")
+    set(sources "${cpd_production}")
+  elseif(scope STREQUAL "tests_examples")
+    set(sources "${cpd_tests}")
+  else()
+    set(sources "${cpd_scripts}")
+  endif()
+  set(expected "")
+  foreach(source IN LISTS sources)
+    string(APPEND expected "${cpd_repo}/${source}\n")
+  endforeach()
+  file(READ "${cpd_output}/${scope}_sources.txt" selected)
+  string(REPLACE "\\" "/" selected "${selected}")
+  if(NOT selected STREQUAL expected)
+    message(FATAL_ERROR "Wrong CPD ${scope} sources: ${selected}")
+  endif()
+endforeach()
+function(cpd_thresholds cpp)
+  foreach(scope IN ITEMS production tests_examples)
+    file(READ "${cpd_output}/${scope}_cpd.xml" report)
+    contains("${report}" "<!-- cpp ${cpp} -->" "${scope} CPD threshold")
+  endforeach()
+  file(READ "${cpd_output}/scripts_python_cpd.xml" report)
+  contains("${report}" "<!-- python 53 -->" "Python CPD threshold")
+endfunction()
+cpd_thresholds(109)
+invoke(0 cpd gate ${cpd_args} --minimum-tokens 117)
+cpd_thresholds(117)
+set(ENV{JH_TEST_OMIT_CPD_REPORT} 1)
+invoke(2 cpd gate ${cpd_args})
+contains("${stderr}" "PMD did not produce its XML report" "missing CPD report")
+unset(ENV{JH_TEST_OMIT_CPD_REPORT})
+# The fixture reports the first two sources of a list as duplicates, under
+# the absolute paths of the list: every group blocks the gate, and scan and
+# inspect name the sources relative to the resolved root.
+set(ENV{JH_TEST_CPD_DUPLICATE} 1)
+invoke(1 cpd gate ${cpd_args})
+contains("${stderr}" "CPD gate failed with 2 duplicate group(s)" "blocking CPD groups")
+contains("${stdout}" "120 tokens: src/public.C:1 <-> tools/jh/cli.c:2" "CPD group report")
+set(cpd_scan "${JH_WORK}/CPD scan.xml")
+invoke(0 cpd scan --root "${cpd_root}" --tool "${JH_TEST_PMD}" --language cpp
+  --file "${cpd_output}/production_sources.txt" --output "${cpd_scan}" --json)
+unset(ENV{JH_TEST_CPD_DUPLICATE})
+foreach(command IN ITEMS scan inspect)
+  if(command STREQUAL "inspect")
+    invoke(0 cpd inspect --root "${cpd_root}" --file "${cpd_scan}" --json)
+  endif()
+  string(JSON cpd_groups LENGTH "${stdout}" groups)
+  string(JSON first GET "${stdout}" groups 0 occurrences 0 path)
+  string(JSON second GET "${stdout}" groups 0 occurrences 1 path)
+  if(NOT "${cpd_groups}:${first}:${second}" STREQUAL "1:src/public.C:tools/jh/cli.c")
+    message(FATAL_ERROR "cpd ${command} lost the group or its relative paths: ${stdout}")
+  endif()
+endforeach()
+if(UNIX)
+  file(REMOVE "${cpd_root}" "${cpd_repo}/src/external.c")
+endif()
+
+# The Git hooks name the text file they cannot read.
+set(hook_text "${JH_WORK}/hook message.txt")
+invoke(3 repository check-message --file "${hook_text}")
+slashed(hook_error "${stderr}")
+contains("${hook_error}" "cannot open hook text file ${hook_text}" "missing hook text")
+if(UNIX)
+  execute_process(COMMAND id -u OUTPUT_VARIABLE hook_uid OUTPUT_STRIP_TRAILING_WHITESPACE)
+  if(NOT hook_uid STREQUAL "0")
+    file(WRITE "${hook_text}" "text \n")
+    file(CHMOD "${hook_text}" PERMISSIONS OWNER_WRITE)
+    invoke(3 repository normalize --file "${hook_text}")
+    contains("${stderr}" "cannot read hook text file ${hook_text}" "unreadable hook text")
+    # file(CHMOD) cannot see a file it cannot read.
+    execute_process(COMMAND chmod u+r "${hook_text}" COMMAND_ERROR_IS_FATAL ANY)
+    file(REMOVE "${hook_text}")
+  endif()
+endif()
+
+# gate run starts each stage through the real entry script, also when the
+# checkout is reached through a link; the worker check of runalltests.sh
+# compares JH_EXECUTABLE_ROOT with that script's directory.
+if(UNIX)
+  set(gate_real "${JH_WORK}/gate checkout")
+  set(gate_link "${JH_WORK}/gate link")
+  file(REMOVE_RECURSE "${gate_real}" "${gate_link}")
+  file(WRITE "${gate_real}/runalltests.sh" [=[
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+[[ "${JH_EXECUTABLE_ROOT:-}" -ef "${SCRIPT_DIR}" ]] || exit 7
+printf '%s|%s|%s\n' "${BASH_SOURCE[0]}" "$(pwd -P)" "$*" >> "${SCRIPT_DIR}/calls.txt"
+[[ "$2" != beta ]]
+]=])
+  file(CREATE_LINK "gate checkout" "${gate_link}" SYMBOLIC)
+  file(REAL_PATH "${gate_real}" gate_resolved)
+  set(ENV{JH_EXECUTABLE_ROOT} "${gate_link}")
+  invoke(0 gate run --root "${gate_link}" --entry "${gate_link}/runalltests.sh" --tool bash
+    --jobs 3 --output "${gate_real}/times.tsv" --stage alpha)
+  contains("${stdout}" "ALL STAGES PASSED" "gate stages")
+  file(READ "${gate_real}/calls.txt" gate_calls)
+  if(NOT gate_calls STREQUAL "${gate_resolved}/runalltests.sh|${gate_resolved}|--run-stage alpha --jobs 3\n")
+    message(FATAL_ERROR "gate run did not start the resolved entry in the checkout: ${gate_calls}")
+  endif()
+  file(READ "${gate_real}/times.tsv" gate_times)
+  if(NOT gate_times MATCHES "^stage\tseconds\nalpha\t[0-9]+\n$")
+    message(FATAL_ERROR "gate run stage times: ${gate_times}")
+  endif()
+  invoke(1 gate run --root "${gate_link}" --entry "${gate_link}/runalltests.sh" --tool bash
+    --output "${gate_real}/times.tsv" --stage alpha --stage beta --stage gamma)
+  contains("${stderr}" "quality gate stage failed: beta" "failed gate stage")
+  if(stdout MATCHES "gamma|ALL STAGES PASSED")
+    message(FATAL_ERROR "gate run continued after a failed stage: ${stdout}")
+  endif()
+  unset(ENV{JH_EXECUTABLE_ROOT})
+  invoke(1 gate run --root "${gate_link}" --entry "${gate_link}/runalltests.sh" --tool bash
+    --output "${gate_real}/times.tsv" --stage alpha)
+  contains("${stderr}" "quality gate stage failed: alpha" "gate worker outside the entry point")
+  file(REMOVE "${gate_link}")
+  file(REMOVE_RECURSE "${gate_real}")
+endif()
+
+if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux")
+  execute_process(COMMAND id -u OUTPUT_VARIABLE uid OUTPUT_STRIP_TRAILING_WHITESPACE)
+  set(firewall_bin "${JH_WORK}/firewall-bin")
+  file(MAKE_DIRECTORY "${firewall_bin}")
+  foreach(tool IN ITEMS env yes tr head sleep)
+    find_program(firewall_${tool} NAMES ${tool} REQUIRED)
+    file(CREATE_LINK "${firewall_${tool}}" "${firewall_bin}/${tool}" SYMBOLIC)
+  endforeach()
+  file(WRITE "${firewall_bin}/ip" [=[#!/bin/sh
+printf 'default proto static\n    nexthop via 192.168.22.1 dev fixture0\n'
+]=])
+  file(WRITE "${firewall_bin}/iptables" "#!/bin/sh\nexit 0\n")
+  file(WRITE "${firewall_bin}/sudo" [=[#!/bin/sh
+if [ "$1" != "-n" ] || [ "$2" != "--" ]; then
+    printf 'interactive sudo invoked\n' > "$JH_TEST_SUDO_LOG"
+    exit 97
+fi
+shift 2
+if [ "$JH_TEST_SUDO_READY" != 1 ]; then
+    exit 1
+fi
+[ "$1" != true ] || exit 0
+exec "$@"
+]=])
+  file(CHMOD "${firewall_bin}/ip" "${firewall_bin}/iptables" "${firewall_bin}/sudo"
+    PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE)
+  set(saved_path "$ENV{PATH}")
+  set(ENV{PATH} "${firewall_bin}")
+  set(ENV{JH_TEST_SUDO_LOG} "${JH_WORK}/interactive-sudo")
+  set(ENV{JH_TEST_SUDO_READY} 1)
+  set(ENV{JH_TEST_FIREWALL_RULES} "${JH_WORK}/firewall-rules")
+  set(firewall_args ota firewall --interface fixture0 --network 192.168.22.0/24)
+  invoke(0 ${firewall_args} --dry-run)
+  contains("${stdout}" "package:   iptables-persistent" "firewall package consent")
+  contains("${stdout}" "/etc/iptables/rules.v4" "firewall storage consent")
+  contains("${stdout}" "netfilter-persistent.service" "firewall boot consent")
+  file(WRITE "${firewall_bin}/ss" [=[#!/bin/sh
+[ "$2" != -lun ] || printf 'UNCONN 0 0 0.0.0.0:8266 0.0.0.0:*\n'
+]=])
+  file(CHMOD "${firewall_bin}/ss" PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE)
+  invoke(1 ${firewall_args} --dry-run --json)
+  status(HAL_ECONFIG)
+  contains("${stdout}" "an OTA port is already in use" "occupied OTA port")
+  file(REMOVE "${firewall_bin}/ss")
+  invoke(0 ota firewall --network 192.168.22.0/24 --dry-run --json)
+  status(HAL_OK)
+  string(JSON firewall_if GET "${stdout}" interface)
+  if(NOT firewall_if STREQUAL "fixture0")
+    message(FATAL_ERROR "The firewall did not use the interface from the default nexthop")
+  endif()
+  invoke(1 ota firewall --interface fixture0 --network 203.0.113.0/24 --dry-run --json)
+  status(HAL_ECONFIG)
+  file(WRITE "${firewall_bin}/ufw" [=[#!/bin/sh
+[ "$1" != status ] || printf 'Status: active\n'
+]=])
+  file(CHMOD "${firewall_bin}/ufw" PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE)
+  invoke(0 ${firewall_args} --dry-run --json)
+  status(HAL_OK)
+  string(JSON firewall_backend GET "${stdout}" backend)
+  if(NOT firewall_backend STREQUAL "ufw")
+    message(FATAL_ERROR "The firewall did not choose active UFW")
+  endif()
+  file(REMOVE "${firewall_bin}/ufw")
+  file(WRITE "${firewall_bin}/firewall-cmd" [=[#!/bin/sh
+case "$*" in
+    --state) printf 'running\n';;
+    --get-zone-of-interface*) printf 'public\n';;
+    *--query-rich-rule*) exit 1;;
+    --permanent*) printf '%s\n' "$*" >> "$JH_TEST_FIREWALL_RULES";;
+    *) printf 'Error: INVALID_RULE\n' >&2; exit 13;;
+esac
+]=])
+  file(CHMOD "${firewall_bin}/firewall-cmd" PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE)
+  invoke(0 ${firewall_args} --dry-run --json)
+  status(HAL_OK)
+  string(JSON firewall_backend GET "${stdout}" backend)
+  if(NOT firewall_backend STREQUAL "firewalld")
+    message(FATAL_ERROR "The firewall did not choose active firewalld")
+  endif()
+  # A failed runtime rule removes the permanent rule added for it; the
+  # diagnostic carries the tool's message without its line break.
+  invoke(1 ${firewall_args} --yes --json)
+  status(HAL_EIO)
+  string(JSON firewall_message GET "${stdout}" message)
+  if(NOT firewall_message STREQUAL "cannot add runtime firewalld rule: Error: INVALID_RULE")
+    message(FATAL_ERROR "Unexpected firewalld diagnostic: '${firewall_message}'")
+  endif()
+  file(READ "$ENV{JH_TEST_FIREWALL_RULES}" rule_calls)
+  foreach(action IN ITEMS add remove)
+    contains("${rule_calls}" "--permanent --zone public --${action}-rich-rule rule \
+family=\"ipv4\" source address=\"192.168.22.0/24\" port port=\"8266\" protocol=\"tcp\" accept"
+      "firewalld install and rollback")
+  endforeach()
+  file(REMOVE "$ENV{JH_TEST_FIREWALL_RULES}" "${firewall_bin}/firewall-cmd")
+  if(NOT uid STREQUAL "0")
+    set(ENV{JH_TEST_SUDO_READY} 0)
+    foreach(flag IN ITEMS --check --yes)
+      invoke(2 ${firewall_args} ${flag})
+      contains("${stderr}" "sudo -v" "uncached noninteractive sudo guidance")
+    endforeach()
+    file(WRITE "${JH_WORK}/firewall-answer" "y\n")
+    execute_process(COMMAND "${JH}" ${firewall_args}
+      WORKING_DIRECTORY "${JH_WORK}/cwd" INPUT_FILE "${JH_WORK}/firewall-answer"
+      RESULT_VARIABLE code OUTPUT_VARIABLE stdout ERROR_VARIABLE stderr TIMEOUT 5)
+    if(NOT code STREQUAL "2" OR EXISTS "$ENV{JH_TEST_SUDO_LOG}" OR
+       stdout MATCHES "\\[y/N\\]")
+      message(FATAL_ERROR "Firewall consent did not avoid interactive sudo: ${code}\n${stderr}")
+    endif()
+    contains("${stdout}" "iptables-persistent" "package consent before confirmation")
+    contains("${stderr}" "sudo -v" "uncached sudo guidance before confirmation")
+    set(saved_jh "$ENV{JH_EXECUTABLE}")
+    set(saved_jh_root "$ENV{JH_EXECUTABLE_ROOT}")
+    set(ENV{JH_EXECUTABLE} "${JH}")
+    set(ENV{JH_EXECUTABLE_ROOT} "")
+    execute_process(COMMAND "${Python3_EXECUTABLE}"
+      "${JH_HAL_SOURCE}/scripts/configure_ota_firewall.py"
+      --interface fixture0 --network 192.168.22.0/24 --yes
+      WORKING_DIRECTORY "${JH_WORK}/cwd" RESULT_VARIABLE code
+      OUTPUT_VARIABLE stdout ERROR_VARIABLE stderr TIMEOUT 20)
+    if(NOT code STREQUAL "2")
+      message(FATAL_ERROR "The OTA adapter did not propagate the native exit status: ${code}\n${stderr}")
+    endif()
+    contains("${stderr}" "sudo -v" "uncached sudo guidance through the OTA adapter")
+    set(ENV{JH_EXECUTABLE} "${saved_jh}")
+    set(ENV{JH_EXECUTABLE_ROOT} "${saved_jh_root}")
+  endif()
+  set(ENV{JH_TEST_SUDO_READY} 1)
+  file(WRITE "${JH_WORK}/firewall-answer" "yes                                                                 no\n")
+  execute_process(COMMAND "${JH}" ${firewall_args}
+    WORKING_DIRECTORY "${JH_WORK}/cwd" INPUT_FILE "${JH_WORK}/firewall-answer"
+    RESULT_VARIABLE code OUTPUT_VARIABLE stdout ERROR_VARIABLE stderr TIMEOUT 20)
+  if(NOT code STREQUAL "0" OR EXISTS "${JH_WORK}/firewall-rules")
+    message(FATAL_ERROR "The firewall accepted a truncated response: ${code}\n${stderr}")
+  endif()
+  # 17 MiB of two-byte characters after one byte on stdout alone (an error
+  # stream would become the diagnostic): the 16 KiB diagnostic prefix ends
+  # inside a character, which the cut must drop.
+  file(WRITE "${firewall_bin}/apt-get" [=[#!/bin/sh
+[ "$1" != update ] || exit 0
+printf x
+yes ą 2>/dev/null | tr -d '\n' 2>/dev/null | head -c 17825792
+printf 'completed\n' > "$JH_TEST_APT_RESULT"
+exit 42
+]=])
+  file(CHMOD "${firewall_bin}/apt-get" PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE)
+  set(ENV{JH_TEST_APT_RESULT} "${JH_WORK}/apt-result")
+  invoke(1 ${firewall_args} --yes --json)
+  status(HAL_EIO)
+  string(JSON package_message GET "${stdout}" message)
+  string(LENGTH "${package_message}" package_length)
+  if(NOT package_message MATCHES "^cannot install iptables persistence: x(ą)+$" OR
+     NOT package_length EQUAL 16420)
+    message(FATAL_ERROR "The package diagnostic is not the whole-character prefix: ${package_length} bytes")
+  endif()
+  string(LENGTH "${stderr}" package_diagnostic)
+  if(NOT EXISTS "$ENV{JH_TEST_APT_RESULT}" OR package_diagnostic GREATER 18000)
+    message(FATAL_ERROR "Package output aborted apt-get or escaped the diagnostic limit")
+  endif()
+  # Ctrl+C during the package installation started through the Python
+  # adapter (runmefirst.sh): jh waits for apt-get, which runs as root, and the
+  # adapter returns its 130 instead of killing jh and orphaning apt-get. The
+  # interrupt reaches the process group as from a terminal, or the adapter
+  # alone as from a calling script, which the adapter passes on to jh.
+  file(WRITE "${firewall_bin}/apt-get" [=[#!/bin/sh
+[ "$1" != update ] || exit 0
+printf '%s' "$$" > "$JH_TEST_APT_STARTED"
+sleep 1
+printf 'completed\n' > "$JH_TEST_APT_RESULT"
+]=])
+  file(WRITE "${JH_WORK}/interrupt.py" [=[
+import os, signal, subprocess, sys, time
+from pathlib import Path
+started = Path(os.environ["JH_TEST_APT_STARTED"])
+result = Path(os.environ["JH_TEST_APT_RESULT"])
+send = os.killpg if sys.argv[1] == "group" else os.kill
+with subprocess.Popen(sys.argv[2:], start_new_session=True,
+                      stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
+    try:
+        deadline = time.monotonic() + 20
+        while not started.exists() or started.stat().st_size == 0:
+            if process.poll() is not None or time.monotonic() >= deadline:
+                raise AssertionError("apt-get did not start")
+            time.sleep(0.01)
+        apt = int(started.read_text())
+        send(process.pid, signal.SIGINT)
+        output, errors = process.communicate(timeout=20)
+        assert process.returncode == 130 and b"Traceback" not in errors, (
+            process.returncode, errors)
+        assert result.exists(), "the adapter returned before apt-get finished"
+        try:
+            os.kill(apt, 0)
+        except ProcessLookupError:
+            pass
+        else:
+            raise AssertionError("apt-get outlived the adapter")
+    finally:
+        if process.poll() is None:
+            os.killpg(process.pid, signal.SIGKILL)
+            process.communicate()
+]=])
+  set(ENV{JH_TEST_APT_STARTED} "${JH_WORK}/apt-started")
+  set(saved_jh "$ENV{JH_EXECUTABLE}")
+  set(saved_jh_root "$ENV{JH_EXECUTABLE_ROOT}")
+  set(ENV{JH_EXECUTABLE} "${JH}")
+  set(ENV{JH_EXECUTABLE_ROOT} "")
+  foreach(target IN ITEMS group launcher)
+    file(REMOVE "$ENV{JH_TEST_APT_RESULT}" "$ENV{JH_TEST_APT_STARTED}")
+    execute_process(COMMAND "${Python3_EXECUTABLE}" "${JH_WORK}/interrupt.py"
+        ${target} "${Python3_EXECUTABLE}"
+        "${JH_HAL_SOURCE}/scripts/configure_ota_firewall.py"
+        --interface fixture0 --network 192.168.22.0/24 --yes
+      WORKING_DIRECTORY "${JH_WORK}/cwd" RESULT_VARIABLE code
+      OUTPUT_VARIABLE stdout ERROR_VARIABLE stderr TIMEOUT 60)
+    if(NOT code STREQUAL "0")
+      message(FATAL_ERROR "Ctrl+C (${target}) during apt-get: ${code}\n${stdout}\n${stderr}")
+    endif()
+  endforeach()
+  set(ENV{JH_EXECUTABLE} "${saved_jh}")
+  set(ENV{JH_EXECUTABLE_ROOT} "${saved_jh_root}")
+  unset(ENV{JH_TEST_APT_STARTED})
+  unset(ENV{JH_TEST_APT_RESULT})
+  file(REMOVE "${firewall_bin}/apt-get")
+  foreach(program IN ITEMS netfilter-persistent iptables-save cat)
+    file(WRITE "${firewall_bin}/${program}" "#!/bin/sh\nexit 1\n")
+    file(CHMOD "${firewall_bin}/${program}" PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE)
+  endforeach()
+  file(WRITE "${firewall_bin}/iptables" [=[#!/bin/sh
+case "$3" in
+    -C) exit 1;;
+    -I|-D) printf '%s\n' "$*" >> "$JH_TEST_FIREWALL_RULES";;
+esac
+case "$3 $*" in
+    '-I '*'-p udp '*) exit 12;;
+esac
+exit 0
+]=])
+  invoke(1 ${firewall_args} --yes --json)
+  status(HAL_EIO)
+  file(READ "${JH_WORK}/firewall-rules" rule_calls)
+  foreach(expected IN ITEMS "-I INPUT 1 -i fixture0 -s 192.168.22.0/24 -p tcp"
+                            "-I INPUT 1 -i fixture0 -s 192.168.22.0/24 -p udp"
+                            "-D INPUT -i fixture0 -s 192.168.22.0/24 -p tcp")
+    contains("${rule_calls}" "${expected}" "iptables install/rollback")
+  endforeach()
+  if(rule_calls MATCHES "-D [^\n]+-p udp")
+    message(FATAL_ERROR "Rollback deleted an iptables rule whose insertion failed")
+  endif()
+  set(ENV{PATH} "${saved_path}")
+  unset(ENV{JH_TEST_SUDO_LOG})
+  unset(ENV{JH_TEST_SUDO_READY})
+  unset(ENV{JH_TEST_FIREWALL_RULES})
+endif()
+
+set(extension_root "${JH_WORK}/editor")
+file(MAKE_DIRECTORY "${extension_root}/config/tooling")
+file(WRITE "${extension_root}/config/tooling/vscode_extensions.json"
+  [=[{"recommendations":["fixture.one","fixture.two","fixture.three"]}]=])
+set(installed "${extension_root}/installed.txt")
+file(WRITE "${installed}" "FIXTURE.ONE\n")
+set(ENV{JH_TEST_INSTALLED_EXTENSIONS} "${installed}")
+if(CMAKE_HOST_WIN32)
+  set(code_tool "${extension_root}/code.cmd")
+  file(WRITE "${code_tool}" [=[@echo off
+if "%1"=="--list-extensions" (
+  type "%JH_TEST_INSTALLED_EXTENSIONS%"
+  exit /b 0
+)
+if "%1"=="--install-extension" (
+  >>"%JH_TEST_INSTALLED_EXTENSIONS%" echo %2
+  exit /b 0
+)
+exit /b 2
+]=])
+else()
+  set(code_tool "${extension_root}/code")
+  file(WRITE "${code_tool}" [=[#!/bin/sh
+case "$1" in
+    --list-extensions) cat "$JH_TEST_INSTALLED_EXTENSIONS";;
+    --install-extension) printf '%s\n' "$2" >> "$JH_TEST_INSTALLED_EXTENSIONS";;
+    *) exit 2;;
+esac
+]=])
+  file(CHMOD "${code_tool}" PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE)
+endif()
+set(extensions ide extensions --root "${extension_root}" --code "${code_tool}")
+invoke(1 ${extensions})
+file(WRITE "${extension_root}/answer" "n\n")
+execute_process(COMMAND "${JH}" ${extensions} --install
+  WORKING_DIRECTORY "${JH_WORK}/cwd" INPUT_FILE "${extension_root}/answer"
+  RESULT_VARIABLE code OUTPUT_VARIABLE stdout ERROR_VARIABLE stderr)
+file(READ "${installed}" listed)
+if(NOT code STREQUAL "1" OR NOT listed STREQUAL "FIXTURE.ONE\n")
+  message(FATAL_ERROR "Extension check or refusal changed the profile: ${code}\n${stdout}\n${stderr}")
+endif()
+invoke(0 ${extensions} --install --yes)
+invoke(0 ${extensions})
+file(READ "${installed}" listed)
+if(NOT listed STREQUAL "FIXTURE.ONE\nfixture.two\nfixture.three\n")
+  message(FATAL_ERROR "The extension installer wrote unexpected entries: ${listed}")
+endif()
+# Without --code jh finds code on PATH, on Windows the code.cmd of VS Code.
+set(ide_saved_path "$ENV{PATH}")
+set(ide_saved_code "$ENV{JH_VSCODE_CODE}")
+unset(ENV{JH_VSCODE_CODE})
+if(CMAKE_HOST_WIN32)
+  set(ENV{PATH} "${extension_root};${ide_saved_path}")
+else()
+  set(ENV{PATH} "${extension_root}:${ide_saved_path}")
+endif()
+invoke(0 ide extensions --root "${extension_root}")
+contains("${stdout}" "All recommended VS Code extensions are installed."
+  "code found on PATH")
+set(ENV{PATH} "${ide_saved_path}")
+set(ENV{JH_VSCODE_CODE} "${ide_saved_code}")
+unset(ENV{JH_TEST_INSTALLED_EXTENSIONS})
+
+set(ide "${JH_WORK}/IDE workspace")
+file(MAKE_DIRECTORY "${ide}/.vscode")
+file(COPY "${JH_HAL_SOURCE}/examples/13_adc/device_tree.json"
+  "${JH_HAL_SOURCE}/examples/13_adc/hal_project_config.h" DESTINATION "${ide}")
+file(WRITE "${ide}/.vscode/jaszczurhal.project.json" [=[{"assembly":"pico","targetProfiles":{
+  "rp2040":{"artifacts":{"compileCommands":"${buildDir}/compile_commands_patched.json"}}}}]=])
+file(WRITE "${ide}/.vscode/tasks.json" [=[{"inputs":[{"id":"user"}],"tasks":[
+  {"label":"Project: Upload (UF2 / BOOTSEL)"},
+  {"label":"User task","command":"${config:jaszczurhal.vscodeEntry}"}
+]}]=])
+file(WRITE "${ide}/.vscode/settings.json" [=[{// A legal VS Code comment.
+  "custom.setting": true,
+  "jaszczurhal.upload\u0050ort": "COM17", // Device selection.
+  /* Keep the exclusion and its comment. */
+  "search.exclude": {"**/notes": true, /* local filter */ "**/.build": false},
+  "files.exclude": {"first-only": true /* shadowed but preserved */},
+  "files.exclude": {"**/.build": true, /* keep sibling */ "**/private": true},
+  "jaszczurhal.root": "old"
+}]=])
+file(WRITE "${ide}/.vscode/launch.json" [=[{"configurations":[{"name":"User debugger"}]}]=])
+set(ide_args --root "${JH_HAL_SOURCE}" --project "${ide}")
+invoke(1 ide vscode check ${ide_args})
+invoke(0 ide vscode sync ${ide_args} --json)
+status(HAL_OK)
+contains("${stdout}" "Project: Refresh IntelliSense variant: SCAN" "native IntelliSense task")
+contains("${stdout}" "variants/SCAN/firmware.elf" "native Cortex-Debug profile")
+contains("${stdout}" "User task" "keep custom task")
+contains("${stdout}" "User debugger" "keep custom debugger")
+invoke(0 ide vscode check --project "${ide}")
+file(READ "${ide}/.vscode/settings.json" ide_settings)
+contains("${ide_settings}" "compile_commands_patched.json" "native compile database override")
+contains("${ide_settings}" "custom.setting" "read custom settings from JSONC")
+contains("${ide_settings}" [=["jaszczurhal.upload\u0050ort": "COM17", // Device selection.]=]
+  "keep upload port, original spelling, and comment")
+contains("${ide_settings}" "// A legal VS Code comment." "preserve top-level comment")
+contains("${ide_settings}" [=["**/notes": true, /* local filter */ "**/.build": true]=]
+  "update managed search exclusion while keeping sibling and comment")
+contains("${ide_settings}" [=[/* keep sibling */ "**/private": true]=]
+  "preserve sibling of a removed exclusion")
+contains("${ide_settings}" [=["files.exclude": {"first-only": true /* shadowed but preserved */}]=]
+  "preserve earlier duplicate object")
+if(ide_settings MATCHES "\"files.exclude\"[^}]*\\*\\*/\\.build")
+  message(FATAL_ERROR "Managed build entry was not removed from files.exclude")
+endif()
+
+file(WRITE "${ide}/.vscode/settings.json" [=[{
+  "files.exclude": { /* keep this comment */ "**/.build": true }
+}]=])
+invoke(0 ide vscode sync ${ide_args})
+invoke(0 ide vscode check ${ide_args})
+file(READ "${ide}/.vscode/settings.json" ide_settings)
+contains("${ide_settings}" [=["files.exclude": { /* keep this comment */]=]
+  "keep comment inside emptied exclusion")
+
+# A generated task with another command, or one this run no longer
+# generates, is replaced or dropped instead of kept beside the generated one;
+# tasks.json and launch.json keep their indentation.
+file(WRITE "${ide}/.vscode/tasks.json" [=[{
+    "tasks": [
+        {"label": "Project: Check device tree", "command": "./my-check.sh"},
+        {"label": "Project: Build (Debug) gone", "command": "true"}
+    ]
+}]=])
+file(WRITE "${ide}/.vscode/launch.json" "{\n  \"configurations\": []\n}\n")
+invoke(0 ide vscode sync ${ide_args})
+file(READ "${ide}/.vscode/tasks.json" ide_tasks)
+string(REGEX MATCHALL "\"Project: Check device tree\"" checks "${ide_tasks}")
+list(LENGTH checks checks)
+if(NOT checks EQUAL 1 OR ide_tasks MATCHES "my-check|Debug\\) gone")
+  message(FATAL_ERROR "Sync kept a changed or stale generated task: ${ide_tasks}")
+endif()
+contains("${ide_tasks}" "\n    \"version\": \"2.0.0\"" "tasks.json indentation")
+file(READ "${ide}/.vscode/launch.json" ide_launch)
+contains("${ide_launch}" "\n  \"version\": \"0.2.0\"" "launch.json indentation")
+# The result of sync --json holds every setting, however many.
+set(many_settings "{\n")
+foreach(index RANGE 79)
+  string(APPEND many_settings "    \"fixture.key${index}\": ${index},\n")
+endforeach()
+file(WRITE "${ide}/.vscode/settings.json" "${many_settings}    \"fixture.last\": true\n}\n")
+invoke(0 ide vscode sync ${ide_args} --json)
+json_equals("${stdout}" "79" "sync result with many settings"
+  files settings.json fixture.key79)
+# A broken or missing project file is named, a parse error with its place.
+file(WRITE "${ide}/.vscode/tasks.json" "{\n  \"tasks\": [\n    {broken\n")
+invoke(2 ide vscode sync ${ide_args} --json)
+status(HAL_EPROTO)
+string(JSON ide_source GET "${stdout}" source)
+contains("${ide_source}" "tasks.json" "source of a broken tasks.json")
+json_equals("${stdout}" "3" "line of a broken tasks.json" line)
+contains("${stderr}" "tasks.json:3:" "place of a broken tasks.json")
+file(RENAME "${ide}/.vscode/jaszczurhal.project.json" "${ide}/manifest.json")
+invoke(3 ide vscode sync ${ide_args} --json)
+status(HAL_ENOENT)
+string(JSON ide_command GET "${stdout}" command)
+if(NOT ide_command STREQUAL "ide.vscode")
+  message(FATAL_ERROR "A missing manifest lost the command: ${stdout}")
+endif()
+contains("${stderr}" "jaszczurhal.project.json" "missing manifest")
+file(RENAME "${ide}/manifest.json" "${ide}/.vscode/jaszczurhal.project.json")
+
+file(WRITE "${ide}/.vscode/tasks.json" "{broken")
+file(WRITE "${ide}/.vscode/settings.json" "{broken")
+invoke(0 ide vscode sync ${ide_args} --template-only --dry-run --json)
+status(HAL_OK)
+if(stdout MATCHES "User (task|debugger)|COM17")
+  message(FATAL_ERROR "Template-only mode included existing editor data")
+endif()
+
+set(alias_hal "${JH_WORK}/IDE template checkout")
+file(MAKE_DIRECTORY "${alias_hal}/vscode")
+file(COPY "${JH_HAL_SOURCE}/boards" "${JH_HAL_SOURCE}/config"
+  DESTINATION "${alias_hal}")
+file(COPY "${JH_HAL_SOURCE}/vscode/examples" DESTINATION "${alias_hal}/vscode")
+file(WRITE "${alias_hal}/config/tooling/vscode_task_aliases.json"
+  [=[{"Old serial task":"Project: Serial Monitor"}]=])
+file(WRITE "${ide}/.vscode/settings.json" "{}\n")
+file(WRITE "${ide}/.vscode/tasks.json" [=[{"tasks":[
+  {"label":"Old serial task"},
+  {"label":"Local command","dependsOn":["Old serial task","Another task"]},
+  {"label":"Another task","dependsOn":"Old serial task"},
+  {"label":"Identified","dependsOn":[{"type":"shell","task":"Old serial task"}],
+   "windows":{"dependsOn":"Old serial task"},"osx":{"dependsOn":["Old serial task"]}}
+]}]=])
+file(WRITE "${ide}/.vscode/launch.json" [=[{"configurations":[
+  {"name":"My debugger","preLaunchTask":"Old serial task","postDebugTask":"Old serial task",
+   "linux":{"preLaunchTask":"Old serial task"}}
+],"compounds":[
+  {"name":"My compound","configurations":["My debugger"],"preLaunchTask":"Old serial task"}
+]}]=])
+set(alias_args --root "${alias_hal}" --project "${ide}")
+invoke(1 ide vscode check ${alias_args})
+invoke(0 ide vscode sync ${alias_args} --json)
+lacks("${stdout}" "Old serial task" "renamed task and all its references")
+file(READ "${ide}/.vscode/tasks.json" renamed_tasks)
+contains("${renamed_tasks}" "\"dependsOn\": \"Project: Serial Monitor\"" "scalar dependency")
+file(READ "${ide}/.vscode/launch.json" renamed_launch)
+contains("${renamed_launch}" "\"preLaunchTask\": \"Project: Serial Monitor\"" "launch reference")
+contains("${renamed_launch}" "\"postDebugTask\": \"Project: Serial Monitor\"" "post-debug reference")
+invoke(0 ide vscode check ${alias_args})
+# An alias maps a label the template no longer has to one it has.
+foreach(alias IN ITEMS [=[{"Project: Clean":"Project: Serial Monitor"}]=]
+                       [=[{"Old serial task":"No such task"}]=])
+  file(WRITE "${alias_hal}/config/tooling/vscode_task_aliases.json" "${alias}")
+  invoke(1 ide vscode check ${alias_args})
+  contains("${stderr}" "invalid VS Code task alias" "alias ${alias}")
+endforeach()
+
+# The Python adapters run on every host with this jh, never with one the
+# bootstrap would build for the checkout.
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+set(ide_saved_jh "$ENV{JH_EXECUTABLE}")
+set(ide_saved_jh_root "$ENV{JH_EXECUTABLE_ROOT}")
+set(ENV{JH_EXECUTABLE} "${JH}")
+set(ENV{JH_EXECUTABLE_ROOT} "")
+set(fresh "${JH_WORK}/Fresh IDE project")
+execute_process(COMMAND "${Python3_EXECUTABLE}"
+  "${JH_HAL_SOURCE}/vscode/tools/create-vscode-example.py" --output "${fresh}"
+  RESULT_VARIABLE generated OUTPUT_QUIET ERROR_VARIABLE diagnostic TIMEOUT 120)
+if(NOT generated STREQUAL "0")
+  message(FATAL_ERROR "VS Code project generator failed: ${diagnostic}")
+endif()
+invoke(0 ide vscode check --root "${JH_HAL_SOURCE}" --project "${fresh}")
+
+# examples_dispatcher.py on a small checkout: after a task rename with its
+# alias one generate leaves nothing for check, and check finds an example
+# task the template does not generate.
+set(dispatcher_hal "${JH_WORK}/Dispatcher checkout")
+file(MAKE_DIRECTORY "${dispatcher_hal}/vscode" "${dispatcher_hal}/examples")
+file(COPY "${JH_HAL_SOURCE}/scripts" "${JH_HAL_SOURCE}/config"
+  "${JH_HAL_SOURCE}/boards" DESTINATION "${dispatcher_hal}"
+  PATTERN "__pycache__" EXCLUDE)
+file(COPY "${JH_HAL_SOURCE}/vscode/runtime" "${JH_HAL_SOURCE}/vscode/examples"
+  DESTINATION "${dispatcher_hal}/vscode" PATTERN "__pycache__" EXCLUDE)
+file(COPY "${JH_HAL_SOURCE}/examples/13_adc"
+  "${JH_HAL_SOURCE}/examples/01_core_runtime"
+  DESTINATION "${dispatcher_hal}/examples")
+function(dispatcher expected)
+  execute_process(COMMAND "${Python3_EXECUTABLE}"
+      "${dispatcher_hal}/scripts/examples_dispatcher.py" ${ARGN}
+    RESULT_VARIABLE result OUTPUT_VARIABLE out ERROR_VARIABLE err TIMEOUT 300)
+  if(NOT result STREQUAL "${expected}")
+    message(FATAL_ERROR "examples_dispatcher.py ${ARGN}: expected exit ${expected}, got ${result}\n${out}\n${err}")
+  endif()
+  set(stderr "${err}" PARENT_SCOPE)
+endfunction()
+set(task_config "${dispatcher_hal}/scripts/vscode_task_config.py")
+file(READ "${task_config}" task_source)
+string(REPLACE [=[label="Project: Config Dump",]=]
+  [=[label="Project: Config Dump (effective)",]=] renamed_source "${task_source}")
+if(renamed_source STREQUAL task_source)
+  message(FATAL_ERROR "The rename fixture no longer finds Project: Config Dump")
+endif()
+file(WRITE "${task_config}" "${renamed_source}")
+file(WRITE "${dispatcher_hal}/config/tooling/vscode_task_aliases.json"
+  [=[{"Project: Config Dump":"Project: Config Dump (effective)"}]=])
+dispatcher(1 check)
+contains("${stderr}" "vscode/examples/tasks.json" "template drift before generate")
+dispatcher(0 generate)
+dispatcher(0 check)
+set(example_tasks "${dispatcher_hal}/examples/13_adc/.vscode/tasks.json")
+file(READ "${example_tasks}" example_text)
+contains("${example_text}" "Project: Config Dump (effective)" "renamed example task")
+# Where jh would keep a task of the project: after the generated ones.
+set(tasks_end "\n    ]\n}\n")
+string(LENGTH "${example_text}" example_size)
+string(LENGTH "${tasks_end}" end_size)
+math(EXPR example_size "${example_size} - ${end_size}")
+string(SUBSTRING "${example_text}" ${example_size} -1 actual_end)
+string(SUBSTRING "${example_text}" 0 ${example_size} example_text)
+if(NOT actual_end STREQUAL tasks_end)
+  message(FATAL_ERROR "Unexpected end of ${example_tasks}")
+endif()
+file(WRITE "${example_tasks}" "${example_text},\n        {\n            \"label\": \"Foreign task\"\n        }${tasks_end}")
+dispatcher(1 check)
+contains("${stderr}" "examples/13_adc/.vscode/tasks.json" "foreign example task")
+# An argument error after the examples were read names no manifest.
+invoke(2 example build --root "${JH_HAL_SOURCE}" --input-root
+  "${dispatcher_hal}/examples" --target rp2040 --jobs 0 --json)
+status(HAL_EINVAL)
+lacks("${stdout}" "\"source\"" "source of an argument error")
+if(UNIX)
+  # A second Ctrl+C ends a jh that ignores the interrupts and returns 130.
+  set(hanging_jh "${JH_WORK}/hanging-jh")
+  file(WRITE "${hanging_jh}" "#!${Python3_EXECUTABLE}\n" [=[
+import os, signal, time
+from pathlib import Path
+log = Path(os.environ["JH_TEST_HANG_LOG"])
+def record(number, frame):
+    with log.open("a") as stream:
+        stream.write(f"{number}\n")
+signal.signal(signal.SIGINT, record)
+signal.signal(signal.SIGTERM, record)
+log.write_text(f"{os.getpid()}\n")
+while True:
+    time.sleep(1)
+]=])
+  file(CHMOD "${hanging_jh}" PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE)
+  file(WRITE "${JH_WORK}/interrupt.py" [=[
+import os, signal, subprocess, sys, time
+from pathlib import Path
+python, dispatcher, fake, log = sys.argv[1:]
+log = Path(log)
+env = dict(os.environ, JH_EXECUTABLE=fake, JH_EXECUTABLE_ROOT="",
+           JH_TEST_HANG_LOG=str(log))
+def lines(count):
+    deadline = time.monotonic() + 20
+    while not log.exists() or len(log.read_text().split()) < count:
+        if time.monotonic() >= deadline:
+            raise AssertionError("jh did not get the interrupt")
+        time.sleep(0.05)
+    return log.read_text().split()
+pid = None
+with subprocess.Popen([python, dispatcher, "build", "--target", "rp2040"],
+                      env=env) as process:
+    try:
+        pid = int(lines(1)[0])
+        process.send_signal(signal.SIGINT)
+        lines(2)
+        process.send_signal(signal.SIGINT)
+        assert process.wait(timeout=20) == 130, process.returncode
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            pid = None
+        else:
+            raise AssertionError("a second Ctrl+C left jh running")
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait()
+        if pid is not None:
+            os.kill(pid, signal.SIGKILL)
+]=])
+  execute_process(COMMAND "${Python3_EXECUTABLE}" "${JH_WORK}/interrupt.py"
+      "${Python3_EXECUTABLE}" "${dispatcher_hal}/scripts/examples_dispatcher.py"
+      "${hanging_jh}" "${JH_WORK}/hanging-jh.log"
+    RESULT_VARIABLE interrupted ERROR_VARIABLE diagnostic TIMEOUT 60)
+  if(NOT interrupted STREQUAL "0")
+    message(FATAL_ERROR "The dispatcher did not stop a hanging jh: ${diagnostic}")
+  endif()
+endif()
+set(ENV{JH_EXECUTABLE} "${ide_saved_jh}")
+set(ENV{JH_EXECUTABLE_ROOT} "${ide_saved_jh_root}")
 
 message(STATUS "jh CLI: PASS")

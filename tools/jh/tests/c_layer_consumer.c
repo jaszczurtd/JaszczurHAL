@@ -6,6 +6,7 @@
 #include "jh_device_defaults.h"
 #include "jh_failure.h"
 #include "jh_generated_output.h"
+#include "jh_git_url.h"
 #include "jh_json_file.h"
 #include "jh_python_repr.h"
 #include <jb/array.h>
@@ -548,6 +549,32 @@ static void config_expression(void) {
   jh_failure_destroy(&failure);
 }
 
+static void git_urls(void) {
+  static const struct {
+    const char *repo, *child, *expected;
+  } cases[] = {
+      {"https://example.test/team/parent.git", "../child.git",
+       "https://example.test/team/child.git"},
+      {"https://example.test/team/parent.git?x=1#anchor", "./one/../two.git",
+       "https://example.test/team/parent.git/two.git?x=1#anchor"},
+      {"git@example.test:team/parent.git", "../../child.git",
+       "git@example.test:child.git"},
+      {"C:\\team\\parent.git", "../child.git", "C:/team/child.git"},
+      {"/team/parent.git", "../../../child.git", "/child.git"},
+      {"team/parent.git", "../../../child.git", "../child.git"},
+      {"https://example.test/parent.git", "https://other.test/team/child.git",
+       "https://other.test/team/child.git"},
+  };
+  jb_string_t url = {0};
+  expect(jb_string_init(&url, jb_heap_allocator()) == HAL_OK, "URL string");
+  for (size_t i = 0; i < COUNTOF(cases); ++i) {
+    expect(jh_git_relative_url(cases[i].repo, cases[i].child, &url) == HAL_OK &&
+               equals(&url, cases[i].expected),
+           cases[i].expected);
+  }
+  jb_string_destroy(&url);
+}
+
 int main(int argc, char **argv) {
   if (argc != 2) {
     fprintf(stderr, "usage: jh_c_layer_test <work directory>\n");
@@ -568,6 +595,7 @@ int main(int argc, char **argv) {
   json_names(directory);
 #endif
   build_paths();
+  git_urls();
   config_expression();
   if (failures == 0)
     printf("c layer: all checks passed\n");

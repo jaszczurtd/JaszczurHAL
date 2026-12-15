@@ -211,9 +211,7 @@ def build_files(
                 "buildDir": "${project}/.build",
                 "cmakeBuildDir": "${project}/.build/cmake",
                 "cmake": {
-                    "sourceDir": variable_path(
-                        "project", values["JH_DISPATCHER_REL"]
-                    ),
+                    "sourceDir": "${jhRoot}/cmake/jh_firmware_project",
                     "cache": {
                         "JH_PROJECT_DIR": "${project}",
                         "JH_MODULE_NAME": module,
@@ -228,7 +226,7 @@ def build_files(
                 "artifacts": {
                     "elf": "${buildDir}/firmware.elf",
                     "uf2": "${buildDir}/firmware.uf2",
-                    "compileCommands": "${buildDir}/compile_commands_patched.json",
+                    "compileCommands": "${buildDir}/compile_commands.json",
                 },
             }
         ),
@@ -239,7 +237,7 @@ def build_files(
                 "jaszczurhal.root": values["JH_ROOT_REL"],
                 **vscode_entry_settings(values["JH_ENTRY_REL"]),
                 **project_view_settings(
-                    "${workspaceFolder}/.build/compile_commands_patched.json"
+                    "${workspaceFolder}/.build/compile_commands.json"
                 ),
                 "cmake.sourceDirectory": variable_path(
                     "workspaceFolder", values["JH_DISPATCHER_REL"]
@@ -365,7 +363,7 @@ build/
 .vscode/jaszczurhal.local.json
 .vscode/c_cpp_properties.json
 compile_commands.json
-compile_commands_patched.json
+compile_commands.json
 *.elf
 *.bin
 *.uf2

@@ -1,5 +1,5 @@
-#!/bin/sh
-set -eu
+#!/usr/bin/env bash
+set -euo pipefail
 
 repo_root="$(git rev-parse --show-toplevel)"
 cd "$repo_root"
@@ -25,45 +25,14 @@ case "${GIT_INDEX_FILE:-}" in
         ;;
 esac
 
-staged_files="$(git diff --cached --name-only --diff-filter=ACMR)"
-
-fix_text_file() {
-    file="$1"
-
-    # Skip deleted or non-regular files.
-    [ -f "$file" ] || return 0
-
-    # Skip binary files.
-    if ! grep -Iq . "$file"; then
-        return 0
-    fi
-
-    # 1) Normalize CRLF to LF.
-    perl -i -pe 's/\r$//' "$file"
-
-    # 2) Remove trailing horizontal whitespace.
-    sed -i 's/[[:blank:]]\+$//' "$file"
-
-    # 3) Ensure trailing newline at EOF.
-    if [ -s "$file" ] && [ "$(tail -c 1 "$file" | wc -l)" -eq 0 ]; then
-        printf '\n' >> "$file"
-    fi
-
-    # 4) Replace problematic UTF-8 punctuation with ASCII equivalents.
-    # Use byte sequences so this works even when Perl does not decode input
-    # as UTF-8 by default.
-    # NBSP -> space
-    # Left/Right single quote -> '
-    # Left/Right double quote -> "
-    # En dash/Em dash -> -
-    # Right arrow -> ->
-    # Ellipsis -> ...
-    perl -i -pe 's/\xC2\xA0/ /g; s/\xE2\x80[\x98\x99]/\x27/g; s/\xE2\x80[\x9C\x9D]/\x22/g; s/\xE2\x80[\x93\x94]/-/g; s/\xE2\x86\x92/->/g; s/\xE2\x80\xA6/.../g' "$file"
-}
+. "$repo_root/.githooks/jh-native"
+mkdir -p "$repo_root/.build/pre-commit"
+scratch=$(mktemp -d "$repo_root/.build/pre-commit/index.XXXXXX")
+trap 'rm -rf "$scratch"' EXIT
+hook_jh=$(jh_hook_executable "$repo_root" "$scratch/bootstrap")
 
 format_cpp_file() {
-    file="$1"
-    [ -f "$file" ] || return 0
+    local file="$1"
 
     case "$file" in
         src/hal/generated/jh_hal_features.h|\
@@ -76,7 +45,12 @@ format_cpp_file() {
             ;;
         *.c|*.cc|*.cpp|*.cxx|*.h|*.hh|*.hpp|*.hxx)
             if command -v clang-format >/dev/null 2>&1; then
-                clang-format -i "$file"
+                if [[ $# -eq 2 ]]; then
+                    clang-format --assume-filename="$repo_root/$file" < "$2" > "$scratch/formatted"
+                    mv -- "$scratch/formatted" "$2"
+                elif [[ -f "$file" && ! -L "$file" ]]; then
+                    clang-format -i "./$file"
+                fi
             fi
             ;;
         *)
@@ -84,13 +58,51 @@ format_cpp_file() {
     esac
 }
 
-if [ -n "$staged_files" ]; then
+normalize_staged_file() {
+    local file="$1" flag="$2" entry mode blob
+    entry=$(git --literal-pathspecs ls-files --stage -- "$file")
+    mode=${entry%% *}
+    case "$mode" in
+        100644|100755) ;;
+        *) return 0 ;;
+    esac
+    git cat-file blob ":0:$file" > "$scratch/blob"
+    "$hook_jh" repository normalize --file="$scratch/blob"
+    format_cpp_file "$file" "$scratch/blob"
+    # The input is already a established Git blob. Applying worktree filters a
+    # second time would change the staged content for some attributes.
+    blob=$(git hash-object -w --no-filters "$scratch/blob")
+    git update-index --cacheinfo "$mode,$blob,$file"
+    case "$flag" in
+        h|s) git --literal-pathspecs update-index --assume-unchanged -- "$file" ;;
+    esac
+    case "$flag" in
+        S|s) git --literal-pathspecs update-index --skip-worktree -- "$file" ;;
+    esac
+}
+
+if ! git diff --cached --quiet --diff-filter=ACMR; then
     echo "[pre-commit] Normalizing staged files..."
-    echo "$staged_files" | while IFS= read -r file; do
-        [ -n "$file" ] || continue
-        fix_text_file "$file"
-        format_cpp_file "$file"
-        git add -- "$file"
+    git diff --cached --name-only -z --diff-filter=ACMR | while IFS= read -r -d '' file; do
+        entry=$(git --literal-pathspecs ls-files -v -- "$file")
+        flag=${entry:0:1}
+        case "$flag" in
+            h|S|s)
+                # Git's worktree diff intentionally ignores edits to these files.
+                normalize_staged_file "$file" "$flag"
+                continue
+                ;;
+        esac
+        if git --literal-pathspecs diff --quiet -- "$file"; then
+            "$hook_jh" repository normalize --file="$file"
+            format_cpp_file "$file"
+            git --literal-pathspecs add -- "$file"
+        else
+            status=$?
+            [ "$status" -eq 1 ] || exit "$status"
+            # Use only the selected version and preserve any unstaged edits.
+            normalize_staged_file "$file" "$flag"
+        fi
     done
 fi
 
@@ -108,20 +120,28 @@ echo "[pre-commit] Refreshing generated artifacts..."
 JH_DEPENDENCY_ROOT="${JH_DEPENDENCY_ROOT:-$repo_root}"
 JH_OUTPUT_ROOT="${JH_OUTPUT_ROOT:-$repo_root/.build/host-tools}"
 export JH_DEPENDENCY_ROOT JH_OUTPUT_ROOT
-staged_tree="$repo_root/.build/pre-commit/staged"
-report="$repo_root/.build/pre-commit/generated.txt"
-rm -rf "$staged_tree" "$report"
+staged_tree="$scratch/tree"
+report="$scratch/generated.txt"
 mkdir -p "$staged_tree"
 git checkout-index --all --prefix="$staged_tree/"
 
 blocked() {
-    rm -rf "$staged_tree" "$report"
     echo >&2
     echo "[pre-commit] Commit blocked: $1" >&2
     echo "[pre-commit] Refresh the generated artifacts with:" >&2
     printf '%s\n' "  \"$hook_python\" scripts/sync_generated.py --write" >&2
     echo "[pre-commit] Review and stage the generated changes, then retry the commit." >&2
     exit 1
+}
+
+has_symlink() {
+    local path="$1"
+    while [[ -n "$path" ]]; do
+        [[ ! -L "$path" ]] || return 0
+        [[ "$path" == */* ]] || break
+        path=${path%/*}
+    done
+    return 1
 }
 
 if ! GIT_DIR="$(git rev-parse --absolute-git-dir)" GIT_WORK_TREE="$staged_tree" \
@@ -158,6 +178,13 @@ if [ -n "$refreshed" ]; then
         [ -n "$file" ] || continue
         [ -f "$staged_tree/$file" ] ||
             blocked "a generator removed $file; remove it from the commit yourself."
+        if has_symlink "$file"; then
+            blocked "$file has a symbolic link in its working tree path."
+        fi
+        entry=$(git --literal-pathspecs ls-files -v -- "$file")
+        case "${entry:0:1}" in
+            h|S|s) blocked "$file is marked assume-unchanged or skip-worktree." ;;
+        esac
         if [ -e "$file" ] && ! cmp -s "$staged_tree/$file" "$file"; then
             if ! git ls-files --error-unmatch -- "$file" >/dev/null 2>&1 ||
                     ! git diff --quiet -- "$file"; then
@@ -177,6 +204,4 @@ REFRESHED
 $refreshed
 REFRESHED
 fi
-rm -rf "$staged_tree" "$report"
-
 echo "[pre-commit] Done."

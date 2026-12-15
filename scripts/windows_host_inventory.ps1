@@ -37,6 +37,52 @@ param(
     [string]$RepoPath
 )
 
+# Prefer an already published native inventory. Keep the read-only stock
+# host diagnostics available before the first bootstrap has built jh.
+$InventoryRoot = Split-Path -Parent $PSScriptRoot
+$NativeCandidates = @($env:JH_EXECUTABLE, $env:JH_COMPONENT_EXECUTABLE)
+$HostToolRoot = if ($env:JH_OUTPUT_ROOT) { $env:JH_OUTPUT_ROOT }
+                else { Join-Path $InventoryRoot '.build\host-tools' }
+$Manifests = Get-ChildItem -Path (Join-Path $HostToolRoot 'windows-*\*\bin\manifest.json') `
+    -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending
+foreach ($Manifest in $Manifests) {
+    try {
+        $Record = Get-Content -LiteralPath $Manifest.FullName -Raw -Encoding UTF8 | ConvertFrom-Json
+        $Candidate = Join-Path $Manifest.DirectoryName 'jh.exe'
+        if ((Get-FileHash -LiteralPath $Candidate -Algorithm SHA256 -ErrorAction Stop).Hash -ieq
+            $Record.executable.sha256) {
+            $NativeCandidates += $Candidate
+        }
+    } catch { }
+}
+foreach ($Candidate in $NativeCandidates) {
+    if (-not $Candidate -or -not (Test-Path -LiteralPath $Candidate -PathType Leaf)) { continue }
+    & $Candidate windows inventory --help 2>$null | Out-Null
+    if ($LASTEXITCODE -ne 0) { continue }
+    $InventoryArguments = @('windows', 'inventory')
+    if ($RepoPath) { $InventoryArguments += @('--root', $RepoPath) }
+    if ($FirmwareOnly) { $InventoryArguments += '--firmware-only' }
+    if ($Json) {
+        $PreviousEncoding = [Console]::OutputEncoding
+        try {
+            [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+            $Report = & $Candidate @InventoryArguments --json
+            $InventoryCode = $LASTEXITCODE
+        } finally {
+            [Console]::OutputEncoding = $PreviousEncoding
+        }
+        if ($Report) {
+            $Parsed = $Report | ConvertFrom-Json
+            if ($Parsed.PSObject.Properties['items']) {
+                $Parsed.items | ConvertTo-Json -Depth 4
+            }
+        }
+        exit $InventoryCode
+    }
+    & $Candidate @InventoryArguments
+    exit $LASTEXITCODE
+}
+
 $ErrorActionPreference = 'Continue'
 
 # Contract floors. The firmware dispatcher requires CMake 3.20; the pinned Pico
@@ -49,7 +95,7 @@ $MIN_PYTHON      = [version]'3.9'
 $TESTED_PYTHON    = [version]'3.11'
 $TESTED_PYTHON_MAX = [version]'3.13'
 # Hard requirements, each traceable to a checked-in VS Code file:
-#   cpptools      - IntelliSense over compile_commands_patched.json
+#   cpptools      - IntelliSense over compile_commands.json
 #   cortex-debug  - launch.json declares "type": "cortex-debug"
 $REQUIRED_VSCODE = @(
     'ms-vscode.cpptools',

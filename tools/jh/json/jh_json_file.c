@@ -561,7 +561,7 @@ hal_status_t jh_unresolved_path(const char *path, const char *base,
 enum { LINK_LIMIT = 40, LINK_BYTES = 1024 * 1024 };
 
 /* The target of the symbolic link path, as os.readlink returns it. */
-static hal_status_t read_link(const char *path, jb_string_t *out) {
+hal_status_t jh_read_link(const char *path, jb_string_t *out) {
   for (size_t capacity = 256; capacity <= LINK_BYTES; capacity *= 2) {
     hal_status_t status = jb_string_resize(out, capacity, '\0');
     if (status != HAL_OK)
@@ -623,7 +623,7 @@ static hal_status_t join_real(jb_string_t *path, const char *rest,
                            jh_span(": too many levels of symbolic links")));
       continue;
     }
-    const hal_status_t read = read_link(jb_string_data(path), &target);
+    const hal_status_t read = jh_read_link(jb_string_data(path), &target);
     if (read == HAL_ENOMEM)
       status = jh_fail_storage(failure, read);
     else if (read != HAL_OK)
@@ -855,7 +855,8 @@ static hal_status_t settings_root(const char *path, const jb_json_tree_t *tree,
 static hal_status_t read_tree(jh_json_location_t *where, const char *path,
                               size_t limit, uint32_t flags,
                               bool missing_as_empty, jb_json_tree_t **out,
-                              bool *exists, jh_failure_t *failure) {
+                              bool *exists, jb_file_data_t *source,
+                              jh_failure_t *failure) {
   *out = NULL;
   *exists = false;
   hal_status_t status = jb_string_assign(&where->source, path, strlen(path));
@@ -890,36 +891,51 @@ static hal_status_t read_tree(jh_json_location_t *where, const char *path,
     status = jh_fail_text(failure, status, exit_code_for(status, 2),
                           "invalid JSON or parser limit exceeded");
   }
-  jb_file_release(&input);
   if (status != HAL_OK) {
+    jb_file_release(&input);
     if (tree != NULL)
       jb_json_tree_destroy(tree);
     return status;
   }
   *out = tree;
   *exists = read == HAL_OK;
+  if (source != NULL)
+    *source = input;
+  else
+    jb_file_release(&input);
   return HAL_OK;
 }
 
-hal_status_t jh_json_read_settings(jh_json_location_t *where, const char *path,
-                                   size_t limit, jb_json_tree_t **out,
-                                   bool *exists, jh_failure_t *failure) {
+hal_status_t jh_json_read_settings_source(jh_json_location_t *where,
+                                          const char *path, size_t limit,
+                                          jb_json_tree_t **out, bool *exists,
+                                          jb_file_data_t *source,
+                                          jh_failure_t *failure) {
   if (where == NULL || path == NULL || out == NULL || exists == NULL)
     return jh_fail_arguments(failure);
   // load_json_file reads a missing file as an empty object.
   const uint32_t python_reading = JB_JSON_TREE_COMMENTS |
                                   JB_JSON_TREE_LAST_DUPLICATE |
                                   JB_JSON_TREE_NONFINITE;
-  hal_status_t status =
-      read_tree(where, path, limit, python_reading, true, out, exists, failure);
+  hal_status_t status = read_tree(where, path, limit, python_reading, true, out,
+                                  exists, source, failure);
   if (status == HAL_OK)
     status = settings_root(jb_string_data(&where->source), *out, failure);
   if (status != HAL_OK && *out != NULL) {
     jb_json_tree_destroy(*out);
     *out = NULL;
     *exists = false;
+    if (source != NULL)
+      jb_file_release(source);
   }
   return status;
+}
+
+hal_status_t jh_json_read_settings(jh_json_location_t *where, const char *path,
+                                   size_t limit, jb_json_tree_t **out,
+                                   bool *exists, jh_failure_t *failure) {
+  return jh_json_read_settings_source(where, path, limit, out, exists, NULL,
+                                      failure);
 }
 
 hal_status_t jh_json_read_value(jh_json_location_t *where, const char *path,
@@ -930,7 +946,7 @@ hal_status_t jh_json_read_value(jh_json_location_t *where, const char *path,
   bool exists = false;
   return read_tree(where, path, limit,
                    JB_JSON_TREE_LAST_DUPLICATE | JB_JSON_TREE_NONFINITE, false,
-                   out, &exists, failure);
+                   out, &exists, NULL, failure);
 }
 
 static void report_destroy(jh_schema_report_t *report) {

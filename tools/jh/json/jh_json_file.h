@@ -74,6 +74,11 @@ hal_status_t jh_walk_files(const char *directory, jb_json_span_t relative,
  */
 hal_status_t jh_resolved_path(const char *root, jb_string_t *out);
 
+#ifndef _WIN32
+/** Read the stored target of a symbolic link into an initialized string. */
+hal_status_t jh_read_link(const char *path, jb_string_t *out);
+#endif
+
 /** Replace out with the working directory of the process (jb_fs_cwd). A
  * failure has exit code 3, memory 4.
  */
@@ -184,6 +189,14 @@ hal_status_t jh_json_loads_text(jb_json_span_t text, jb_json_tree_t **out);
 hal_status_t jh_json_read_settings(jh_json_location_t *where, const char *path,
                                    size_t limit, jb_json_tree_t **out,
                                    bool *exists, jh_failure_t *failure);
+
+/** Also return the exact bytes that were parsed in zero-initialized source.
+ * The caller releases source with jb_file_release. */
+hal_status_t jh_json_read_settings_source(jh_json_location_t *where,
+                                          const char *path, size_t limit,
+                                          jb_json_tree_t **out, bool *exists,
+                                          jb_file_data_t *source,
+                                          jh_failure_t *failure);
 
 /** Read a file of at most limit bytes (path may point into where->source) as
  * json.loads reads it: the last value of a repeated name and NaN/Infinity are

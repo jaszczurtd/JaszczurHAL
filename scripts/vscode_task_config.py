@@ -3,11 +3,13 @@
 
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 from typing import Any
 
 import project_config
+from tooling_contract import load_tooling_contract
 
 
 BOARD_SELECTION_INPUT_ID = "boardSelection"
@@ -63,12 +65,10 @@ VSCODE_ENTRY_WINDOWS_CONFIG = "${config:jaszczurhal.vscodeEntryWindows}"
 # compileCommands without a configuration provider (see project_view_settings).
 # cortex-debug owns the launch.json configuration
 # and serial-monitor sits beside the jh-vscode monitor actions.
-VSCODE_EXTENSION_RECOMMENDATIONS = [
-    "ms-vscode.cpptools",
-    "ms-vscode.cmake-tools",
-    "marus25.cortex-debug",
-    "ms-vscode.vscode-serial-monitor",
-]
+VSCODE_EXTENSION_RECOMMENDATIONS = load_tooling_contract(
+    "vscode_extensions.json"
+)["recommendations"]
+
 
 def write_text_lf(path: Path, content: str) -> None:
     with path.open("w", encoding="utf-8", newline="\n") as output:
@@ -140,12 +140,14 @@ def assembly_debug_builds(project_dir: Path) -> list[tuple[str, str, str | None]
     """(target, assembly, variant) of every build of a device tree project
     that a probe debugs: each assembly of a debugged target with the base and
     every variant its configuration accepts."""
-    import device_tree_project
-
+    result = project_config._run_jh([
+        "config", "matrix", "--root", str(project_config.REPOSITORY_ROOT),
+        "--project", str(project_dir),
+    ])
     return [
-        (build.target.id, build.assembly, build.variant.id if build.variant else None)
-        for build in device_tree_project.builds(project_dir, project_config.load_targets())
-        if build.target.id in DEBUG_TARGETS
+        (build["target"], build["assembly"], build["variant"])
+        for build in result["builds"]
+        if build["target"] in DEBUG_TARGETS
     ]
 
 
@@ -570,48 +572,12 @@ def sync_board_picker_task() -> dict[str, Any]:
     )
 
 
-# Problems of check-hardware: "<file>:<line>:<column>: error: <message>",
-# replaced after every check the task reports between its two markers.
-DEVICE_TREE_PROBLEM_MATCHER = {
-    "owner": "jaszczurhal-device-tree",
-    "source": "device_tree.json",
-    "fileLocation": ["autoDetect", "${workspaceFolder}"],
-    "pattern": {
-        "regexp": r"^(.+?):(\d+):(\d+): (error|warning): (.*)$",
-        "file": 1,
-        "line": 2,
-        "column": 3,
-        "severity": 4,
-        "message": 5,
-    },
-    "background": {
-        "activeOnStart": True,
-        "beginsPattern": r"^jh-vscode check-hardware: checking ",
-        "endsPattern": r"^jh-vscode check-hardware: (no problems|\d+ problems?)$",
-    },
-}
-
-
 def check_device_tree_task() -> dict[str, Any]:
-    return vscode_entry_task(
-        label=CHECK_DEVICE_TREE_LABEL,
-        detail=(
-            "Check every assembly of device_tree.json after each save and list "
-            "the problems at their place in the file."
-        ),
-        args=["check-hardware", "--project", "${workspaceFolder}", "--watch"],
-        isBackground=True,
-        runOptions={
-            "runOn": "folderOpen",
-            "instanceLimit": 1,
-        },
-        presentation={
-            "reveal": "never",
-            "panel": "dedicated",
-            "showReuseMessage": False,
-        },
-        problemMatcher=DEVICE_TREE_PROBLEM_MATCHER,
-    )
+    template = project_config.REPOSITORY_ROOT / "vscode/examples/check-device-tree.task.json"
+    return json.loads(template.read_text(encoding="utf-8"))
+
+
+DEVICE_TREE_PROBLEM_MATCHER = check_device_tree_task()["problemMatcher"]
 
 
 def debug_build_task(assembly: str, variant: str | None) -> dict[str, Any]:
@@ -643,12 +609,37 @@ def assembly_tasks(debug_builds: list[tuple[str, str, str | None]]) -> list[dict
 
 
 def is_assembly_task(task: Any) -> bool:
+    """A device tree task by its label, whatever its command, as jh ide vscode
+    sync decides for the tasks it generates (managed_generated_task)."""
     if not isinstance(task, dict):
         return False
     label = task.get("label")
     return isinstance(label, str) and (
         label == CHECK_DEVICE_TREE_LABEL or label.startswith(f"{DEBUG_BUILD_LABEL} ")
     )
+
+
+def native_vscode_files(
+    project_dir: Path,
+    *,
+    module: str,
+    usb_product: str = "",
+    target: str | None = None,
+    board: str | None = None,
+    assembly: str | None = None,
+    templates_only: bool = False,
+) -> dict[str, Any]:
+    arguments = [
+        "ide", "vscode", "--root", str(project_config.REPOSITORY_ROOT),
+        "--project", str(project_dir), "--dry-run",
+        f"--name={module}", f"--usb-product={usb_product}",
+    ]
+    for key, value in (("target", target), ("board", board), ("assembly", assembly)):
+        if value is not None:
+            arguments += [f"--{key}", value]
+    if templates_only:
+        arguments.append("--template-only")
+    return project_config._run_jh(arguments)["files"]
 
 
 def project_tasks_document(
@@ -665,6 +656,12 @@ def project_tasks_document(
     for each variant its hal_project_config.h declares. With device_tree.json
     in ``project_dir`` the selector offers its assemblies, defaulting to
     ``selected_assembly``."""
+    if project_dir is not None:
+        return native_vscode_files(
+            project_dir, module=module, usb_product=usb_product,
+            target=selected_target, board=selected_board,
+            assembly=selected_assembly, templates_only=True,
+        )["tasks.json"]
     import device_tree_project
 
     subject = f" the {module}" if module else ""

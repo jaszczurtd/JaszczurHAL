@@ -73,8 +73,9 @@ GENERATOR_STEPS = (
     ),
     GeneratorStep(
         "repository SBOM",
-        (("scripts/generate_sbom.py",),),
-        (("scripts/generate_sbom.py", "--check"),),
+        (("sbom", "--root", str(REPO_ROOT)),),
+        (("sbom", "--root", str(REPO_ROOT), "--check"),),
+        host_cli=True,
     ),
 )
 

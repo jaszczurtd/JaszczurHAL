@@ -6,6 +6,7 @@
 #include "jh_failure.h"
 #include <jb/file.h>
 #include <jb/process.h>
+#include <stdio.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -85,6 +86,28 @@ typedef struct jh_process_directory_lock jh_process_directory_lock_t;
  *         another system or allocation error. */
 hal_status_t jh_process_lock_directory(const char *directory,
                                        jh_process_directory_lock_t **out);
+/** Take the build lock file path of directory. A lock another process holds
+ * is announced once on progress, then awaited until it is free or canceled
+ * says so; *waited tells. On POSIX a lock file replaced meanwhile is
+ * released again with HAL_ECONFIG. */
+hal_status_t jh_process_lock_build(const char *path, const char *directory,
+                                   FILE *progress, jb_cancel_fn canceled,
+                                   void *context, bool *waited,
+                                   jb_file_lock_t **out);
+/** The reason of a failed lock call for its diagnostic: "canceled" for
+ * HAL_ECANCELED, a lock file or directory replaced while the call waited for
+ * HAL_ECONFIG, the status name otherwise. */
+const char *jh_process_lock_reason(hal_status_t status);
+/** Coordinate builds with cleanup. On POSIX builds can hold shared locks
+ * while cleanup requires an exclusive lock. Windows uses the same named
+ * mutex for both modes. Set waited and write to progress, when supplied, once
+ * the first lock attempt is busy. On POSIX a directory replaced before the
+ * lock is taken fails with HAL_ECONFIG. */
+hal_status_t jh_process_lock_directory_mode(const char *directory, bool shared,
+                                            jb_cancel_fn canceled,
+                                            void *context, bool *waited,
+                                            FILE *progress,
+                                            jh_process_directory_lock_t **out);
 /** Release and null a lock of jh_process_lock_directory; NULL and a NULL
  * lock are allowed. @return HAL_OK or the system error of the release. */
 hal_status_t jh_process_unlock_directory(jh_process_directory_lock_t **lock);

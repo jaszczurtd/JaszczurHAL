@@ -241,7 +241,15 @@ The board registry checks whether the board is compatible with the target. It al
 }
 ```
 
-Ninja is the default build generator; select another one explicitly with `cmake.generator`. The tool always enables the compilation database and passes its Python interpreter to CMake. On native Windows, the CMake working tree is placed under the short path recorded by `runmefirst.ps1`. The manifest's `buildDir` remains the stable location for final artifacts and `compile_commands_patched.json`.
+Ninja is the default build generator. Use `cmake.generator` to select another
+one. The tool enables the compilation database. For CMake firmware builds,
+`jh compile` selects `Python3_EXECUTABLE` from `--python`,
+`JH_COMPONENT_PYTHON`, or the interpreter on `PATH` in that order. The
+default executable is `python3` on Unix and `python` on Windows. STM32
+FreeRTOS setup and BTstack GATT generation use this interpreter. On native
+Windows, the CMake working tree is placed under the short path recorded by
+`runmefirst.ps1`. The manifest's `buildDir` remains the stable location for
+final artifacts and `compile_commands.json`.
 
 Store common settings in the base manifest and target-specific differences in small overlays:
 
@@ -532,7 +540,7 @@ Native Windows places the CMake tree under the short path prepared during setup:
 <BuildRoot>/<project-name>-<path-hash>/cmake/<target>/<board or assembly>/
 ```
 
-The original `compile_commands.json` resides in the relevant CMake tree. The tool writes the adjusted `compile_commands_patched.json` to the stable `buildDir` and refreshes the selected target's firmware artifacts after every build. This also happens when switching back to a previously configured target and Ninja has nothing to rebuild.
+`Project: Refresh IntelliSense` makes the selected build's `compile_commands.json` available in `buildDir`. Debug and Release publish firmware artifacts to the same `buildDir`. A successful build refreshes those artifacts even when Ninja has nothing to rebuild.
 
 `jh-vscode` records manifest-managed cache keys in `.jh-vscode-cache-keys.json`. Removing a key from the manifest removes it from the cache on the next configure. Changing the CMake source directory recreates a stale cache if that cache is inside the managed artifact directory.
 
@@ -541,8 +549,7 @@ For ESP-IDF projects, `buildDir` is the IDF build tree itself, with `device_tree
 Generated outputs include:
 
 - resolved board CMake/header/JSON and link-signature translation units;
-- raw `compile_commands.json` in the CMake tree and stable
-  `compile_commands_patched.json` in `buildDir`;
+- `compile_commands.json` in the CMake tree and in `buildDir` after refreshing IntelliSense;
 - `.vscode/c_cpp_properties.json`;
 - ELF/BIN/HEX/UF2/MAP or ELF/BIN/HEX/MAP target artifacts;
 - for ESP-IDF, `jh_esp_idf_artifacts.json`, the application ELF/MAP/BIN,
@@ -560,6 +567,8 @@ Tracked configuration remains in the manifest and `hal_project_config.h`.
 ../JaszczurHAL/vscode/entry/jh-vscode monitor --project "$PWD"
 ../JaszczurHAL/vscode/entry/jh-vscode clean --project "$PWD"
 ```
+
+`clean` waits for running builds of the project, and a build started during a `clean` waits for it to finish; the waiting command prints `waiting for project lock`. Builds of different targets or variants of one project can run at the same time, except on Windows, where builds of one project run one after another.
 
 `Project: Upload` selects the upload method from the registry. On RP with running firmware, it verifies the device over USB CDC, switches to BOOTSEL, and uploads the UF2. For a blank board, use `Project: Upload (UF2 / BOOTSEL)`. STM32G474 invokes the OpenOCD upload target.
 

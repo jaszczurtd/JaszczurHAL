@@ -18,6 +18,7 @@
 #include <windows.h>
 #else
 #include <signal.h>
+#include <stdatomic.h>
 #endif
 
 /* The project identity of --identity-json, or an unconfigured one. */
@@ -299,18 +300,25 @@ static bool install_signals(void) {
   return SetConsoleCtrlHandler(monitor_console, TRUE) != FALSE;
 }
 #else
-static volatile sig_atomic_t monitor_interrupted = 0, monitor_release = 0;
+JB_STATIC_ASSERT(ATOMIC_INT_LOCK_FREE == 2, "signal flags must be lock-free");
+static atomic_int monitor_interrupted, monitor_release;
 static void on_interrupt(int signal_number) {
   (void)signal_number;
-  monitor_interrupted = 1;
+  atomic_store_explicit(&monitor_interrupted, 1, memory_order_relaxed);
 }
 static void on_release(int signal_number) {
   (void)signal_number;
-  monitor_release = 1;
+  atomic_store_explicit(&monitor_release, 1, memory_order_relaxed);
 }
-static bool interrupted(void) { return monitor_interrupted != 0; }
-static bool release_requested(void) { return monitor_release != 0; }
-static void clear_release_request(void) { monitor_release = 0; }
+static bool interrupted(void) {
+  return atomic_load_explicit(&monitor_interrupted, memory_order_relaxed) != 0;
+}
+static bool release_requested(void) {
+  return atomic_load_explicit(&monitor_release, memory_order_relaxed) != 0;
+}
+static void clear_release_request(void) {
+  atomic_store_explicit(&monitor_release, 0, memory_order_relaxed);
+}
 static bool install_signals(void) {
   struct sigaction action = {0};
   (void)sigemptyset(&action.sa_mask);

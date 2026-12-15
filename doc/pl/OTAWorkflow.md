@@ -210,7 +210,7 @@ używane przez hosta:
     "elf": "${buildDir}/firmware.elf",
     "uf2": "${buildDir}/firmware.uf2",
     "ota": "${buildDir}/firmware.ota",
-    "compileCommands": "${buildDir}/compile_commands_patched.json"
+    "compileCommands": "${buildDir}/compile_commands.json"
   },
   "ota": {
     "hostname": "tracker-office",
@@ -662,8 +662,14 @@ przepuszcza unicastową odpowiedź na zapytanie broadcast. Jeśli reguły brakuj
 przed prośbą o potwierdzenie skrypt podaje dokładny interfejs, podsieć
 źródłową, porty i mechanizm utrwalania reguł. Podaje
 również, czy będzie potrzebna instalacja pakietu lub podniesienie uprawnień.
-Odmowa pozostawia zaporę bez zmian i nie blokuje dalszej konfiguracji. Host z
-pustym łańcuchem `INPUT` i polityką `ACCEPT` już zezwala na oba rodzaje ruchu,
+Odmowa pozostawia zaporę bez zmian i nie blokuje dalszej konfiguracji.
+
+Jeśli w Linuksie skrypt kończy się kodem 2 i podpowiada `sudo -v`, uruchom
+`sudo -v` w tym samym terminalu i ponów polecenie. Dotyczy to również
+`--check` i `--yes`. Plan możesz wyświetlić poleceniem z `--dry-run` przed
+uwierzytelnieniem.
+
+Host z pustym łańcuchem `INPUT` i polityką `ACCEPT` już zezwala na oba rodzaje ruchu,
 dlatego konfiguracja kończy się powodzeniem bez instalowania narzędzi do
 utrwalania reguł.
 

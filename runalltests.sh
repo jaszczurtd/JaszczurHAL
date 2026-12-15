@@ -31,7 +31,7 @@
 # =============================================================================
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 BUILD_ROOT="${SCRIPT_DIR}/.build"
 GATE_BUILD_ROOT="${BUILD_ROOT}/gate"
 LOG_ROOT="${GATE_BUILD_ROOT}/logs"
@@ -123,6 +123,7 @@ SELECTED=()
 COMMIT_MODE=0
 COMMIT_REV=HEAD
 CLEAN_MODE=0
+STAGE_WORKER=""
 FORWARDED=()
 
 while [[ $# -gt 0 ]]; do
@@ -142,6 +143,9 @@ while [[ $# -gt 0 ]]; do
             fi
             ;;
         --clean-artifacts) CLEAN_MODE=1; shift ;;
+        --run-stage)
+            [[ $# -ge 2 && -n "$2" ]] || { fail "missing stage worker name"; exit 1; }
+            STAGE_WORKER="$2"; shift 2 ;;
         --list-stages) printf '%s\n' "${STAGES[@]}"; exit 0 ;;
         --list-local-stages) printf '%s\n' "${LOCAL_ONLY_STAGES[@]}"; exit 0 ;;
         --list-libraries) printf '%s\n' "${LIBRARY_BOARDS[@]}"; exit 0 ;;
@@ -181,6 +185,7 @@ run_on_commit() {
     while IFS= read -r entry; do
         entry="${entry%/}"
         [[ -d "${entry}" ]] || continue
+        [[ "${entry}" != "third_party/.jh-component-state" ]] || continue
         excludes+=(-e "/${entry}")
         if [[ -e "${entry}/.git" ]]; then
             git_components+=("${entry}")
@@ -637,7 +642,7 @@ stage_clang_tidy() {
 stage_cpd() {
     info "Scanning owned C/C++ implementations and Python scripts for duplication..."
     run_logged "${LOG_ROOT}/jh_cpd.log" \
-        scripts/run_cpd.py --output-dir "${GATE_BUILD_ROOT}/cpd"
+        "${JH_EXECUTABLE}" cpd gate --root "${SCRIPT_DIR}" --output "${GATE_BUILD_ROOT}/cpd"
 }
 
 stage_stm32() {
@@ -973,6 +978,21 @@ run_stage() {
 }
 
 # ── Main ─────────────────────────────────────────────────────────────────────
+if [[ -n "${STAGE_WORKER}" ]]; then
+    [[ "${CLEAN_MODE}:${COMMIT_MODE}:${#SELECTED[@]}" == "0:0:0" &&
+        "${JH_EXECUTABLE_ROOT:-}" -ef "${SCRIPT_DIR}" && -x "${JH_EXECUTABLE:-}" ]] ||
+        { fail "Use the gate entry point to prepare jh and select stages"; exit 1; }
+    if ! printf '%s\n' "${STAGES[@]}" | grep -qxF -- "${STAGE_WORKER}"; then
+        fail "Unknown stage: ${STAGE_WORKER} (see --list-stages)"
+        exit 1
+    fi
+    info "$(stage_title "${STAGE_WORKER}")"
+    cache_environment="$(python3 scripts/compiler_cache.py "${STAGE_WORKER}")"
+    eval "${cache_environment}"
+    run_stage "${STAGE_WORKER}"
+    "${CMAKE_C_COMPILER_LAUNCHER}" --show-log-stats
+    exit 0
+fi
 if [[ "${CLEAN_MODE}" -eq 1 ]]; then
     if [[ "${COMMIT_MODE}" -eq 1 || "${#SELECTED[@]}" -gt 0 ]]; then
         fail "--clean-artifacts runs alone, without --commit or --stage"
@@ -985,7 +1005,6 @@ if [[ "${COMMIT_MODE}" -eq 1 ]]; then
     run_on_commit
 fi
 
-SECONDS=0
 if [[ "${#SELECTED[@]}" -eq 0 ]]; then
     header "Clean start: removing build artifacts"
     clean_build_artifacts
@@ -1008,45 +1027,10 @@ JH_EXECUTABLE="$(head -n 1 "${jh_result}")"
 rm -f "${jh_result}"
 export JH_EXECUTABLE JH_EXECUTABLE_ROOT="${SCRIPT_DIR}"
 
-index=0
-stage_times=()
-printf 'stage\tseconds\n' > "${LOG_ROOT}/stage-times.tsv"
+gate_args=()
 for stage in "${SELECTED[@]}"; do
-    index=$((index + 1))
-    header "Stage ${index}/${#SELECTED[@]}: ${stage} - $(stage_title "${stage}")"
-    stage_started=${SECONDS}
-    # Keep every CMake build (including those launched by tests) on the
-    # verified cache. A subshell prevents settings leaking into later stages.
-    cache_environment="$(python3 scripts/compiler_cache.py "${stage}")"
-    (
-        eval "${cache_environment}"
-        run_stage "${stage}"
-        "${CMAKE_C_COMPILER_LAUNCHER}" --show-log-stats
-    )
-    stage_elapsed=$((SECONDS - stage_started))
-    stage_times+=("${stage_elapsed}")
-    printf '%s\t%s\n' "${stage}" "${stage_elapsed}" >> "${LOG_ROOT}/stage-times.tsv"
-    pass "Stage ${stage} passed in ${stage_elapsed}s."
+    gate_args+=(--stage "${stage}")
 done
-
-# ═══════════════════════════════════════════════════════════════════════════════
-# Summary
-# ═══════════════════════════════════════════════════════════════════════════════
-echo ""
-echo -e "${BOLD}══════════════════════════════════════════════════════════════${NC}"
-echo -e "${GREEN}${BOLD}  ALL STAGES PASSED ✓${NC}"
-echo -e "${BOLD}══════════════════════════════════════════════════════════════${NC}"
-echo ""
-for index in "${!SELECTED[@]}"; do
-    printf '  %-22s PASS  %5ss\n' "${SELECTED[index]}" "${stage_times[index]}"
-done
-if [[ -f "${GENERATED_REPORT}" ]]; then
-    echo ""
-    echo "  Generated artifacts:"
-    while IFS= read -r report_line; do
-        echo "    ${report_line}"
-    done < "${GENERATED_REPORT}"
-fi
-echo ""
-echo "  Total time: ${SECONDS}s"
-echo ""
+exec "${JH_EXECUTABLE}" gate run --root "${SCRIPT_DIR}" --entry "${SCRIPT_DIR}/runalltests.sh" --tool "${BASH}" \
+    --jobs "${JOBS}" --output "${LOG_ROOT}/stage-times.tsv" --file "${GENERATED_REPORT}" \
+    "${gate_args[@]}"

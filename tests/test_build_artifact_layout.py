@@ -88,7 +88,7 @@ require(
     "the tools stage does not verify the default Ninja generator",
 )
 require(
-    'scripts/run_cpd.py --output-dir "${GATE_BUILD_ROOT}/cpd"' in quality_gate,
+    'cpd gate --root "${SCRIPT_DIR}" --output "${GATE_BUILD_ROOT}/cpd"' in quality_gate,
     "runalltests.sh does not keep CPD reports below .build/gate",
 )
 memcheck_gate = shell_function_body(quality_gate, "stage_memcheck")
@@ -136,12 +136,14 @@ require(
     "runalltests.sh does not verify generated artifacts strictly",
 )
 require(
-    'done < "${GENERATED_REPORT}"' in quality_gate,
+    '--file "${GENERATED_REPORT}"' in quality_gate
+    and 'show_details(details);' in
+    (ROOT / "tools/jh/src/jh_cli_gate.c").read_text(encoding="utf-8"),
     "runalltests.sh does not include generated changes in its final summary",
 )
 require(
-    '("scripts/generate_sbom.py",)' in generated_runner
-    and '("scripts/generate_sbom.py", "--check")' in generated_runner,
+    '("sbom", "--root", str(REPO_ROOT))' in generated_runner
+    and '("sbom", "--root", str(REPO_ROOT), "--check")' in generated_runner,
     "shared generated-artifact runner does not refresh and verify the SBOM",
 )
 # The hook stages the paths listed by the runner's report ("  - <path>"); the
@@ -182,7 +184,8 @@ def hook_scenarios(work: Path) -> None:
     runner, and fails on a formatted layout.h in the tree it runs from."""
     repo = work / "repo"
     (repo / ".githooks").mkdir(parents=True)
-    shutil.copy2(ROOT / ".githooks" / "pre-commit", repo / ".githooks" / "pre-commit")
+    for entry in ("pre-commit", "commit-msg", "jh-native"):
+        shutil.copy2(ROOT / ".githooks" / entry, repo / ".githooks" / entry)
     # Keep the real checkout rules, including LF with Windows core.autocrlf.
     shutil.copy2(ROOT / ".gitattributes", repo / ".gitattributes")
     (repo / "scripts").mkdir()
@@ -232,8 +235,10 @@ def hook_scenarios(work: Path) -> None:
     tools.mkdir()
     formatter = tools / "clang-format"
     formatter.write_text(
-        '#!/bin/sh\n[ "$1" = -i ] || exit 2\n'
-        'grep -q "// formatted" "$2" || echo "// formatted" >> "$2"\n',
+        '#!/bin/sh\ncase "$1" in\n'
+        '  -i) grep -q "// formatted" "$2" || echo "// formatted" >> "$2";;\n'
+        '  --assume-filename=*) cat; echo "// formatted";;\n'
+        '  *) exit 2;;\nesac\n',
         encoding="utf-8",
     )
     formatter.chmod(0o755)
@@ -246,6 +251,9 @@ def hook_scenarios(work: Path) -> None:
     }
     environment["PATH"] = f"{tools}{os.pathsep}{os.environ['PATH']}"
     environment["JH_COMPONENT_PYTHON"] = sys.executable
+    from project_config import jh_executable
+    environment["JH_EXECUTABLE"] = jh_executable()
+    environment["JH_EXECUTABLE_ROOT"] = str(repo)
 
     def git(*arguments: str, **extra: str) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
@@ -288,6 +296,50 @@ def hook_scenarios(work: Path) -> None:
             "the hook did not commit the formatted C file")
     require(git("show", "HEAD:notes.md").stdout == "one\nit's \"quoted\" - done...\n",
             "the hook did not normalize line ends, blanks and punctuation")
+    stage("notes.md", b"staged text  \n")
+    (repo / "notes.md").write_bytes(b"working copy text\n")
+    partial_index = git("commit", "-q", "-m", "fix: normalized \u2014 title\n\nCo-authored-by: test <t@t>")
+    require(partial_index.returncode == 0
+            and git("show", "HEAD:notes.md").stdout == "staged text\n"
+            and (repo / "notes.md").read_bytes() == b"working copy text\n"
+            and git("log", "-1", "--format=%B").stdout.strip() == "fix: normalized - title",
+            f"native hooks changed the partial index contract:\n{partial_index.stderr}")
+
+    stage("partial.h", b"#define B 2  \n")
+    (repo / "partial.h").write_bytes(b"#define B 3\n")
+    partial_cpp = commit()
+    require(partial_cpp.returncode == 0
+            and git("show", "HEAD:partial.h").stdout == "#define B 2\n// formatted\n"
+            and (repo / "partial.h").read_bytes() == b"#define B 3\n",
+            f"the hook did not format just the staged C blob:\n{partial_cpp.stderr}")
+
+    stage("path.txt", b"initial\n")
+    require(commit().returncode == 0, "could not initialize path.txt")
+    (repo / "path.txt").write_bytes(b"selected  \n")
+    path_commit = git("commit", "-q", "-m", "fix: selected path", "--", "path.txt")
+    require(path_commit.returncode == 0
+            and git("show", "HEAD:path.txt").stdout == "selected\n",
+            f"the hook did not normalize a path commit:\n{path_commit.stderr}")
+    stage("unrelated.txt", b"other\n")
+    unrelated = commit()
+    require(unrelated.returncode == 0
+            and git("show", "HEAD:path.txt").stdout == "selected\n"
+            and git("diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD").stdout
+            == "unrelated.txt\n",
+            f"a raw blob leaked into a later commit:\n{unrelated.stderr}")
+
+    for flag, tag in (("assume-unchanged", "h"), ("skip-worktree", "S")):
+        name = f"{flag}.txt"
+        stage(name, b"staged  \n")
+        require(git("update-index", f"--{flag}", "--", name).returncode == 0,
+                f"could not set {flag}")
+        (repo / name).write_bytes(b"working text  \n")
+        flagged = commit()
+        require(flagged.returncode == 0
+                and git("show", f"HEAD:{name}").stdout == "staged\n"
+                and (repo / name).read_bytes() == b"working text  \n"
+                and git("ls-files", "-v", "--", name).stdout == f"{tag} {name}\n",
+                f"normalizing the index did not preserve {flag}:\n{flagged.stderr}")
 
     def committed(name: str) -> str:
         return git("show", f"HEAD:{name}").stdout
@@ -377,8 +429,50 @@ def hook_scenarios(work: Path) -> None:
     (repo / "generated.txt").write_bytes(b"f\n")
     require(git("commit", "-q", "-m", "feat: probe", "config.txt", "generated.txt").returncode == 0,
             "a path commit with both files was refused")
-    require(not (repo / ".build" / "pre-commit" / "staged").exists()
-            and not (repo / ".build" / "pre-commit" / "generated.txt").exists(),
+
+    if os.name != "nt":
+        generated = repo / "generated.txt"
+        outside = work / "outside-generated.txt"
+        generated.unlink()
+        generated.symlink_to(outside)
+        stage("config.txt", b"g\n")
+        redirected = commit()
+        require(guidance(redirected, "symbolic link") and generated.is_symlink()
+                and not outside.exists() and committed("generated.txt") == "f\n",
+                f"the hook followed a worktree symlink:\n{redirected.stderr}")
+        generated.unlink()
+
+    (repo / "tools/jh").mkdir(parents=True)
+    stage("tools/jh/staged.c", b"int staged_tool;\n")
+    stage("scripts/jh_bootstrap.cmake", b"")
+    require(commit().returncode == 0, "could not initialize the staged bootstrap fixture")
+    (repo / "tools/jh/staged.c").write_bytes(b"this is not valid C\n")
+    bootstrap = tools / "bootstrap"
+    bootstrap.write_text(
+        '#!/bin/sh\n'
+        'set -eu\n'
+        'root=${1#-DJH_ROOT=}\n'
+        'result=${2#-DJH_RESULT_FILE=}\n'
+        'grep -q "int staged_tool;" "$root/tools/jh/staged.c"\n'
+        'printf "%s\\n" "$JH_EXECUTABLE" > "$result"\n',
+        encoding="utf-8",
+    )
+    bootstrap.chmod(0o755)
+    stage("bootstrap.txt", b"tracked change\n")
+    isolated = git("commit", "-qm", "fix: staged bootstrap", JH_EXECUTABLE_ROOT="",
+                   JH_BOOTSTRAP_CMAKE=str(bootstrap))
+    require(isolated.returncode == 0 and committed("bootstrap.txt") == "tracked change\n"
+            and (repo / "tools/jh/staged.c").read_bytes() == b"this is not valid C\n",
+            f"the hooks bootstrapped from the unstaged C file:\n{isolated.stderr}")
+    for separator in ("\f", "\v", "\u2028", "\n"):
+        (repo / "message.txt").write_text(
+            "fix: split" + separator + "x" * 100 + "\n", encoding="utf-8"
+        )
+        checked = git("hook", "run", "commit-msg", "--", "message.txt")
+        require((checked.returncode == 0) == (separator == "\n"),
+                f"commit subject validation split at {separator!r}: {checked.stderr}")
+
+    require(not any((repo / ".build" / "pre-commit").iterdir()),
             "the hook left its staged-tree export or report behind")
 
 

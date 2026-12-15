@@ -71,7 +71,7 @@ instalację, wycofywanie aktualizacji i odzyskiwanie opisano w dokumencie
 | `third_party/cyw43_driver_version.conf` | Wersja, na której przypięty jest dołączony import CYW43, razem z osobną wersją Pico SDK, z której pochodzą pliki shared-bus Bluetooth. |
 | `src/hal/network/cyw43/vendor/SHA256SUMS` | Manifest SHA-256 wszystkich dołączonych plików CYW43, pilnowany przez `test_cyw43_dependency_boundary`. |
 | `SECURITY.md` | Zasady zgłaszania, wstępnej oceny, klasyfikacji ważności i utrzymania. |
-| `scripts/generate_sbom.py` | Generator SBOM działający offline i używający wyłącznie biblioteki standardowej Pythona. |
+| `scripts/jh sbom` | Natywny generator SBOM działający offline. `scripts/generate_sbom.py` udostępnia polecenie zgodności. |
 | `scripts/sync_generated.py` | Wspólny skrypt odświeżający wszystkie generowane artefakty przechowywane w repozytorium, w tym SBOM, i weryfikujący je w trybie tylko do odczytu. |
 | `scripts/check_release_metadata.py` | Kontrola zgodności VERSION, SBOM, nazwy tagu i przynależności commitu do historii głównej gałęzi. |
 | `scripts/check_vulnerabilities.sh` | Opcjonalny skrypt uruchamiający dostępne lokalnie skanery podatności. |
@@ -83,7 +83,7 @@ instalację, wycofywanie aktualizacji i odzyskiwanie opisano w dokumencie
 python3 scripts/sync_generated.py --write
 ```
 
-Skrypt uruchamia generator, który odczytuje `security/third_party.json` oraz `security/esp_idf_tools.json` i zapisuje `security/sbom.cdx.json`. Generowanie jest deterministyczne; przy niezmienionych danych wejściowych wynik powinien pozostać taki sam.
+Skrypt uruchamia `scripts/jh sbom --root .`, które odczytuje `security/third_party.json` oraz `security/esp_idf_tools.json` i zapisuje `security/sbom.cdx.json`. Generowanie jest deterministyczne; przy niezmienionych danych wejściowych wynik powinien pozostać taki sam.
 
 <a id="pochodzenie-narzędzi-esp-idf"></a>
 
@@ -111,7 +111,7 @@ podręcznej ESP-IDF w CI uwzględnia zarówno dokładną wersję frameworka, jak
 ten wykaz. Dzięki temu zatwierdzona zmiana narzędzia tworzy nowe środowisko
 zamiast używać nieaktualnych pakietów.
 
-`scripts/generate_sbom.py` przekształca wykaz bezpośrednio w komponenty
+`jh sbom` przekształca wykaz bezpośrednio w komponenty
 CycloneDX oznaczone zakresem `development`, uwzględniając zweryfikowaną licencję
 SPDX każdego narzędzia. Narzędzia nie są kopiowane do
 `security/third_party.json`, który pozostaje źródłem danych o frameworku i
@@ -146,7 +146,7 @@ do opcjonalnej kontroli podatności na podstawie SBOM.
 python3 scripts/sync_generated.py --check
 ```
 
-Kontrola działa w trybie tylko do odczytu i obejmuje wszystkie śledzone pliki generowane. Tworzy między innymi tymczasowy SBOM i porównuje go z `security/sbom.cdx.json`. Polecenie `./scripts/check_sbom.sh` korzysta z tej samej kontroli, ale ogranicza jej zakres do SBOM.
+Kontrola działa w trybie tylko do odczytu i obejmuje wszystkie śledzone pliki generowane. Porównuje między innymi wygenerowany SBOM z `security/sbom.cdx.json`. Sam SBOM sprawdzisz przez `scripts/jh sbom --root . --check` albo `./scripts/check_sbom.sh`.
 
 ## Polityka CI
 

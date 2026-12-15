@@ -10,6 +10,7 @@
 #include "jh_python_repr.h"
 #include "jh_usb_identifier.h"
 #include <jb/array.h>
+#include <jb/filesystem.h>
 #include <jb/sha256.h>
 #include <stdlib.h>
 #include <string.h>
@@ -528,19 +529,10 @@ static void cache_args(jh_compile_ctx_t *c, jb_json_tree_view_t config,
   }
 }
 
-/* The interpreter of Python3_EXECUTABLE: --python, JH_COMPONENT_PYTHON, then
- * python3 (POSIX) or python (Windows) from PATH; Path.resolve() of it. */
-static const char *python_executable(jh_compile_ctx_t *c) {
-  const char *name = c->options->python;
-  if (name[0] == '\0') {
-    const char *component = cc_environment(c, "JH_COMPONENT_PYTHON");
-    name = component != NULL && component[0] != '\0' ? component :
-#ifdef _WIN32
-                                                     "python";
-#else
-                                                     "python3";
-#endif
-  }
+/* Path.resolve() of the Python interpreter name as a subprocess finds it. A
+ * missing interpreter fails with use after its name. */
+static const char *resolve_python(jh_compile_ctx_t *c, const char *name,
+                                  const char *use) {
   jb_string_t found = {0};
   const char *result = "";
   if (cc_storage(c, jb_string_init(&found, jb_heap_allocator()))) {
@@ -552,22 +544,40 @@ static const char *python_executable(jh_compile_ctx_t *c) {
       jh_failure_destroy(c->e.failure);
       jh_failure_init(c->e.failure);
       (void)CC_FAIL(c, jh_span("cannot find the Python interpreter "),
-                    esp_repr(&c->e, jh_span(name)),
-                    jh_span(" for Python3_EXECUTABLE; give --python or set "
-                            "JH_COMPONENT_PYTHON"));
+                    esp_repr(&c->e, jh_span(name)), jh_span(use));
     }
   }
   jb_string_destroy(&found);
   return result;
 }
 
+/* The interpreter of Python3_EXECUTABLE: --python, JH_COMPONENT_PYTHON, then
+ * python3 (POSIX) or python (Windows) from PATH. */
+static const char *python_executable(jh_compile_ctx_t *c) {
+  const char *name = c->options->python;
+  if (name[0] == '\0') {
+    const char *component = cc_environment(c, "JH_COMPONENT_PYTHON");
+    name = component != NULL && component[0] != '\0' ? component :
+#ifdef _WIN32
+                                                     "python";
+#else
+                                                     "python3";
+#endif
+  }
+  return resolve_python(c, name,
+                        " for Python3_EXECUTABLE; give --python or set "
+                        "JH_COMPONENT_PYTHON");
+}
+
 /* platform_cmake_cache_args. */
 static void platform_args(jh_compile_ctx_t *c, jb_json_tree_view_t config,
                           const char *generator, jb_json_tree_t *argv) {
+  const char *target = config_text(c, config, "target");
   cc_append_text(c, argv, "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON");
-  cc_append_text(c, argv,
-                 CC_TEXT(c, jh_span("-DPython3_EXECUTABLE="),
-                         jh_span(python_executable(c))));
+  if (cc_ok(c))
+    cc_append_text(c, argv,
+                   CC_TEXT(c, jh_span("-DPython3_EXECUTABLE="),
+                           jh_span(python_executable(c))));
   static const char *const launchers[] = {"CMAKE_C_COMPILER_LAUNCHER",
                                           "CMAKE_CXX_COMPILER_LAUNCHER"};
   for (size_t i = 0; i < 2 && cc_ok(c); ++i) {
@@ -577,7 +587,6 @@ static void platform_args(jh_compile_ctx_t *c, jb_json_tree_view_t config,
                      CC_TEXT(c, jh_span("-D"), jh_span(launchers[i]),
                              jh_span("="), jh_span(cli_value(c, value))));
   }
-  const char *target = config_text(c, config, "target");
   const char *ninja = host_tool(c, "ninja");
   const char *picotool = cc_environment(c, "JH_PICOTOOL_EXECUTABLE");
   if (picotool == NULL || picotool[0] == '\0')
@@ -1009,14 +1018,17 @@ static bool esp_plan(jh_compile_ctx_t *c, jb_json_tree_view_t config,
   jb_json_tree_destroy(inputs);
   cc_set_text(c, plan, "artifactDir", output);
   cc_set_text(c, plan, "lockFile", esp_join(&c->e, output, ".jh-build.lock"));
-  const char *python = cc_environment(c, "JH_COMPONENT_PYTHON");
-  const bool use_project_python =
-      (python == NULL || python[0] == '\0') && c->options->python[0] != '\0';
+  /* --python replaces the host interpreter of the environment, as it does
+   * for Python3_EXECUTABLE of a CMake build. */
+  const char *python =
+      c->options->python[0] != '\0'
+          ? resolve_python(c, c->options->python, " given by --python")
+          : NULL;
   const char *managed = managed_root(c);
-  if (use_project_python || managed != NULL) {
+  if (cc_ok(c) && (python != NULL || managed != NULL)) {
     jb_json_tree_t *env = cc_object(c);
-    if (use_project_python)
-      cc_set_text(c, env, "JH_COMPONENT_PYTHON", c->options->python);
+    if (python != NULL)
+      cc_set_text(c, env, "JH_COMPONENT_PYTHON", python);
     if (managed != NULL)
       cc_set_text(c, env, "JH_MANAGED_BUILD_ROOT",
                   cc_purepath(c, esp_expand_user(&c->e, managed)));
@@ -1058,8 +1070,16 @@ bool cc_plan(jh_compile_ctx_t *c, jb_json_tree_t *config,
                          jh_span("' is not implemented"));
   if (cc_ok(c) && c->options->compile_db) {
     const char *artifacts = cc_str(c, cc_get(cc_root(plan), "artifactDir"));
-    cc_set_text(c, plan, "compileDatabase",
-                esp_join(&c->e, artifacts, "compile_commands_patched.json"));
+    const char *requested =
+        cc_str(c, cc_get(cc_get(root, "artifacts"), "compileCommands"));
+    /* A project pinned to the previous name can move to this jh before its
+     * manifest and CI update. Keep its explicit name for that transition. */
+    const char *name =
+        requested != NULL && strcmp(esp_name(requested),
+                                    "compile_commands_patched.json") == 0
+            ? "compile_commands_patched.json"
+            : "compile_commands.json";
+    cc_set_text(c, plan, "compileDatabase", esp_join(&c->e, artifacts, name));
   }
   preflight(c, root, plan);
   if (!cc_ok(c)) {
@@ -1109,8 +1129,129 @@ void jh_compile_destroy(jh_compile_t *compile) {
   *compile = (jh_compile_t){0};
 }
 
-hal_status_t jh_compile_plan(const jh_compile_options_t *options,
-                             jh_compile_t *compile, jh_failure_t *failure) {
+static bool clean_root_allowed(jh_compile_ctx_t *c, const char *path) {
+  const char *actual = esp_resolve(&c->e, path, c->base);
+  const char *managed = managed_root(c);
+  return managed_allowed(c, actual) &&
+         !jh_build_inside(c->project_dir, actual) &&
+         !jh_build_inside(c->root, actual) &&
+         (cc_same_path(c->project_dir, c->root) ||
+          !cc_same_path(actual,
+                        esp_resolve(&c->e, esp_join(&c->e, c->root, ".build"),
+                                    c->base))) &&
+         (managed == NULL ||
+          !cc_same_path(
+              actual,
+              esp_resolve(&c->e, esp_expand_user(&c->e, managed), c->base)));
+}
+
+static bool validate_clean_paths(jh_compile_ctx_t *c, const char *const *paths,
+                                 size_t size, const char **resolved,
+                                 size_t *count) {
+  *count = 0;
+  const char *artifact = esp_resolve(&c->e, paths[0], c->base);
+  for (size_t i = 0; i < size && paths[i] && cc_ok(c); ++i) {
+    resolved[i] = NULL;
+    jb_fs_info_t info = {0};
+    const hal_status_t status = jb_fs_status(paths[i], false, &info);
+    if (status == HAL_ENOENT)
+      continue;
+    const char *actual = esp_resolve(&c->e, paths[i], c->base);
+    if (status != HAL_OK || info.kind != JB_FS_DIRECTORY ||
+        !clean_root_allowed(c, actual) ||
+        (i != 0 && !cc_same_path(actual, artifact) &&
+         jh_build_inside(artifact, actual))) {
+      (void)jh_fail(
+          c->e.failure, HAL_EPERM, 4,
+          JH_PARTS(
+              jh_span("refusing to clean outside managed artifact roots: "),
+              jh_span(paths[i])));
+      return false;
+    }
+    resolved[i] = actual;
+    ++*count;
+  }
+  return cc_ok(c);
+}
+
+static void clean_project(jh_compile_ctx_t *c, jb_json_tree_view_t config) {
+  if (!load_host(c))
+    return;
+  const char *artifact = artifact_dir(c, config);
+  const char *base_dir = cmake_base_dir(c, config, false);
+  const char *paths[3] = {artifact, cmake_build_dir(c, config, base_dir, false),
+                          NULL};
+  const char *toolchain = config_text(c, config, "toolchain");
+  if (managed_root(c) && toolchain && strcmp(toolchain, "cmake") == 0 &&
+      native_rp(config_text(c, config, "target"))) {
+    const char *neutral =
+        esp_join(&c->e, managed_cmake_root(c), NEUTRAL_IDENTITY);
+    const char *variant = config_text(c, config, "variant");
+    if (variant)
+      neutral = esp_join(&c->e, esp_join(&c->e, neutral, "variants"), variant);
+    paths[2] = cmake_build_dir(c, config, neutral, false);
+  }
+  const char *resolved[COUNTOF(paths)] = {0};
+  size_t count = 0;
+  if (!validate_clean_paths(c, paths, COUNTOF(paths), resolved, &count))
+    return;
+  if (!cc_ok(c))
+    return;
+  if (!count) {
+    (void)fprintf(c->e.log, "Nothing to clean: %s\n", artifact);
+    return;
+  }
+  if (!clean_root_allowed(c, artifact)) {
+    (void)jh_fail(c->e.failure, HAL_EPERM, 4,
+                  JH_PARTS(jh_span("unsafe artifact lock directory: "),
+                           jh_span(artifact)));
+    return;
+  }
+  const char *locked = esp_resolve(&c->e, artifact, c->base);
+  const char *lock_file = esp_join(&c->e, locked, ".jh-build.lock");
+  if (!cc_ok(c))
+    return;
+  hal_status_t status = jb_fs_mkdir(locked, true);
+  jb_file_lock_t *lock = NULL;
+  bool waited;
+  if (status == HAL_OK)
+    status =
+        jh_process_lock_build(lock_file, locked, c->e.log, c->options->canceled,
+                              c->options->cancel_context, &waited, &lock);
+  if (status != HAL_OK) {
+    (void)jh_fail(c->e.failure, status, status == HAL_ECANCELED ? 130 : 1,
+                  JH_PARTS(jh_span("cannot lock "), jh_span(artifact),
+                           jh_span(": "),
+                           jh_span(jh_process_lock_reason(status))));
+    return;
+  }
+  if (validate_clean_paths(c, paths, COUNTOF(paths), resolved, &count) &&
+      (!resolved[0] || !cc_same_path(locked, resolved[0])))
+    (void)jh_fail_text(
+        c->e.failure, HAL_EPERM, 4,
+        "artifact directory changed while awaiting its build lock");
+  for (size_t i = 0; i < COUNTOF(paths) && status == HAL_OK && cc_ok(c); ++i) {
+    if (!resolved[i] || (i != 0 && jh_build_inside(resolved[i], locked)))
+      continue;
+    status = i == 0 ? jh_process_clear_directory(locked, ".jh-build.lock",
+                                                 ".jh-clean-trash")
+                    : jb_fs_remove(resolved[i], true);
+    if (status == HAL_ENOENT)
+      status = HAL_OK;
+    if (status != HAL_OK)
+      (void)jh_fail(c->e.failure, status, 1,
+                    JH_PARTS(jh_span("failed to remove "), jh_span(paths[i])));
+    else
+      (void)fprintf(c->e.log, "Removed %s\n", paths[i]);
+  }
+  status = jb_file_lock_release(&lock);
+  if (status != HAL_OK)
+    (void)jh_fail_text(c->e.failure, status, 1, "cannot release build lock");
+}
+
+static hal_status_t prepare_project(const jh_compile_options_t *options,
+                                    jh_compile_t *compile,
+                                    jh_failure_t *failure, bool clean) {
   if (options == NULL || compile == NULL || failure == NULL ||
       options->root == NULL || options->base == NULL ||
       options->project == NULL || options->target == NULL ||
@@ -1126,12 +1267,13 @@ hal_status_t jh_compile_plan(const jh_compile_options_t *options,
   c.esp_options.sources = &empty_list;
   c.e.options = &c.esp_options;
   c.e.failure = failure;
-  c.e.log = stderr;
+  c.e.log = clean && options->log != NULL ? options->log : stderr;
   c.options = options;
   jh_board_registry_init(&c.e.boards);
   jh_feature_registry_init(&c.e.features);
   jh_hardware_registry_init(&c.e.hardware);
   jb_json_tree_t *config = NULL, *plan = NULL;
+  jh_process_directory_lock_t *project_lock = NULL;
   if (!esp_list_init(&c.e, &c.e.strings) ||
       !esp_list_init(&c.e, &c.resolved_features) ||
       !esp_list_init(&c.e, &c.assembly_components))
@@ -1140,7 +1282,9 @@ hal_status_t jh_compile_plan(const jh_compile_options_t *options,
       esp_resolve(&c.e, esp_expand_user(&c.e, options->root), options->base);
   c.base = options->base;
   if (options->project[0] == '\0') {
-    (void)jh_fail_text(failure, HAL_EINVAL, 2, "compile requires --project");
+    (void)jh_fail_text(failure, HAL_EINVAL, 2,
+                       clean ? "project clean requires --project"
+                             : "compile requires --project");
     goto done;
   }
   c.project_dir =
@@ -1150,14 +1294,33 @@ hal_status_t jh_compile_plan(const jh_compile_options_t *options,
                   jh_span(c.project_dir));
     goto done;
   }
-  if (cc_model(&c, &config) &&
-      (!options->neutral_identity || neutral_config(&c, config)) &&
+  if (clean && cc_ok(&c)) {
+    const hal_status_t status = jh_process_lock_directory_mode(
+        c.project_dir, false, options->canceled, options->cancel_context, NULL,
+        c.e.log, &project_lock);
+    if (status != HAL_OK) {
+      (void)jh_fail(failure, status, status == HAL_ECANCELED ? 130 : 1,
+                    JH_PARTS(jh_span("cannot lock project "),
+                             jh_span(c.project_dir), jh_span(": "),
+                             jh_span(jh_process_lock_reason(status))));
+      goto done;
+    }
+  }
+  if (!cc_model(&c, &config))
+    goto done;
+  if (clean) {
+    clean_project(&c, cc_root(config));
+    goto done;
+  }
+  if ((!options->neutral_identity || neutral_config(&c, config)) &&
       cc_plan(&c, config, &plan)) {
     compile->config = config;
     compile->plan = plan;
     config = plan = NULL;
   }
 done:
+  if (jh_process_unlock_directory(&project_lock) != HAL_OK)
+    (void)jh_fail_text(failure, HAL_EIO, 1, "cannot release project lock");
   jb_json_tree_destroy(plan);
   jb_json_tree_destroy(config);
   jb_json_tree_destroy(c.host);
@@ -1171,4 +1334,15 @@ done:
   jh_feature_registry_destroy(&c.e.features);
   jh_board_registry_destroy(&c.e.boards);
   return failure->status;
+}
+
+hal_status_t jh_compile_plan(const jh_compile_options_t *options,
+                             jh_compile_t *compile, jh_failure_t *failure) {
+  return prepare_project(options, compile, failure, false);
+}
+
+hal_status_t jh_compile_clean(const jh_compile_options_t *options,
+                              jh_failure_t *failure) {
+  jh_compile_t compile = {0};
+  return prepare_project(options, &compile, failure, true);
 }

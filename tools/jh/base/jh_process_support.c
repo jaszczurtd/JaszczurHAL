@@ -17,6 +17,8 @@
 #include <pwd.h>
 #include <signal.h>
 #include <sys/file.h>
+#include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 #endif
 #ifdef _WIN32
@@ -555,55 +557,141 @@ static hal_status_t mutex_name(const char *directory,
 }
 #endif
 
-hal_status_t jh_process_lock_directory(const char *directory,
-                                       jh_process_directory_lock_t **out) {
+static void project_lock_waiting(const char *directory, FILE *progress,
+                                 bool *waiting) {
+  if (!*waiting && progress != NULL) {
+    fprintf(progress, "waiting for project lock %s\n", directory);
+    fflush(progress);
+  }
+  *waiting = true;
+}
+
+hal_status_t jh_process_lock_build(const char *path, const char *directory,
+                                   FILE *progress, jb_cancel_fn canceled,
+                                   void *context, bool *waited,
+                                   jb_file_lock_t **out) {
+  hal_status_t status = jb_file_lock_acquire(path, 0, canceled, context, out);
+  *waited = status == HAL_EBUSY;
+  if (!*waited)
+    return status;
+#ifndef _WIN32
+  struct stat before, after;
+  if (lstat(path, &before) != 0)
+    return errno_status(errno);
+#endif
+  fprintf(progress, "waiting for another build of %s (%s)\n", directory, path);
+  fflush(progress);
+  status = jb_file_lock_acquire(path, UINT32_MAX, canceled, context, out);
+#ifndef _WIN32
+  if (status == HAL_OK &&
+      (lstat(path, &after) != 0 || !S_ISREG(after.st_mode) ||
+       before.st_dev != after.st_dev || before.st_ino != after.st_ino)) {
+    (void)jb_file_lock_release(out);
+    status = HAL_ECONFIG;
+  }
+#endif
+  return status;
+}
+
+const char *jh_process_lock_reason(hal_status_t status) {
+  return status == HAL_ECONFIG     ? "replaced while waiting for its lock"
+         : status == HAL_ECANCELED ? "canceled"
+                                   : hal_status_to_string(status);
+}
+
+hal_status_t jh_process_lock_directory_mode(const char *directory, bool shared,
+                                            jb_cancel_fn canceled,
+                                            void *context, bool *waited,
+                                            FILE *progress,
+                                            jh_process_directory_lock_t **out) {
   if (directory == NULL || *directory == '\0' || out == NULL || *out != NULL)
     return HAL_EINVAL;
+  if (waited)
+    *waited = false;
+  bool waiting = false;
   jh_process_directory_lock_t *lock = malloc(sizeof *lock);
   if (lock == NULL)
     return HAL_ENOMEM;
 #ifdef _WIN32
+  (void)shared;
   wchar_t name[JH_DIRECTORY_MUTEX_CHARS];
   hal_status_t status = mutex_name(directory, name);
   lock->mutex = NULL;
-  while (status == HAL_OK) {
+  while (status == HAL_OK && lock->mutex == NULL) {
+    if (canceled && canceled(context)) {
+      status = HAL_ECANCELED;
+      break;
+    }
     lock->mutex = CreateMutexW(NULL, FALSE, name);
     if (lock->mutex == NULL) {
       /* A mutex that a process with other rights created, for example of
        * another user, denies access until that process closes it. */
       if (GetLastError() != ERROR_ACCESS_DENIED)
         status = windows_status(GetLastError());
-      else
+      else {
+        project_lock_waiting(directory, progress, &waiting);
         Sleep(10);
-      continue;
+      }
     }
-    /* An abandoned mutex belonged to a process that ended while holding it. */
-    const DWORD waited = WaitForSingleObject(lock->mutex, INFINITE);
-    if (waited != WAIT_OBJECT_0 && waited != WAIT_ABANDONED) {
-      status = windows_status(GetLastError());
-      (void)CloseHandle(lock->mutex);
-      lock->mutex = NULL;
-    }
-    break;
   }
+  DWORD acquired =
+      status == HAL_OK ? WaitForSingleObject(lock->mutex, 0) : WAIT_FAILED;
+  while (status == HAL_OK && acquired == WAIT_TIMEOUT) {
+    project_lock_waiting(directory, progress, &waiting);
+    if (canceled && canceled(context)) {
+      status = HAL_ECANCELED;
+      break;
+    }
+    acquired = WaitForSingleObject(lock->mutex, canceled ? 50 : INFINITE);
+  }
+  if (status == HAL_OK && acquired != WAIT_OBJECT_0 &&
+      acquired != WAIT_ABANDONED)
+    status = windows_status(GetLastError());
+  if (status != HAL_OK && lock->mutex != NULL)
+    (void)CloseHandle(lock->mutex);
 #else
   hal_status_t status = HAL_OK;
   lock->descriptor = open(directory, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
   if (lock->descriptor < 0)
     status = errno_status(errno);
-  while (status == HAL_OK && flock(lock->descriptor, LOCK_EX) != 0)
-    if (errno != EINTR)
-      status = errno == EBADF || errno == EINVAL ? HAL_EUNSUPPORTED
-                                                 : errno_status(errno);
+  const int mode = shared ? LOCK_SH : LOCK_EX;
+  while (status == HAL_OK && flock(lock->descriptor, mode | LOCK_NB) != 0) {
+    const int error = errno;
+    if (canceled && canceled(context))
+      status = HAL_ECANCELED;
+    else if (error == EWOULDBLOCK) {
+      project_lock_waiting(directory, progress, &waiting);
+      const struct timespec delay = {0, 50000000};
+      (void)nanosleep(&delay, NULL);
+    } else if (error != EINTR) {
+      status = error == EBADF || error == EINVAL ? HAL_EUNSUPPORTED
+                                                 : errno_status(error);
+    }
+  }
+  if (status == HAL_OK) {
+    struct stat locked, current;
+    if (fstat(lock->descriptor, &locked) != 0 || stat(directory, &current) != 0)
+      status = errno_status(errno);
+    else if (locked.st_dev != current.st_dev || locked.st_ino != current.st_ino)
+      status = HAL_ECONFIG;
+  }
   if (status != HAL_OK && lock->descriptor >= 0)
     (void)close(lock->descriptor);
 #endif
+  if (waited)
+    *waited = waiting;
   if (status != HAL_OK) {
     free(lock);
     return status;
   }
   *out = lock;
   return HAL_OK;
+}
+
+hal_status_t jh_process_lock_directory(const char *directory,
+                                       jh_process_directory_lock_t **out) {
+  return jh_process_lock_directory_mode(directory, false, NULL, NULL, NULL,
+                                        NULL, out);
 }
 
 hal_status_t jh_process_unlock_directory(jh_process_directory_lock_t **lock) {

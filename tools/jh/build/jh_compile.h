@@ -38,6 +38,7 @@ typedef struct {
   /** The jh executable the configure verifies (JH_EXECUTABLE). */
   const char *jh;
   bool verbose, debug;
+  bool manifest_only;    /**< Ignore the project's local IDE selection. */
   bool compile_db;       /**< Select the compile database target. */
   bool neutral_identity; /**< Build the neutral RP image of this selection. */
   /** Existing directory that receives a copy of the UF2 image of a finished
@@ -97,6 +98,12 @@ hal_status_t jh_compile_managed_cmake_root(const char *root, const char *base,
  * exists. compile must be empty. */
 hal_status_t jh_compile_plan(const jh_compile_options_t *options,
                              jh_compile_t *compile, jh_failure_t *failure);
+
+/** Remove the selected project's managed build outputs. The artifact
+ * directory retains the build lock so stale waiters cannot build in parallel
+ * with later invocations. Does not resolve a compiler or start CMake. */
+hal_status_t jh_compile_clean(const jh_compile_options_t *options,
+                              jh_failure_t *failure);
 
 /** Run the configure step of a CMake plan the way jh-vscode
  * configure_cmake_project does, holding the exclusive lock of the plan's

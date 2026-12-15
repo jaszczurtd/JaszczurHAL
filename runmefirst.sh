@@ -68,17 +68,29 @@ install_pico_udev_rule() {
 }
 
 install_pico_udev_rule
-python3 "${SCRIPT_DIR}/scripts/configure_ota_firewall.py"
+
+# The firewall helper uses only cached sudo credentials (sudo -n), and the
+# package installation above may have outlived them: ask for them again here.
+# A refused or failed prompt does not stop the setup; the helper defers.
+if [ "${EUID}" -ne 0 ] && command -v sudo >/dev/null 2>&1; then
+  sudo -v || true
+fi
+if python3 "${SCRIPT_DIR}/scripts/configure_ota_firewall.py"; then
+  :
+else
+  firewall_status=$?
+  if [ "$firewall_status" -ne 2 ]; then
+    exit "$firewall_status"
+  fi
+  echo "  OTA firewall setup deferred. Before using OTA, run: ${SCRIPT_DIR}/scripts/jh ota firewall" >&2
+fi
 
 # Firmware configure only verifies the jh host CLI, so it is built here
 # (jh-vscode and the examples dispatcher also prepare it before configuring).
-"${SCRIPT_DIR}/scripts/jh" --version
-
-# Git hooks for formatting and commit-message validation.
 if [ -d "${SCRIPT_DIR}/.githooks" ]; then
-  chmod +x "${SCRIPT_DIR}/.githooks/pre-commit" "${SCRIPT_DIR}/.githooks/commit-msg"
-  git -C "${SCRIPT_DIR}" config core.hooksPath .githooks
+  "${SCRIPT_DIR}/scripts/jh" repository install-hooks --root "${SCRIPT_DIR}"
+else
+  "${SCRIPT_DIR}/scripts/jh" --version
 fi
 
-echo "Git hooks configured: $(git -C "${SCRIPT_DIR}" config --get core.hooksPath || echo "not configured")"
 echo "All required tools present. JaszczurHAL is ready to build and test."

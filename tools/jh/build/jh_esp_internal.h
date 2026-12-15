@@ -106,6 +106,19 @@ bool esp_manifest_text(jh_esp_t *e, const char *path, jb_json_span_t content,
 bool esp_sha256_file(jh_esp_t *e, const char *path, char out[65]);
 bool esp_remove(jh_esp_t *e, const char *path);
 
+typedef struct {
+  const char *ref, *version, *targets, *directory;
+} jh_esp_pin_t;
+bool esp_load_sdk_pin(jh_esp_t *e, jh_esp_pin_t *pin);
+
+/* Tracked KEY=value pins. Each initialized output list owns the text of one
+ * column and must be released with jh_list_destroy, even on failure. */
+bool esp_read_pins(jh_esp_t *e, const char *path, jb_vector_t *keys,
+                   jb_vector_t *values);
+bool esp_config_key(jb_json_span_t key);
+const char *esp_pin_value(const jb_vector_t *keys, const jb_vector_t *values,
+                          const char *name);
+
 /* Resolve the pinned SDK for a library recipe. A real build also verifies
  * the installation and exports its environment. */
 bool esp_library_sdk(jh_esp_t *e, bool prepare);

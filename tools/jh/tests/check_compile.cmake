@@ -393,6 +393,8 @@ unset(ENV{CMAKE_C_COMPILER_LAUNCHER})
 unset(ENV{CMAKE_CXX_COMPILER_LAUNCHER})
 write_project("${manifest}" "${settings}")
 invoke(0 ${base_args} --target stm32g474 --board nucleo-g474re --dry-run --json)
+plan_list(stm32_configure configure)
+has("-DPython3_EXECUTABLE=${python}" "${stm32_configure}" "STM32 Python interpreter")
 foreach(rp_only [=["-DJH_USB_]=] [=["-DJH_PICOTOOL_EXECUTABLE=]=])
   lacks("${stdout}" "${rp_only}" "RP-only cache argument in the STM32 recipe")
 endforeach()
@@ -517,12 +519,17 @@ if(NOT esp STREQUAL expected)
   message(FATAL_ERROR "jh esp build: ${esp}\nexpected: ${expected}")
 endif()
 # The Windows launcher can supply its interpreter without python on PATH.
+# --python replaces JH_COMPONENT_PYTHON with its links resolved, as for
+# Python3_EXECUTABLE of a CMake build.
 # A variant must be passed by name exactly once, with its expansion left to jh esp.
+file(WRITE "${work}/bin/component-python" "")
+set(ENV{JH_COMPONENT_PYTHON} "${work}/bin/component-python")
 invoke(0 compile --root "${root}" --project "${example}" --assembly esp32s3-zero
   --variant CAPTURE --python "${python_given}" --compile-db --dry-run --json)
-text_at("${python_given}" "ESP host interpreter" plan buildEnvironment JH_COMPONENT_PYTHON)
-text_at("${example_build}/esp32s3/esp32s3-zero/variants/CAPTURE/compile_commands_patched.json"
-  "ESP patched compile database path" plan compileDatabase)
+unset(ENV{JH_COMPONENT_PYTHON})
+text_at("${python}" "ESP host interpreter" plan buildEnvironment JH_COMPONENT_PYTHON)
+text_at("${example_build}/esp32s3/esp32s3-zero/variants/CAPTURE/compile_commands.json"
+  "ESP compile database path" plan compileDatabase)
 set(variant_manifest "${example_build}/esp32s3/esp32s3-zero/variants/CAPTURE/jh_esp_idf_artifacts.json")
 text_at("${variant_manifest}" "ESP variant manifest path" config espIdf artifactManifest)
 text_at("${variant_manifest}" "ESP planned artifact manifest" plan artifactManifest)
@@ -651,6 +658,15 @@ project(compile_fixture NONE)
 if(DEFINED ENV{FIXTURE_FAIL})
   message(FATAL_ERROR "fixture configure failure")
 endif()
+if(DEFINED ENV{FIXTURE_DB_LINK})
+  file(CREATE_LINK "${CMAKE_CURRENT_LIST_DIR}/database.cmake"
+    "$ENV{FIXTURE_DB_LINK}" SYMBOLIC)
+  message(FATAL_ERROR "fixture configure failed after making a link")
+endif()
+if(DEFINED ENV{FIXTURE_DB_CONFIGURE})
+  file(GENERATE OUTPUT "$ENV{FIXTURE_DB_CONFIGURE}"
+    CONTENT "[ { \"file\": \"configured.c\" } ]\n")
+endif()
 if(DEFINED ENV{FIXTURE_WITHDRAWN} AND EXISTS "$ENV{FIXTURE_WITHDRAWN}")
   message(FATAL_ERROR "configure saw an abandoned withdrawn artifact")
 endif()
@@ -662,7 +678,9 @@ if(DEFINED ENV{FIXTURE_INTERLEAVE})
 endif()
 file(WRITE "${CMAKE_BINARY_DIR}/seen.txt"
   "JH_EXECUTABLE=$ENV{JH_EXECUTABLE}\nJH_EXECUTABLE_ROOT=$ENV{JH_EXECUTABLE_ROOT}\n"
-  "Python3_EXECUTABLE=${Python3_EXECUTABLE}\nFLAG_ON=${FLAG_ON}\nSTALE_KEY=${STALE_KEY}\n")
+  "Python3_EXECUTABLE=${Python3_EXECUTABLE}\nFLAG_ON=${FLAG_ON}\nSTALE_KEY=${STALE_KEY}\n"
+  "JH_BOARD=${JH_BOARD}\nCMAKE_BUILD_PARALLEL_LEVEL=$ENV{CMAKE_BUILD_PARALLEL_LEVEL}\n"
+  "JH_VSCODE_MEMORY_OVERVIEW=$ENV{JH_VSCODE_MEMORY_OVERVIEW}\n")
 message(STATUS "fixture configured")
 # The firmware target writes its artifacts once; the map as the ARM linker
 # names it.
@@ -673,7 +691,15 @@ add_custom_command(OUTPUT ${outputs}
   VERBATIM)
 add_custom_target(firmware DEPENDS ${outputs})
 add_custom_target(fixture_db
-  COMMAND "${CMAKE_COMMAND}" -E touch "${CMAKE_BINARY_DIR}/db-target-ran")
+  COMMAND "${CMAKE_COMMAND}" "-DOUT=${CMAKE_BINARY_DIR}"
+    -P "${CMAKE_CURRENT_LIST_DIR}/database.cmake")
+add_custom_target(firmware_compile_db)
+]=])
+file(WRITE "${source}/database.cmake" [=[
+file(TOUCH "${OUT}/db-target-ran")
+if(DEFINED ENV{FIXTURE_DB_OUTPUT})
+  file(WRITE "$ENV{FIXTURE_DB_OUTPUT}" "[ { \"file\": \"custom.c\" } ]\n")
+endif()
 ]=])
 file(WRITE "${source}/firmware.cmake" [=[
 if(DEFINED ENV{FIXTURE_LOG})
@@ -848,7 +874,7 @@ function(require_published what)
 endfunction()
 # A stale OTA image goes; every planned artifact comes from the tree.
 file(WRITE "${cfg_out}/firmware.ota" "stale\n")
-file(WRITE "${cfg_out}/compile_commands_patched.json" "[]\n")
+file(WRITE "${cfg_out}/compile_commands.json" "[]\n")
 invoke(0 ${cfg_args})
 require_published("build")
 if(EXISTS "${cfg_out}/firmware.ota")
@@ -1203,12 +1229,12 @@ endif()
 file(WRITE "${cfg}/.vscode/jaszczurhal.project.json" "${cfg_manifest}")
 
 set(raw_database "${cfg_tree}/compile_commands.json")
-set(fallback_database "${cfg_out}/compile_commands.json")
-set(patched_database "${cfg_out}/compile_commands_patched.json")
+set(published_database "${cfg_out}/compile_commands.json")
 file(WRITE "${raw_database}" [=[
 [{"file":"moduł-😀.c","directory":"C:\\Źródła","arguments":["cc","-DNAME=ł\\n"]}]
 ]=])
-file(WRITE "${fallback_database}" "[]\n")
+file(WRITE "${published_database}" "[]\n")
+file(SHA256 "${published_database}" original_database)
 execute_process(
   COMMAND "${JH_TEST_PYTHON}" -X utf8 -c
     "import json, sys; from pathlib import Path; Path(sys.argv[2]).write_text(json.dumps(json.loads(Path(sys.argv[1]).read_text(encoding='utf-8')), indent=2) + '\\n', encoding='utf-8')"
@@ -1216,16 +1242,15 @@ execute_process(
   COMMAND_ERROR_IS_FATAL ANY)
 file(SHA256 "${work}/expected-database.json" expected_database)
 invoke(0 ${cfg_args} --compile-db --dry-run --json)
-text_at("${patched_database}" "patched compile database path" plan compileDatabase)
-file(SHA256 "${patched_database}" original_database)
-file(SHA256 "${fallback_database}" fallback_digest)
-if(NOT original_database STREQUAL fallback_digest)
+text_at("${published_database}" "planned compile database path" plan compileDatabase)
+file(SHA256 "${published_database}" dry_run_digest)
+if(NOT original_database STREQUAL dry_run_digest)
   message(FATAL_ERROR "dry run changed the published compile database")
 endif()
 invoke(0 ${cfg_args} --compile-db --json)
 status(HAL_OK)
-text_at("${patched_database}" "published compile database path" plan compileDatabase)
-file(SHA256 "${patched_database}" actual_database)
+text_at("${published_database}" "published compile database path" plan compileDatabase)
+file(SHA256 "${published_database}" actual_database)
 if(NOT actual_database STREQUAL expected_database)
   message(FATAL_ERROR "published compile database differs from Python json.dumps")
 endif()
@@ -1238,22 +1263,78 @@ file(WRITE "${raw_database}" "{}\n")
 invoke(1 ${cfg_args} --compile-db --json)
 string(JSON message GET "${stdout}" message)
 contains("${message}" "compile database root must be an array" "invalid compile database")
-file(SHA256 "${patched_database}" kept_database)
+file(SHA256 "${published_database}" kept_database)
 if(NOT kept_database STREQUAL expected_database)
   message(FATAL_ERROR "an invalid compile database replaced the previous one")
 endif()
 file(REMOVE "${raw_database}")
-invoke(0 ${cfg_args} --compile-db --json)
-file(SHA256 "${patched_database}" actual_database)
-string(SHA256 expected_fallback "[]${newline}")
-if(NOT actual_database STREQUAL expected_fallback)
-  message(FATAL_ERROR "compile database fallback was not published")
-endif()
-file(REMOVE "${fallback_database}")
 invoke(5 ${cfg_args} --compile-db --json)
 string(JSON message GET "${stdout}" message)
 contains("${message}" "compile database was not generated" "missing compile database")
+file(SHA256 "${published_database}" kept_database)
+if(NOT kept_database STREQUAL expected_database)
+  message(FATAL_ERROR "a missing compile database replaced the previous one")
+endif()
 require_published("failed compile database target")
+
+# A custom producer may use the artifact directory directly. Its newly
+# generated database must be accepted even when the CMake tree has none.
+set(ENV{FIXTURE_DB_OUTPUT} "${published_database}")
+invoke(0 ${cfg_args} --compile-db --json)
+unset(ENV{FIXTURE_DB_OUTPUT})
+file(READ "${published_database}" actual_database)
+string(JSON custom_file GET "${actual_database}" 0 file)
+if(NOT custom_file STREQUAL "custom.c" OR
+   EXISTS "${cfg_out}/.jh-previous-database")
+  message(FATAL_ERROR "custom compile database was not published cleanly")
+endif()
+
+# A configure-produced fallback must also remain visible to the publish
+# step, with either the custom target or the default one.
+set(ENV{FIXTURE_DB_CONFIGURE} "${published_database}")
+invoke(0 ${cfg_args} --compile-db --json)
+file(READ "${published_database}" actual_database)
+string(JSON configured_file GET "${actual_database}" 0 file)
+if(NOT configured_file STREQUAL "configured.c")
+  message(FATAL_ERROR "compile database from configure was not published")
+endif()
+string(JSON default_db_manifest REMOVE "${cfg_manifest}" cmake targets)
+file(WRITE "${cfg}/.vscode/jaszczurhal.project.json" "${default_db_manifest}")
+invoke(0 ${cfg_args} --compile-db --json)
+unset(ENV{FIXTURE_DB_CONFIGURE})
+file(READ "${published_database}" actual_database)
+string(JSON configured_file GET "${actual_database}" 0 file)
+if(NOT configured_file STREQUAL "configured.c")
+  message(FATAL_ERROR "default target lost the compile database from configure")
+endif()
+
+if(NOT CMAKE_HOST_WIN32)
+  file(SHA256 "${published_database}" good_database)
+  set(ENV{FIXTURE_DB_LINK} "${published_database}")
+  invoke(5 ${cfg_args} --compile-db --json)
+  unset(ENV{FIXTURE_DB_LINK})
+  file(SHA256 "${published_database}" restored_database)
+  if(IS_SYMLINK "${published_database}" OR
+     NOT restored_database STREQUAL good_database OR
+     EXISTS "${cfg_out}/.jh-previous-database")
+    message(FATAL_ERROR "failed configure did not restore the previous database")
+  endif()
+endif()
+
+# Existing manifests may name the former database explicitly while their
+# IDE and CI settings migrate independently of the HAL checkout.
+string(JSON legacy_manifest SET "${cfg_manifest}" artifacts
+  "{\"compileCommands\":\"\${buildDir}/compile_commands_patched.json\"}")
+file(WRITE "${cfg}/.vscode/jaszczurhal.project.json" "${legacy_manifest}")
+invoke(0 ${cfg_args} --compile-db --json)
+text_at("${cfg_out}/compile_commands_patched.json" "legacy manifest database path"
+  plan compileDatabase)
+file(SHA256 "${cfg_out}/compile_commands_patched.json" legacy_database)
+file(SHA256 "${published_database}" modern_database)
+if(NOT legacy_database STREQUAL modern_database)
+  message(FATAL_ERROR "legacy manifest received a different compile database")
+endif()
+file(WRITE "${cfg}/.vscode/jaszczurhal.project.json" "${cfg_manifest}")
 
 # A failed link leaves no uploadable file and explains the overflow once,
 # then the section of a region that did not overflow.
@@ -1273,7 +1354,7 @@ endforeach()
 if(EXISTS "${cfg_out}/.jh-withdrawn")
   message(FATAL_ERROR "a failed build kept withdrawn artifacts")
 endif()
-if(NOT EXISTS "${cfg_out}/compile_commands_patched.json")
+if(NOT EXISTS "${cfg_out}/compile_commands.json")
   message(FATAL_ERROR "A failed build removed the published compile database")
 endif()
 
@@ -1323,6 +1404,31 @@ if(NOT reset_count EQUAL 1)
   message(FATAL_ERROR "the stale cache was reset ${reset_count} times:\n${first}\n${second}")
 endif()
 require_published("concurrent builds")
+if(JH_COMPILE_LOCK)
+  # Hold the lock of path in mode while jh runs; jh must announce the wait,
+  # then succeed after the holder releases the lock.
+  function(lock_waits mode path waiting what)
+    execute_process(COMMAND "${JH_COMPILE_LOCK}" ${mode} "${path}" "${waiting}"
+      "${JH}" ${ARGN} WORKING_DIRECTORY "${JH_WORK}/cwd"
+      RESULT_VARIABLE lock_result OUTPUT_VARIABLE lock_stdout ERROR_VARIABLE lock_stderr
+      TIMEOUT 45)
+    if(NOT lock_result STREQUAL "0")
+      message(FATAL_ERROR "${what}: ${lock_result}\n${lock_stdout}\n${lock_stderr}")
+    endif()
+  endfunction()
+  lock_waits(shared "${cfg}/.build/.jh-build.lock" "waiting for another build"
+    "Shared artifact lock fixture failed" ${cfg_args} --configure-only)
+  # A clean holds the project lock exclusively and every build shared, so a
+  # build waits for a clean and a clean for every build.
+  lock_waits(exclusive "${cfg}" "waiting for project lock"
+    "A build did not wait for a project clean" ${cfg_args} --configure-only)
+  lock_waits(shared "${cfg}" "waiting for project lock"
+    "A project clean did not wait for a build"
+    project clean --root "${root}" --project "${cfg}")
+  if(EXISTS "${cfg_tree}/CMakeCache.txt")
+    message(FATAL_ERROR "The project clean kept the CMake tree after its wait")
+  endif()
+endif()
 
 # --- Build preflight: STM32G474 network modules need the CYW43 profile ---
 set(pf "${work}/pf")
@@ -1402,5 +1508,117 @@ contains("${message}" "refusing to reset stale CMake cache outside managed artif
   "refused reset")
 if(NOT kept STREQUAL foreign)
   message(FATAL_ERROR "the refused reset changed the cache")
+endif()
+
+# The example queue uses the manifest's board, runs every variant and shares
+# the requested budget between workers. The fixture has no SDK requirements.
+set(queue "${work}/example queue")
+set(queue_names native_queue_fixture_a native_queue_fixture_b)
+set(logs "${root}/.build/examples/logs")
+foreach(name IN LISTS queue_names)
+  file(MAKE_DIRECTORY "${queue}/${name}/.vscode")
+  file(WRITE "${queue}/${name}/.vscode/jaszczurhal.project.json" "${cfg_manifest}")
+  file(WRITE "${queue}/${name}/.vscode/settings.json" "${settings}")
+  file(WRITE "${queue}/${name}/.vscode/jaszczurhal.local.json" "{\"board\":\"picow\"}\n")
+  file(WRITE "${queue}/${name}/hal_project_config.h"
+    "#define JH_PROJECT_VARIANTS(X) X(EXTRA, \"Extra build\", FIXTURE_EXTRA = 1)\n")
+endforeach()
+if(NOT CMAKE_HOST_WIN32)
+  file(CREATE_LINK "${queue}/native_queue_fixture_a" "${queue}/linked" SYMBOLIC)
+  file(CREATE_LINK "loop" "${queue}/loop" SYMBOLIC)
+  file(CREATE_LINK "missing" "${queue}/dangling" SYMBOLIC)
+  invoke(0 example list --root "${root}" --input-root "${queue}" --json)
+  string(JSON name GET "${stdout}" builds 0 example)
+  string(JSON size LENGTH "${stdout}" builds)
+  if(NOT name STREQUAL "linked" OR NOT size EQUAL 6)
+    message(FATAL_ERROR "directory links and unresolvable links were listed incorrectly: ${stdout}")
+  endif()
+endif()
+set(ENV{CMAKE_BUILD_PARALLEL_LEVEL} 9)
+set(ENV{JH_VSCODE_MEMORY_OVERVIEW} 1)
+invoke(0 example build --root "${root}" --input-root "${queue}" --target rp2040
+  --example native_queue_fixture_a --example native_queue_fixture_b
+  --jobs 6 --python "${python_given}" --verbose --json)
+status(HAL_OK)
+string(JSON projects GET "${stdout}" projects)
+string(JSON configs GET "${stdout}" configurations)
+if(NOT projects EQUAL 2 OR NOT configs EQUAL 4)
+  message(FATAL_ERROR "example build selected unexpected configurations: ${stdout}")
+endif()
+contains("${stderr}" "scheduler: 2 project worker(s), 3 compiler job(s) each" "example budget")
+foreach(name IN LISTS queue_names)
+  set(log "${logs}/jh_examples_dispatcher_rp2040_${name}.log")
+  file(READ "${log}" report)
+  file(REMOVE "${log}")
+  contains("${report}" "--manifest-only" "manifest-only example build")
+  contains("${report}" "--variant EXTRA" "example variant build")
+  foreach(variant "" "/variants/EXTRA")
+    set(example_out "${queue}/${name}/.build${variant}")
+    file(READ "${queue}/${name}/.build/cmake${variant}/rp2040/pico/seen.txt" configured)
+    contains("${configured}" "JH_BOARD=pico" "example ignores the local board")
+    contains("${configured}" "CMAKE_BUILD_PARALLEL_LEVEL=3" "example child budget")
+    contains("${configured}" "JH_VSCODE_MEMORY_OVERVIEW=0" "example child avoids memory overview")
+    if(NOT EXISTS "${example_out}/firmware.elf")
+      message(FATAL_ERROR "example build did not publish ${example_out}/firmware.elf")
+    endif()
+  endforeach()
+endforeach()
+unset(ENV{CMAKE_BUILD_PARALLEL_LEVEL})
+unset(ENV{JH_VSCODE_MEMORY_OVERVIEW})
+
+# A split build must be validated as a whole before withdrawing either tree.
+set(project "${work}/clean project")
+if(CMAKE_HOST_WIN32)
+  file(TO_CMAKE_PATH "$ENV{TEMP}" parent)
+elseif(DEFINED ENV{TMPDIR})
+  set(parent "$ENV{TMPDIR}")
+else()
+  set(parent "/tmp")
+endif()
+string(RANDOM LENGTH 16 ALPHABET abcdef0123456789 token)
+set(outside "${parent}/jh-clean-${token}")
+string(JSON split SET "${manifest}" cmakeBuildDir "\"${project}/cmake-cache\"")
+string(JSON unsafe SET "${split}" cmakeBuildDir "\"${outside}\"")
+write_project("${unsafe}" "${settings}")
+file(WRITE "${project}/hal_project_config.h" "")
+file(MAKE_DIRECTORY "${project}/.build" "${outside}/rp2040/pico")
+file(WRITE "${project}/.build/firmware.elf" "fixture")
+file(WRITE "${outside}/rp2040/pico/CMakeCache.txt" "outside")
+set(clean project clean --root "${root}" --project "${project}")
+invoke_unchecked(${clean} --json)
+if(NOT EXISTS "${project}/.build/firmware.elf" OR
+   NOT EXISTS "${outside}/rp2040/pico/CMakeCache.txt")
+  file(REMOVE_RECURSE "${outside}")
+  message(FATAL_ERROR "Clean changed an output before refusing the unmanaged tree")
+endif()
+file(REMOVE_RECURSE "${outside}")
+if(NOT code STREQUAL "4")
+  message(FATAL_ERROR "Clean refusal returned ${code}: ${stderr}")
+endif()
+status(HAL_EPERM)
+set(saved_project "${project}")
+set(clean_hal "${work}/clean checkout")
+file(MAKE_DIRECTORY "${clean_hal}")
+file(COPY "${root}/boards" "${root}/config" DESTINATION "${clean_hal}")
+set(project "${clean_hal}/.build/family/project")
+string(JSON ancestor SET "${manifest}" buildDir "\"${clean_hal}/.build/family\"")
+write_project("${ancestor}" "{}")
+file(WRITE "${project}/hal_project_config.h" "")
+invoke(4 project clean --root "${clean_hal}" --project "${project}" --json)
+status(HAL_EPERM)
+if(NOT EXISTS "${project}/hal_project_config.h" OR
+   NOT EXISTS "${project}/.vscode/jaszczurhal.project.json")
+  message(FATAL_ERROR "Clean removed the project under its artifact directory")
+endif()
+set(project "${saved_project}")
+write_project("${split}" "${settings}")
+file(MAKE_DIRECTORY "${project}/cmake-cache/rp2040/pico")
+file(WRITE "${project}/cmake-cache/rp2040/pico/CMakeCache.txt" "inside")
+invoke(0 ${clean})
+invoke(0 ${clean})
+if(EXISTS "${project}/.build/firmware.elf" OR
+   EXISTS "${project}/cmake-cache/rp2040/pico" OR
+   NOT EXISTS "${project}/.build/.jh-build.lock")
+  message(FATAL_ERROR "Clean did not withdraw both managed outputs under a stable build lock")
 endif()
 file(REMOVE_RECURSE "${JH_WORK}")

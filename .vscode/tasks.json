@@ -196,8 +196,28 @@
         },
         {
             "label": "Install git hooks",
-            "type": "shell",
-            "command": "chmod +x .githooks/pre-commit .githooks/commit-msg && git config core.hooksPath .githooks",
+            "type": "process",
+            "command": "${workspaceFolder}/scripts/jh",
+            "args": [
+                "repository",
+                "install-hooks",
+                "--root",
+                "${workspaceFolder}"
+            ],
+            "windows": {
+                "command": "powershell.exe",
+                "args": [
+                    "-NoProfile",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-File",
+                    "${workspaceFolder}/scripts/jh.ps1",
+                    "repository",
+                    "install-hooks",
+                    "--root",
+                    "${workspaceFolder}"
+                ]
+            },
             "presentation": {
                 "reveal": "silent",
                 "panel": "shared",

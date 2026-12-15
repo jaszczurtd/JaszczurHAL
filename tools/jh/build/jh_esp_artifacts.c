@@ -8,6 +8,8 @@
 #include "jh_json_check.h"
 #include "jh_json_digest.h"
 #include "jh_json_file.h"
+#include <ctype.h>
+#include <jb/filesystem.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -621,7 +623,7 @@ static const char *version_match(jh_esp_t *e, const char *output,
 
 /* collect_python_tools */
 static bool python_tools(jh_esp_t *e, const char *python, const contract_t *c,
-                         jb_vector_t *versions) {
+                         jb_vector_t *versions, bool allow_drift) {
   static const char program[] =
       "import importlib.metadata as metadata\n"
       "import json\n"
@@ -711,7 +713,7 @@ static bool python_tools(jh_esp_t *e, const char *python, const contract_t *c,
                    jh_span("Invalid IDF Python distribution version response"));
     goto done;
   }
-  if (jh_json_count(missing) != 0) {
+  if (!allow_drift && jh_json_count(missing) != 0) {
     jb_vector_t names_missing = {0};
     if (esp_list_init(e, &names_missing)) {
       for (size_t i = 0; i < jh_json_count(missing); ++i) {
@@ -736,15 +738,15 @@ static bool python_tools(jh_esp_t *e, const char *python, const contract_t *c,
     jb_json_tree_view_t value = {0};
     jb_json_span_t text = {0};
     const bool has = jh_json_member(found, name, &value);
-    if (!has || !jh_json_string(value, &text) ||
-        !jh_span_equal(text, expected)) {
+    const bool present = has && jh_json_string(value, &text);
+    if (!allow_drift && (!present || !jh_span_equal(text, expected))) {
       (void)ESP_FAIL(
           e, jh_span("IDF Python distribution "), esp_repr(e, jh_span(name)),
           jh_span(" version drift: expected "), esp_repr(e, expected),
           jh_span(", found "), has ? esp_repr_tree(e, value) : jh_span("None"));
       break;
     }
-    (void)esp_push(e, versions, text);
+    (void)esp_push(e, versions, present ? text : jh_span(""));
   }
 done:
   jb_json_tree_destroy(tree);
@@ -842,7 +844,7 @@ static bool collect_toolchain(jh_esp_t *e, bool verify) {
       esp_push(e, &esptool_command, jh_span("version")))
     esptool_output = tool_version(e, &esptool_command, "esptool");
   jh_list_destroy(&esptool_command);
-  if (!esp_ok(e) || !python_tools(e, python, &c, &versions))
+  if (!esp_ok(e) || !python_tools(e, python, &c, &versions, false))
     goto done;
   const char *esptool = version_match(
       e, esptool_output,
@@ -1883,4 +1885,226 @@ done:
   jb_json_tree_destroy(provenance_tree);
   jb_json_tree_destroy(project_tree);
   return esp_ok(e);
+}
+
+/* Preparing the host tools is independent of a firmware project. Espressif's
+ * installer owns its downloads and virtual environment; the HAL supplies
+ * the reviewed targets and package versions. */
+static bool sdk_process(jh_esp_t *e, const char *program,
+                        const char *const *argv, jb_string_t *out) {
+  jb_vector_t args = {0};
+  jb_string_t error = {0};
+  if (esp_list_init(e, &args))
+    for (size_t i = 0; argv[i] != NULL && esp_ok(e); ++i)
+      (void)esp_push(e, &args, jh_span(argv[i]));
+  const esp_process_t process = {.program = program,
+                                 .arguments = &args,
+                                 .directory = e->idf_dir,
+                                 .environment = &e->environment,
+                                 .mode =
+                                     out ? ESP_RUN_CAPTURE : ESP_RUN_FORWARD,
+                                 .out = out,
+                                 .err = out ? &error : NULL};
+  int code = -1;
+  if ((!out || esp_storage(e, jb_string_init(&error, jb_heap_allocator()))) &&
+      esp_ok(e)) {
+    const hal_status_t status = esp_process(e, &process, &code);
+    if (status != HAL_OK || code != 0)
+      (void)jh_fail(e->failure, status == HAL_OK ? HAL_EIO : status,
+                    status == HAL_ECANCELED ? 130 : 3,
+                    JH_PARTS(jh_span("ESP-IDF setup command failed: "),
+                             jh_span(program), jh_span(" "), jh_span(argv[0])));
+  }
+  jb_string_destroy(&error);
+  jh_list_destroy(&args);
+  return esp_ok(e);
+}
+
+static const char *sdk_tools_root(jh_esp_t *e) {
+  const char *configured =
+      esp_environment_get(&e->environment, "IDF_TOOLS_PATH");
+  const char *directory = esp_expand_user(
+      e, configured && *configured ? configured : "~/.espressif");
+  directory = esp_resolve(e, directory, e->options->base);
+  (void)esp_environment_set(e, &e->environment, "IDF_TOOLS_PATH", directory);
+  return directory;
+}
+
+static const char *sdk_venv_root(jh_esp_t *e, const char *python,
+                                 const char *root, const char *series) {
+  const char *existing =
+      esp_environment_get(&e->environment, "IDF_PYTHON_ENV_PATH");
+  if (existing && *existing)
+    return esp_resolve(e, esp_expand_user(e, existing), e->options->base);
+  jb_string_t output = {0};
+  const char *path = "";
+  const char *const args[] = {
+      "-c", "import sys; print('%d.%d' % sys.version_info[:2])", NULL};
+  if (esp_storage(e, jb_string_init(&output, jb_heap_allocator())) &&
+      sdk_process(e, python, args, &output)) {
+    const char *version = ESP_TEXT(e, esp_strip(jh_string_span(&output)));
+    if (!*version || strspn(version, "0123456789.") != strlen(version))
+      (void)ESP_FAIL(e, jh_span("invalid ESP-IDF host Python version"));
+    const char *name =
+        ESP_TEXT(e, jh_span("idf"), jh_span(series), jh_span("_py"),
+                 jh_span(version), jh_span("_env"));
+    path = esp_join(e, esp_join(e, root, "python_env"), name);
+  }
+  jb_string_destroy(&output);
+  return path;
+}
+
+static bool sdk_python_pins(jh_esp_t *e, const contract_t *contract,
+                            const char *python, const char *constraints,
+                            bool check) {
+  jb_vector_t versions = {0};
+  const size_t count = jb_vector_size(&contract->python.names);
+  if (!esp_list_init(e, &versions))
+    return false;
+  bool drift = false;
+  if (python_tools(e, python, contract, &versions, !check))
+    for (size_t i = 0; i < count; ++i)
+      drift |= strcmp(esp_at(&versions, i),
+                      esp_at(&contract->python.versions, i)) != 0;
+  jh_list_destroy(&versions);
+  if (!drift || !esp_ok(e))
+    return esp_ok(e);
+  if (!esp_is_file(constraints))
+    return ESP_FAIL(e, jh_span("ESP-IDF Python constraints file is missing: "),
+                    jh_span(constraints));
+  const char *const prefix[] = {"-m",
+                                "pip",
+                                "install",
+                                "--disable-pip-version-check",
+                                "--no-warn-script-location",
+                                "--upgrade",
+                                "--constraint",
+                                constraints};
+  const char **argv = calloc(count + COUNTOF(prefix) + 1, sizeof *argv);
+  if (!esp_storage(e, argv ? HAL_OK : HAL_ENOMEM))
+    return false;
+  memcpy(argv, prefix, sizeof prefix);
+  for (size_t i = 0; i < count && esp_ok(e); ++i) {
+    const char *name = esp_at(&contract->python.names, i);
+    const char *version = esp_at(&contract->python.versions, i);
+    if (!name[0] || !isalnum((unsigned char)name[0]) ||
+        strspn(name, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz01234"
+                     "56789._-") != strlen(name) ||
+        !version[0] || !isalnum((unsigned char)version[0]) ||
+        strspn(version, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz01"
+                        "23456789.+!_-") != strlen(version)) {
+      (void)ESP_FAIL(e, jh_span("invalid ESP-IDF Python tool pin: "),
+                     jh_span(name));
+      break;
+    }
+    argv[COUNTOF(prefix) + i] =
+        ESP_TEXT(e, jh_span(name), jh_span("=="), jh_span(version));
+  }
+  if (esp_ok(e) && sdk_process(e, python, argv, NULL) &&
+      esp_list_init(e, &versions))
+    (void)python_tools(e, python, contract, &versions, false);
+  jh_list_destroy(&versions);
+  free(argv);
+  return esp_ok(e);
+}
+
+hal_status_t jh_esp_setup_tools(const jh_esp_options_t *options, bool check,
+                                jh_failure_t *failure) {
+  jh_esp_t e = {.options = options,
+                .failure = failure,
+                .repo_root = options->root,
+                .idf_dir = options->idf_dir,
+                .log = options->log ? options->log : stderr};
+  jh_esp_pin_t pin = {0};
+  contract_t contract;
+  contract_init(&contract);
+  jb_file_lock_t *lock = NULL;
+  if (!esp_list_init(&e, &e.strings) ||
+      !esp_environment_capture(&e, &e.environment) ||
+      !esp_load_sdk_pin(&e, &pin))
+    goto done;
+  e.idf_version = pin.version;
+  e.idf_commit = pin.ref;
+  e.model.idf_target =
+      ESP_TEXT(&e, ((jb_json_span_t){pin.targets, strcspn(pin.targets, ",")}));
+  if (!load_contract(&e, &contract))
+    goto done;
+  const char *targets = esp_join_list(&e, &contract.targets, ",");
+  if (strcmp(targets, pin.targets) != 0 ||
+      strspn(targets, "abcdefghijklmnopqrstuvwxyz0123456789,") !=
+          strlen(targets)) {
+    (void)ESP_FAIL(
+        &e, jh_span("ESP-IDF target pin disagrees with the reviewed snapshot"));
+    goto done;
+  }
+  const char *tools_json = esp_join(&e, e.idf_dir, "tools/tools.json");
+  char digest[65] = {0};
+  if (!lf_sha256(&e, tools_json, digest) ||
+      strcmp(digest, contract.tools_digest) != 0) {
+    (void)ESP_FAIL(&e, jh_span("ESP-IDF tools/tools.json digest drift"));
+    goto done;
+  }
+  const char *first_dot = strchr(pin.version, '.');
+  const char *patch = first_dot ? strchr(first_dot + 1, '.') : NULL;
+  if (!patch || strspn(pin.version, "0123456789.") != strlen(pin.version)) {
+    (void)ESP_FAIL(&e, jh_span("invalid ESP_IDF_VERSION"));
+    goto done;
+  }
+  const char *series = ESP_TEXT(
+      &e, ((jb_json_span_t){pin.version, (size_t)(patch - pin.version)}));
+  const char *tools_root = sdk_tools_root(&e);
+  (void)esp_environment_set(&e, &e.environment, "IDF_PATH", e.idf_dir);
+  if (esp_environment_get(&e.environment, "PYTHONPYCACHEPREFIX") == NULL)
+    (void)esp_environment_set(&e, &e.environment, "PYTHONPYCACHEPREFIX",
+                              esp_join(&e, e.repo_root, ".build/python-cache"));
+  if (check)
+    (void)esp_environment_set(&e, &e.environment, "PYTHONDONTWRITEBYTECODE",
+                              "1");
+  const char *python = esp_host_python(&e);
+  if (!esp_ok(&e))
+    goto done;
+  if (!check) {
+    hal_status_t status = jb_fs_mkdir(tools_root, true);
+    if (status == HAL_OK)
+      status = jb_file_lock_acquire(
+          esp_join(&e, tools_root, ".jh-esp-setup.lock"), UINT32_MAX,
+          options->canceled, options->cancel_context, &lock);
+    if (status != HAL_OK) {
+      (void)jh_fail_text(failure, status, status == HAL_ECANCELED ? 130 : 3,
+                         "cannot lock ESP-IDF tool directory");
+      goto done;
+    }
+  }
+  const char *venv = sdk_venv_root(&e, python, tools_root, series);
+  (void)esp_environment_set(&e, &e.environment, "IDF_PYTHON_ENV_PATH", venv);
+  const char *idf_tools = esp_join(&e, e.idf_dir, "tools/idf_tools.py");
+  const char *target_arg =
+      ESP_TEXT(&e, jh_span("--targets="), jh_span(targets));
+  const char *const install[] = {idf_tools, "--idf-path", e.idf_dir,
+                                 "install", target_arg,   NULL};
+  const char *const install_python[] = {
+      idf_tools,          "--idf-path", e.idf_dir, "install-python-env",
+      "--features=+core", NULL};
+  const char *const binary_check[] = {idf_tools, "--idf-path", e.idf_dir,
+                                      "check", NULL};
+  const char *const python_check[] = {idf_tools, "--idf-path", e.idf_dir,
+                                      "check-python-dependencies", NULL};
+  if ((!check && (!sdk_process(&e, python, install, NULL) ||
+                  !sdk_process(&e, python, install_python, NULL))) ||
+      !sdk_process(&e, python, binary_check, NULL) ||
+      !sdk_process(&e, python, python_check, NULL))
+    goto done;
+  const char *constraints =
+      esp_join(&e, tools_root,
+               ESP_TEXT(&e, jh_span("espidf.constraints.v"), jh_span(series),
+                        jh_span(".txt")));
+  if (sdk_python_pins(&e, &contract, esp_idf_python(&e), constraints, check))
+    (void)fprintf(e.log, "ESP-IDF tools ready for %s: %s\n", targets,
+                  e.idf_dir);
+done:
+  (void)jb_file_lock_release(&lock);
+  contract_destroy(&contract);
+  jh_list_destroy(&e.environment);
+  jh_list_destroy(&e.strings);
+  return failure->status;
 }

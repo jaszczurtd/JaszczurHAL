@@ -1,0 +1,34 @@
+{
+  "extensions": {
+    "cpp": [".c", ".cc", ".cpp", ".cxx"],
+    "python": [".py"]
+  },
+  "minimumTokens": {
+    "cpp": 100,
+    "python": 50
+  },
+  "roots": {
+    "production": ["src", "tools/jh"],
+    "tests_examples": ["tests", "examples", "tools/jh/tests"],
+    "scripts_python": ["scripts"]
+  },
+  "excludedPathParts": [".build"],
+  "excludedPrefixes": ["tests/hardware/"],
+  "productionExcludedPrefixes": [
+    "tools/jh/tests/",
+    "src/hal/generated/",
+    "src/hal/network/mqtt/PubSubClient/",
+    "src/hal/timers/smart_timers/",
+    "src/hal/network/wireguard/core/"
+  ],
+  "productionExcludedFiles": ["src/utils/unity.c"],
+  "coverage": [
+    {"name": "mock", "prefix": "src/hal/impl/.mock/"},
+    {"name": "rp2040", "prefix": "src/hal/impl/rp2040/"},
+    {"name": "stm32g474", "prefix": "src/hal/impl/stm32g474/"},
+    {"name": "portable-hal", "prefix": "src/hal/", "excludePrefix": "src/hal/impl/"},
+    {"name": "portable-other"},
+    {"name": "tools", "prefix": "tools/"},
+    {"name": "scripts-python", "prefix": "scripts/"}
+  ]
+}
