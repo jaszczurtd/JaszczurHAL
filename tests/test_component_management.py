@@ -214,14 +214,31 @@ require(
     "unused Bash component manager was retained",
 )
 
-stm32_freertos_cmake = (
-    ROOT / "link_libraries/stm32_lib/freertos_stm32g474.cmake"
-).read_text(encoding="utf-8")
+for freertos_backend, root_variable in (
+    ("cmake/freertos_rp.cmake", "JH_ROOT"),
+    ("link_libraries/stm32_lib/freertos_stm32g474.cmake", "JH_REPO_ROOT"),
+):
+    freertos_cmake = (ROOT / freertos_backend).read_text(encoding="utf-8")
+    root_argument = f"${{{root_variable}}}"
+    require(
+        f'include("{root_argument}/cmake/jh_project_config.cmake")' in freertos_cmake
+        and f'jh_verify_freertos_kernel("{root_argument}" "${{JH_FREERTOS_KERNEL_DIR}}")'
+        in freertos_cmake,
+        f"{freertos_backend} must use shared FreeRTOS verification",
+    )
+
+project_config = (ROOT / "cmake/jh_project_config.cmake").read_text(encoding="utf-8")
+freertos_verifier = project_config.partition("function(jh_verify_freertos_kernel ")[2]
+freertos_commands = " ".join(freertos_verifier.partition("endfunction()")[0].split())
 require(
-    '"${Python3_EXECUTABLE}" "${_helper}"' in stm32_freertos_cmake
-    and "scripts/component_manager.py" in stm32_freertos_cmake
-    and "component freertos" in stm32_freertos_cmake,
-    "STM32 FreeRTOS CMake still invokes a host-specific dependency helper",
+    'components ensure --root "${ROOT}" --name freertos '
+    '--component-dir "${DIRECTORY}" --check' in freertos_commands,
+    "shared FreeRTOS verifier must check the selected kernel with jh",
+)
+require(
+    'JH_WITH_INSTALLER=OFF "${Python3_EXECUTABLE}" '
+    '"${ROOT}/scripts/component_manager.py" component freertos --enable' in freertos_commands,
+    "shared FreeRTOS verifier must preserve the Python opt-out path",
 )
 
 for component in (

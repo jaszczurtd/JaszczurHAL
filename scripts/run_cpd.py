@@ -117,6 +117,9 @@ def resolve_pmd(repo_root: Path, override: str = "") -> Path:
         if not candidate.is_file():
             raise CpdError(f"PMD executable is missing: {candidate}")
         return candidate
+    scripts = str(Path(__file__).resolve().parent)
+    if scripts not in sys.path:
+        sys.path.insert(0, scripts)
     from component_manager import ComponentError, host_tool_path
 
     try:

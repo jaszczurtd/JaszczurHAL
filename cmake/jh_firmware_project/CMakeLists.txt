@@ -50,6 +50,12 @@ if(NOT EXISTS "${JH_ROOT}/src/JaszczurHAL.h")
     message(FATAL_ERROR "JaszczurHAL root not found at '${JH_ROOT}'")
 endif()
 
+# Validate an explicit interpreter before passing it on to backend recipes.
+if(Python3_EXECUTABLE)
+    include("${JH_ROOT}/cmake/jh_python.cmake")
+    jh_find_python(Python3_EXECUTABLE)
+endif()
+
 # The project configuration lives only in hal_project_config.h; the channels
 # that used to carry parts of it are refused, not ignored.
 foreach(_jh_removed_input JH_EXTRA_DEFINES JH_PROJECT_SOURCES EXTRA_HAL_DEFINES)
