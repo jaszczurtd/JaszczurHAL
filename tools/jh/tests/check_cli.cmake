@@ -14,6 +14,8 @@ invoke(0 --help)
 if(NOT stdout MATCHES "json inspect" OR NOT stderr STREQUAL "")
   message(FATAL_ERROR "Help is missing or writes to stderr")
 endif()
+contains("${stdout}" "jh release check --root <path> [--tag <name> --release-ref <ref>]"
+  "release check syntax in global help")
 invoke(0 json inspect --help --json)
 status(HAL_OK)
 invoke(0 --version --json)

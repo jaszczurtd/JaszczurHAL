@@ -20,9 +20,9 @@ UART. RP boards can use USB CDC; other targets use their selected
 Run from the repository root:
 
 ```bash
-./scripts/examples_dispatcher.py build \
+./scripts/jh example build --root . \
   --target rp2040 --example 28_serial_commands
-./scripts/examples_dispatcher.py build \
+./scripts/jh example build --root . \
   --target stm32g474 --example 28_serial_commands
 ```
 

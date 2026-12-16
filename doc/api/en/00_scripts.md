@@ -30,7 +30,7 @@ Run commands from the repository root unless a section states otherwise. Use `--
 | Build a linkable library for any target | `scripts/build_link_library.sh --target <id>` | Selects the family runner under `link_libraries/` from the target's build provider and forwards the remaining options. |
 | Build or validate an ESP-IDF project | `scripts/jh esp build --root . --project <dir>` (or `artifacts`) | Resolves the ESP target/board metadata, prepares the pinned SDK on demand, builds or revalidates the project and writes the relocatable multi-image manifest. |
 | Flash an ESP-IDF project | `scripts/jh esp flash --root . --project <dir> --port <port>` | Revalidates the existing build and flashes its images at the manifest offsets. |
-| Build checked-in examples | `scripts/examples_dispatcher.py build --target <target>` | Builds example manifests through `jh compile`. |
+| Build checked-in examples | `scripts/jh example build --root . --target <target>` | Builds example manifests through `jh compile`. |
 | Build native RP parity fixtures manually | `scripts/build_rp_pico_parity_fixtures.sh` | Builds USB multicore and SDLogger probes for all supported native target/runtime combinations. |
 
 <a id="artifact-policy"></a>
@@ -89,7 +89,7 @@ Sets up Debian, Ubuntu, and compatible systems. Re-running the script restores t
 The script uses `sudo` for system packages, `/usr/local/bin`, the udev rule,
 and an explicitly approved firewall change. It downloads tools and
 dependencies, so it requires network access. The focused firewall helper is
-`scripts/configure_ota_firewall.py`; it supports `--check`, explicit
+`scripts/jh ota firewall`; it supports `--check`, explicit
 `--interface` / `--network`, and confirmed or `--yes` provisioning.
 
 ### `scripts/install_host_tools.sh`
@@ -782,7 +782,7 @@ with each variant through `jh compile --assembly`. The `list` command shows
 those as `<target>/<assembly>`. The local selection never narrows either list.
 `jh compile` validates the artifact manifest during each ESP-IDF build.
 
-The `examples-<target>` stages of `runalltests.sh` run `build` for `rp2040`,
+The `examples-<target>` stages of `runalltests.sh` run `jh example build` for `rp2040`,
 `stm32g474`, and `esp32s3`. `list` reports the current matrix, so this page does not keep
 counts. RISC-V WiFi examples remain excluded while RP2350 RISC-V + CYW43 is
 unsupported.
@@ -1054,11 +1054,11 @@ read-only, `--yes` confirms a non-interactive update, and `--settings` supports
 an explicitly selected VS Code profile or a test fixture. `runmefirst.ps1`
 invokes this helper automatically outside `-FirmwareOnly` mode.
 
-### `scripts/configure_ota_firewall.py`
+### `scripts/jh ota firewall`
 
-Calls `jh ota firewall` to inspect and configure persistent inbound access for
-the host-side OTA callback and OTA discovery replies. The shared entrypoint selects
-a Linux or Windows backend, finds the RFC1918 network on the default IPv4
+Inspects and configures persistent inbound access for the host-side OTA
+callback and OTA discovery replies. The command selects a Linux or Windows
+backend, finds the RFC1918 network on the default IPv4
 interface, scopes the rules to that interface and subnet, and defaults to port
 8266. On Linux it allows TCP for the callback and UDP on the same port, where
 host discovery receives replies to its broadcast query. The device answers

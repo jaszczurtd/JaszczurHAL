@@ -105,7 +105,7 @@ require(
     "runmefirst bypasses the central component updater",
 )
 require(
-    "scripts/configure_ota_firewall.py" in runmefirst,
+    '"${SCRIPT_DIR}/scripts/jh" ota firewall' in runmefirst,
     "runmefirst does not prepare the OTA callback firewall",
 )
 require(

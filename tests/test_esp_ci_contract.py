@@ -269,7 +269,7 @@ require("esp32s3" not in gate_function("stage_library") and
 # Every ESP32-S3 example configuration builds in the examples-esp32s3 stage.
 examples = gate_function("stage_examples")
 for fragment in (
-    "scripts/examples_dispatcher.py",
+    '"${JH_EXECUTABLE}" example build --root "${SCRIPT_DIR}"',
     '--target "$1"',
     '"${LOG_ROOT}/jh_examples_$1_build.log"',
 ):

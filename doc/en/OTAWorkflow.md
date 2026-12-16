@@ -681,22 +681,20 @@ confirmation prompt. Re-run the focused helper after changing the LAN,
 interface, or callback port:
 
 ```bash
-python3 scripts/configure_ota_firewall.py
-python3 scripts/configure_ota_firewall.py --check
-python3 scripts/configure_ota_firewall.py --dry-run
-python3 scripts/configure_ota_firewall.py \
+scripts/jh ota firewall
+scripts/jh ota firewall --check
+scripts/jh ota firewall --dry-run
+scripts/jh ota firewall \
   --interface enp7s0 --network 192.168.2.0/24
 ```
 
-Native Windows uses the managed interpreter and the interface alias shown by
+On Windows, use the interface alias shown by
 `Get-NetConnectionProfile`:
 
 ```powershell
-.\.build\windows\venv\Scripts\python.exe `
-  .\scripts\configure_ota_firewall.py --dry-run `
+.\scripts\jh.ps1 ota firewall --dry-run `
   --interface 'Wi-Fi' --network '192.168.2.0/24'
-.\.build\windows\venv\Scripts\python.exe `
-  .\scripts\configure_ota_firewall.py --check `
+.\scripts\jh.ps1 ota firewall --check `
   --interface 'Wi-Fi' --network '192.168.2.0/24'
 ```
 
@@ -850,7 +848,7 @@ If discovery or upload fails, check these in order:
    direct host on multi-interface and routed hosts.
 7. The AP permits device-to-host traffic and the host firewall counter
    increases when the board starts its TCP callback. Re-run
-   `scripts/configure_ota_firewall.py` if the interface or LAN changed.
+   `scripts/jh ota firewall` if the interface or LAN changed.
 8. A repeated authentication failure usually means a password mismatch. A TCP
    accept timeout after successful UDP authentication usually means the
    callback firewall rule or route is wrong.

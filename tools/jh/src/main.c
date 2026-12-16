@@ -221,6 +221,9 @@ static const option_spec_t options[] = {
      "Select pinned Windows tools even when PATH has suitable programs"},
     {"firmware-only", NULL, "Treat editor integrations as optional"},
     {"sources-only", NULL, "Check or prepare the ESP-IDF source checkout only"},
+    {"tag", "<name>", "Release tag to compare with VERSION"},
+    {"release-ref", "<ref>",
+     "Git ref whose history must contain the release tag"},
     {"json", NULL, "Write a versioned JSON result on stdout"},
     {"json-version", "<major>",
      "Require a supported JSON result major version (1)"},
@@ -512,6 +515,10 @@ static const jh_command_spec_t commands[] = {
      "sbom",
      {opt_root, opt_inventory, opt_esp_tools, opt_output, opt_check,
       opt_count}},
+    {"release",
+     "check",
+     "release.check",
+     {opt_root, opt_tag, opt_release_ref, opt_count}},
     {"cpd",
      "scan",
      "cpd.scan",
@@ -646,6 +653,7 @@ static const char workflow_usage[] =
     "       jh example build --root <path> --target <id> [--example <name>]..."
     " [--jobs <count>]\n"
     "       jh sbom --root <path> [--check | --output <path>]\n"
+    "       jh release check --root <path> [--tag <name> --release-ref <ref>]\n"
     "       jh cpd scan --root <path> --tool <pmd> --file <source list>\n"
     "          --output <report> --language <cpp|python> [--minimum-tokens "
     "<count>]\n"
@@ -1031,6 +1039,8 @@ static int dispatch(jh_cli_t *ctx, size_t argc, const char *const *argv) {
     return jh_cli_project_matrix(ctx);
   case cmd_sbom:
     return jh_cli_sbom(ctx);
+  case cmd_release_check:
+    return jh_cli_release(ctx);
   case cmd_cpd_scan:
   case cmd_cpd_inspect:
     return jh_cli_cpd(ctx);

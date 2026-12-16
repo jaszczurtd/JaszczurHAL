@@ -81,7 +81,7 @@ and recovery are documented in
 | `SECURITY.md` | Reporting, triage, severity and maintenance policy. |
 | `scripts/jh sbom` | Native offline SBOM generator. `scripts/generate_sbom.py` provides a compatibility command. |
 | `scripts/sync_generated.py` | Shared refresh and read-only verification runner for all tracked generated artifacts, including the SBOM. |
-| `scripts/check_release_metadata.py` | Release gate for VERSION, SBOM, tag name and mainline ancestry. |
+| `jh release check` | Release gate for VERSION, SBOM, tag name and mainline ancestry. |
 | `scripts/check_vulnerabilities.sh` | Optional scanner wrapper for local vulnerability checks. |
 | `scripts/cve_bin_tool_triage.py` | Turns `security/cve-bin-tool-triage.toml` into the OpenVEX file that the `cve-bin-tool` scan uses. |
 
@@ -233,7 +233,7 @@ Before creating a release tag, verify that `VERSION` and the SBOM project
 version agree:
 
 ```bash
-python3 scripts/check_release_metadata.py
+scripts/jh release check --root .
 ```
 
 Create the release tag only after its commit has been merged into `main`. Tag-triggered CI checks the tag name and verifies that the tagged commit is an ancestor of `origin/main`; it rejects a tag from a divergent release branch. Host CI also runs the complete test suite with ASan/UBSan, the native tests with ThreadSanitizer, and short fuzzing runs for the HTTP, WebSocket, and multipart upload parsers.

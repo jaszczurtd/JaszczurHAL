@@ -21,4 +21,4 @@ bo płytka nie ma tych pinów.
 
 Zastosuj zewnętrzne rezystory podciągające linie I2C. Skompiluj projekt
 zadaniem VS Code albo uruchom z głównego katalogu repozytorium:
-`scripts/examples_dispatcher.py build --target rp2040 --example 19_touch`.
+`scripts/jh example build --root . --target rp2040 --example 19_touch`.

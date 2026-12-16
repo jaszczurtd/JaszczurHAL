@@ -1,8 +1,8 @@
 # third_party/update_components.sh refreshes security/sbom.cdx.json after a
 # successful synchronization, rewriting it only when its content changes, and
 # scripts/install_host_tools.sh, which every Linux CI job runs, keeps the
-# committed SBOM. A fake interpreter stands in for the component manager and
-# the SBOM generator; the paths contain spaces on purpose.
+# committed SBOM. The fixture supplies a component manager interpreter and a
+# separate jh launcher. The paths contain spaces on purpose.
 foreach(_required JH_ROOT WORK_DIR)
     if(NOT DEFINED ${_required})
         message(FATAL_ERROR "${_required} is required")
@@ -15,10 +15,10 @@ find_program(TOUCH touch REQUIRED)
 file(REMOVE_RECURSE "${WORK_DIR}")
 set(repo "${WORK_DIR}/repo")
 set(sbom "${repo}/security/sbom.cdx.json")
-set(log "${WORK_DIR}/python.log")
+set(log "${WORK_DIR}/calls.log")
 set(fake_python "${WORK_DIR}/fake python")
 set(manager "${repo}/scripts/component_manager.py all --repo-root ${repo}")
-set(generator "${repo}/scripts/generate_sbom.py --output ")
+set(generator "${repo}/scripts/jh sbom --root ${repo} --output ")
 set(old_mtime 1000000000)
 
 file(COPY "${JH_ROOT}/third_party/update_components.sh"
@@ -30,21 +30,21 @@ function(write_executable path text)
     file(CHMOD "${path}" PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE)
 endfunction()
 
-# Logs its arguments. The component manager exits with FAKE_MANAGER_STATUS;
-# the SBOM generator writes a fixed SBOM to --output or exits with
-# FAKE_SBOM_STATUS.
+# The interpreter accepts only the component manager.
 write_executable("${fake_python}" [=[#!/bin/sh
 printf '%s\n' "$*" >> "${FAKE_LOG}"
-case "$1" in
-    */scripts/component_manager.py) exit "${FAKE_MANAGER_STATUS}" ;;
-    */scripts/generate_sbom.py)
-        [ "${FAKE_SBOM_STATUS}" -eq 0 ] || exit "${FAKE_SBOM_STATUS}"
-        [ "$2" = --output ] || exit 64
-        printf 'generated\n' > "$3"
-        echo "Wrote $3"
-        ;;
-    *) exit 65 ;;
-esac
+[ "$1" = "${FAKE_REPO}/scripts/component_manager.py" ] || exit 65
+exit "${FAKE_MANAGER_STATUS}"
+]=])
+
+# jh writes a fixed SBOM to --output or exits with FAKE_SBOM_STATUS.
+write_executable("${repo}/scripts/jh" [=[#!/bin/sh
+printf '%s %s\n' "$0" "$*" >> "${FAKE_LOG}"
+[ "$#" -eq 5 ] && [ "$1" = sbom ] && [ "$2" = --root ] &&
+    [ "$3" = "${FAKE_REPO}" ] && [ "$4" = --output ] || exit 64
+[ "${FAKE_SBOM_STATUS}" -eq 0 ] || exit "${FAKE_SBOM_STATUS}"
+printf 'generated\n' > "$5"
+echo "Wrote $5"
 ]=])
 
 # Puts content into the SBOM (or removes it for MISSING) with an old mtime.
@@ -74,6 +74,7 @@ function(run_launcher)
     execute_process(
         COMMAND "${CMAKE_COMMAND}" -E env
             "JH_COMPONENT_PYTHON=${fake_python}"
+            "FAKE_REPO=${repo}"
             "FAKE_LOG=${log}"
             "FAKE_MANAGER_STATUS=${RUN_MANAGER_STATUS}"
             "FAKE_SBOM_STATUS=${RUN_SBOM_STATUS}"

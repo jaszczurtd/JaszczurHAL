@@ -114,7 +114,7 @@ Uruchom `./runmefirst.sh` i zatwierdź jego trwałe reguły OTA ograniczone do
 sieci LAN przed testem sprzętowym. Zweryfikuj reguły bez ich zmiany za pomocą:
 
 ```sh
-python3 scripts/configure_ota_firewall.py --check
+scripts/jh ota firewall --check
 ```
 
 Na natywnym Windowsie najpierw zweryfikuj, że wybrana zaufana sieć LAN ma
@@ -122,8 +122,7 @@ profil połączenia `Private`, a następnie sprawdź dokładny plan reguły bez
 zmieniania hosta:
 
 ```powershell
-.\.build\windows\venv\Scripts\python.exe `
-  .\scripts\configure_ota_firewall.py --dry-run `
+.\scripts\jh.ps1 ota firewall --dry-run `
   --interface 'Wi-Fi' --network '192.168.2.0/24'
 ```
 

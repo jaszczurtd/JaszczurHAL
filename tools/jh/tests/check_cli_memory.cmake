@@ -12,7 +12,7 @@ execute_process(COMMAND "${JH_CTEST}" --test-dir "${JH_BUILD}" -C "${JH_CONFIG}"
   OUTPUT_VARIABLE inventory COMMAND_ERROR_IS_FATAL ANY)
 string(JSON count LENGTH "${inventory}" tests)
 set(required_suites jh_cli jh_features jh_boards jh_library jh_compile jh_schema_compat
-  jh_device_defaults)
+  jh_device_defaults test_release_metadata)
 if(count GREATER 0)
   math(EXPR last "${count} - 1")
   foreach(index RANGE ${last})

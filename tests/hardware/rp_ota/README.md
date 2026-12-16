@@ -110,7 +110,7 @@ and replies to broadcast discovery return to host UDP/8266. Run
 hardware test. Verify the rules without changing them with:
 
 ```sh
-python3 scripts/configure_ota_firewall.py --check
+scripts/jh ota firewall --check
 ```
 
 On native Windows, first verify that the selected trusted LAN has a `Private`
@@ -118,8 +118,7 @@ connection profile, then inspect the exact rule plan without changing the
 host:
 
 ```powershell
-.\.build\windows\venv\Scripts\python.exe `
-  .\scripts\configure_ota_firewall.py --dry-run `
+.\scripts\jh.ps1 ota firewall --dry-run `
   --interface 'Wi-Fi' --network '192.168.2.0/24'
 ```
 

@@ -63,7 +63,7 @@ install_pico_udev_rule
 if [ "${EUID}" -ne 0 ] && command -v sudo >/dev/null 2>&1; then
   sudo -v || true
 fi
-if python3 "${SCRIPT_DIR}/scripts/configure_ota_firewall.py"; then
+if "${SCRIPT_DIR}/scripts/jh" ota firewall; then
   :
 else
   firewall_status=$?

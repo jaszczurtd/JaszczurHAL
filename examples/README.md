@@ -27,7 +27,7 @@ on every target of its project unless the table names the targets. The local `ex
 `runalltests.sh` build every configuration for `rp2040`, `stm32g474`, and
 `esp32s3`. **An available build configuration is not proof that the example
 works on every board.** See each project's README for wiring and hardware test
-coverage. `scripts/examples_dispatcher.py list` shows the assemblies of each
+coverage. `scripts/jh example list --root .` shows the assemblies of each
 project.
 
 | Project | Purpose | Supported targets | Variants |
@@ -134,7 +134,7 @@ to write its other VS Code files.
 
 Add a variant to `JH_PROJECT_VARIANTS` only when the behavior cannot be
 selected while the program runs, and limit it to some targets with `#error`
-in the header. `scripts/examples_dispatcher.py list` shows the resulting
+in the header. `scripts/jh example list --root .` shows the resulting
 configurations; after a change, update the full-matrix and gate
 configuration counts pinned in `tests/test_vscode_native_workflow.py`.
 
@@ -143,15 +143,16 @@ configuration counts pinned in `tests/test_vscode_native_workflow.py`.
 Build all supported configurations for a target:
 
 ```bash
-scripts/examples_dispatcher.py build --target rp2040 --jobs "$(nproc)"
-scripts/examples_dispatcher.py build --target rp2350-arm --jobs "$(nproc)"
-scripts/examples_dispatcher.py build --target rp2350-riscv --jobs "$(nproc)"
-scripts/examples_dispatcher.py build --target esp32s3 --jobs "$(nproc)"
-scripts/examples_dispatcher.py build --target stm32g474 --jobs "$(nproc)"
+scripts/jh example build --root . --target rp2040 --jobs "$(nproc)"
+scripts/jh example build --root . --target rp2350-arm --jobs "$(nproc)"
+scripts/jh example build --root . --target rp2350-riscv --jobs "$(nproc)"
+scripts/jh example build --root . --target esp32s3 --jobs "$(nproc)"
+scripts/jh example build --root . --target stm32g474 --jobs "$(nproc)"
 ```
 
-Add `--compiler-cache` to use the ccache release pinned by jhbase. Prepare it
-with `scripts/ensure_ccache.sh` or the component updater. The quality gate
+To use the ccache release pinned by jhbase from the command line, run
+`scripts/examples_dispatcher.py build --target rp2040 --compiler-cache`.
+Prepare ccache with `scripts/ensure_ccache.sh` or the component updater. The quality gate
 applies the same cache to all CMake builds: host tests and sanitizers, firmware,
 libraries, examples, and CMake builds started by tests. Clean configuration,
 linking and test execution still run. Preprocessor-only probes (`-E`), including
@@ -185,7 +186,7 @@ vscode/entry/jh-vscode build \
 Select projects:
 
 ```bash
-scripts/examples_dispatcher.py build \
+scripts/jh example build --root . \
   --target rp2040 \
   --example 01_core_runtime --example 10_storage
 ```
@@ -202,7 +203,7 @@ List configurations, and refresh the generated VS Code files after changing
 a manifest or a header:
 
 ```bash
-scripts/examples_dispatcher.py list
+scripts/jh example list --root .
 scripts/examples_dispatcher.py generate
 scripts/examples_dispatcher.py check
 ```

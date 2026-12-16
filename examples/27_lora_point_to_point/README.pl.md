@@ -43,9 +43,9 @@ Nie łącz w jednej parze radiowej urządzeń LF i HF.
 Uruchom z głównego katalogu repozytorium:
 
 ```bash
-./scripts/examples_dispatcher.py build \
+./scripts/jh example build --root . \
   --target rp2040 --example 27_lora_point_to_point
-./scripts/examples_dispatcher.py build \
+./scripts/jh example build --root . \
   --target stm32g474 --example 27_lora_point_to_point
 ```
 

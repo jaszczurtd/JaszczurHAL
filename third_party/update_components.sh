@@ -41,7 +41,7 @@ fi
 
 work="$(mktemp -d)"
 trap 'rm -rf "${work}"' EXIT
-if ! "${PYTHON}" "${REPO_ROOT}/scripts/generate_sbom.py" \
+if ! "${REPO_ROOT}/scripts/jh" sbom --root "${REPO_ROOT}" \
         --output "${work}/sbom.cdx.json" >/dev/null; then
     echo "update_components.sh: components are synchronized, but the SBOM refresh failed" >&2
     exit 1

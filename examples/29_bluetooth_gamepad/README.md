@@ -20,11 +20,11 @@ is connected.
 Run from the repository root:
 
 ```bash
-./scripts/examples_dispatcher.py build --target rp2040 \
+./scripts/jh example build --root . --target rp2040 \
   --example 29_bluetooth_gamepad
-./scripts/examples_dispatcher.py build --target rp2350-arm \
+./scripts/jh example build --root . --target rp2350-arm \
   --example 29_bluetooth_gamepad
-./scripts/examples_dispatcher.py build --target stm32g474 \
+./scripts/jh example build --root . --target stm32g474 \
   --example 29_bluetooth_gamepad
 ```
 

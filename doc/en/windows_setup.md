@@ -244,8 +244,7 @@ Common problems and remedies:
   without changing it:
 
   ```powershell
-  .\.build\windows\venv\Scripts\python.exe `
-    .\scripts\configure_ota_firewall.py --check
+  .\scripts\jh.ps1 ota firewall --check
   ```
 
 Device selection, monitor ownership, BOOTSEL safety, and task behavior are

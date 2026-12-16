@@ -19,11 +19,11 @@ odczytywać surowe raporty HID albo skanować BLE podczas pracy gamepada.
 Uruchom z głównego katalogu repozytorium:
 
 ```bash
-./scripts/examples_dispatcher.py build --target rp2040 \
+./scripts/jh example build --root . --target rp2040 \
   --example 29_bluetooth_gamepad
-./scripts/examples_dispatcher.py build --target rp2350-arm \
+./scripts/jh example build --root . --target rp2350-arm \
   --example 29_bluetooth_gamepad
-./scripts/examples_dispatcher.py build --target stm32g474 \
+./scripts/jh example build --root . --target stm32g474 \
   --example 29_bluetooth_gamepad
 ```
 

@@ -163,7 +163,7 @@ if(WIN32)
 endif()
 find_package(Threads REQUIRED)
 add_executable(jh src/main.c src/jh_cli_result.c src/jh_cli_json.c
-  src/jh_cli_repository.c src/jh_cli_features.c src/jh_cli_boards.c
+  src/jh_cli_repository.c src/jh_cli_release.c src/jh_cli_features.c src/jh_cli_boards.c
   src/jh_cli_config.c src/jh_cli_firmware.c src/jh_cli_firmware_write.c src/jh_cli_hardware.c
   src/jh_cli_library.c src/jh_cli_esp.c src/jh_cli_compile.c src/jh_cli_ota.c
   src/jh_cli_serial.c src/jh_cli_bootsel.c src/jh_cli_artifact.c src/jh_cli_examples.c
@@ -410,6 +410,11 @@ if(BUILD_TESTING)
     "-DJH_JHBASE=${_jh_cli_jhbase}" "-DJH_PCRE2=${_jh_regex_source}"
     "-DJH_WORK=${CMAKE_CURRENT_BINARY_DIR}/cli-check #% ż" -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_cli.cmake")
   set_tests_properties(jh_cli PROPERTIES TIMEOUT 120)
+  add_test(NAME test_release_metadata COMMAND "${CMAKE_COMMAND}"
+    "-DJH=$<TARGET_FILE:jh>" "-DJH_HAL_SOURCE=${CMAKE_CURRENT_SOURCE_DIR}/../.."
+    "-DJH_WORK=${CMAKE_CURRENT_BINARY_DIR}/release-check ż"
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_release_metadata.cmake")
+  set_tests_properties(test_release_metadata PROPERTIES LABELS cli TIMEOUT 60)
   if(JH_WITH_INSTALLER)
     add_test(NAME jh_components COMMAND "${CMAKE_COMMAND}" "-DJH=$<TARGET_FILE:jh>"
       "-DJH_WORK=${CMAKE_CURRENT_BINARY_DIR}/components-check"

@@ -1365,6 +1365,12 @@ inputs, launch profiles and settings. Without `--root`, the project's
 `jh ide vscode check` with the same arguments to check for drift.
 `--dry-run --json` returns the three documents without writing files.
 
+`jh release check --root <path>` checks that the project version in
+`security/sbom.cdx.json` matches the single `version=<value>` line in
+`VERSION`. Pass `--tag <name> --release-ref <ref>` together to also check
+that the tag name equals the version and the tag points to a commit in the
+history of the release ref.
+
 `jh sbom --root <path> --check` compares the tracked CycloneDX document with
 the result of the inventory and the pinned dependencies. Omit `--check`
 to refresh the document.

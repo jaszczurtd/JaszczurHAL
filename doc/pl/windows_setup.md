@@ -260,8 +260,7 @@ Typowe problemy i sposoby ich rozwiązania:
   `Private` i sprawdź regułę zapory o ograniczonym zakresie bez jej zmieniania:
 
   ```powershell
-  .\.build\windows\venv\Scripts\python.exe `
-    .\scripts\configure_ota_firewall.py --check
+  .\scripts\jh.ps1 ota firewall --check
   ```
 
 Wybór urządzenia, zarządzanie monitorem, bezpieczeństwo BOOTSEL i działanie

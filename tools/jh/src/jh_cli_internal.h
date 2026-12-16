@@ -147,6 +147,8 @@ typedef enum {
   opt_prefer_managed,
   opt_firmware_only,
   opt_sources_only,
+  opt_tag,
+  opt_release_ref,
   opt_machine,
   opt_json_version,
   opt_help,
@@ -215,6 +217,7 @@ typedef enum {
   cmd_repository_check_message,
   cmd_project_matrix,
   cmd_sbom,
+  cmd_release_check,
   cmd_cpd_scan,
   cmd_cpd_inspect,
   cmd_cpd_gate,
@@ -347,6 +350,7 @@ int jh_cli_compile(jh_cli_t *ctx);
 int jh_cli_examples(jh_cli_t *ctx);
 int jh_cli_project_matrix(jh_cli_t *ctx);
 int jh_cli_sbom(jh_cli_t *ctx);
+int jh_cli_release(jh_cli_t *ctx);
 int jh_cli_cpd(jh_cli_t *ctx);
 int jh_cli_cpd_gate(jh_cli_t *ctx);
 int jh_cli_gate(jh_cli_t *ctx);

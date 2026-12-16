@@ -29,7 +29,7 @@ platformy. Lokalne etapy `examples-<target>` skryptu `runalltests.sh` kompilują
 dla `rp2040`, `stm32g474` i `esp32s3`. **Dostępna konfiguracja kompilacji nie
 oznacza potwierdzenia działania na każdej płytce.** Zakres testów i wymagane
 połączenia opisują README poszczególnych projektów. Montaże każdego projektu
-pokazuje `scripts/examples_dispatcher.py list`.
+pokazuje `scripts/jh example list --root .`.
 
 | Projekt | Co pokazuje przykład | Obsługiwane platformy | Warianty |
 |---|---|---|---|
@@ -138,7 +138,7 @@ i plikiem `hal_project_config.h`. Pozostałe pliki VS Code zapisze
 Wariant dodawaj do `JH_PROJECT_VARIANTS` tylko wtedy, gdy zachowania nie można
 wybrać podczas działania programu. Ograniczenie wariantu do części platform
 zapisz w nagłówku przez `#error`. Wynikowe konfiguracje pokazuje
-`scripts/examples_dispatcher.py list`; po zmianie zaktualizuj liczby
+`scripts/jh example list --root .`; po zmianie zaktualizuj liczby
 konfiguracji pełnej macierzy i bramki zapisane w
 `tests/test_vscode_native_workflow.py`.
 
@@ -147,15 +147,16 @@ konfiguracji pełnej macierzy i bramki zapisane w
 Pełny zestaw obsługiwanych konfiguracji dla wybranej platformy:
 
 ```bash
-scripts/examples_dispatcher.py build --target rp2040 --jobs "$(nproc)"
-scripts/examples_dispatcher.py build --target rp2350-arm --jobs "$(nproc)"
-scripts/examples_dispatcher.py build --target rp2350-riscv --jobs "$(nproc)"
-scripts/examples_dispatcher.py build --target esp32s3 --jobs "$(nproc)"
-scripts/examples_dispatcher.py build --target stm32g474 --jobs "$(nproc)"
+scripts/jh example build --root . --target rp2040 --jobs "$(nproc)"
+scripts/jh example build --root . --target rp2350-arm --jobs "$(nproc)"
+scripts/jh example build --root . --target rp2350-riscv --jobs "$(nproc)"
+scripts/jh example build --root . --target esp32s3 --jobs "$(nproc)"
+scripts/jh example build --root . --target stm32g474 --jobs "$(nproc)"
 ```
 
-Dodaj `--compiler-cache`, aby używać wydania ccache przypiętego w jhbase.
-Przygotuj je przez `scripts/ensure_ccache.sh` lub updater komponentów. Bramka
+Przypiętego w jhbase wydania ccache używa polecenie
+`scripts/examples_dispatcher.py build --target rp2040 --compiler-cache`.
+Przygotuj ccache przez `scripts/ensure_ccache.sh` lub updater komponentów. Bramka
 stosuje wspólny cache do wszystkich buildów CMake: testów hosta i sanitizerów,
 firmware, bibliotek, przykładów oraz buildów uruchamianych wewnątrz testów.
 Nadal wykonuje konfigurację od zera, linkowanie i testy. Sondy samego
@@ -189,7 +190,7 @@ vscode/entry/jh-vscode build \
 Wybrane projekty:
 
 ```bash
-scripts/examples_dispatcher.py build \
+scripts/jh example build --root . \
   --target rp2040 \
   --example 01_core_runtime --example 10_storage
 ```
@@ -206,7 +207,7 @@ Wyświetlenie zestawu konfiguracji i odświeżenie wygenerowanych plików VS Cod
 po zmianie manifestu lub nagłówka:
 
 ```bash
-scripts/examples_dispatcher.py list
+scripts/jh example list --root .
 scripts/examples_dispatcher.py generate
 scripts/examples_dispatcher.py check
 ```

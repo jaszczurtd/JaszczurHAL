@@ -44,9 +44,9 @@ supply ratings appropriate for the loudspeaker.
 Run from the repository root:
 
 ```bash
-./scripts/examples_dispatcher.py build --target rp2040 \
+./scripts/jh example build --root . --target rp2040 \
   --example 30_bluetooth_speaker
-./scripts/examples_dispatcher.py build --target rp2350-arm \
+./scripts/jh example build --root . --target rp2350-arm \
   --example 30_bluetooth_speaker
 
 vscode/entry/jh-vscode build --project examples/30_bluetooth_speaker \

@@ -24,9 +24,9 @@ ich przesyłania.
 Uruchom z głównego katalogu repozytorium:
 
 ```bash
-./scripts/examples_dispatcher.py build --target rp2040 --example 26_ble_stream
-./scripts/examples_dispatcher.py build --target rp2350-arm --example 26_ble_stream
-./scripts/examples_dispatcher.py build --target stm32g474 --example 26_ble_stream
+./scripts/jh example build --root . --target rp2040 --example 26_ble_stream
+./scripts/jh example build --root . --target rp2350-arm --example 26_ble_stream
+./scripts/jh example build --root . --target stm32g474 --example 26_ble_stream
 ```
 
 Dla każdego montażu wybranej platformy skrypt kompiluje wersję podstawową

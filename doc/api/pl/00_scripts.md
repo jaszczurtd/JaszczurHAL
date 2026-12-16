@@ -30,7 +30,7 @@ Uruchamiaj polecenia z katalogu głównego repozytorium, chyba że instrukcja ws
 | Kompilacja biblioteki linkowalnej dla dowolnego targetu | `scripts/build_link_library.sh --target <id>` | Wybiera runner rodziny z `link_libraries/` na podstawie providera builda targetu i przekazuje pozostałe opcje. |
 | Kompilacja lub sprawdzenie projektu ESP-IDF | `scripts/jh esp build --root . --project <dir>` (albo `artifacts`) | Ustala metadane targetu i płytki ESP, w razie potrzeby przygotowuje SDK w wersji wskazanej przez repozytorium, kompiluje albo ponownie sprawdza projekt i zapisuje przenośny manifest zawierający wiele obrazów. |
 | Wgrywanie projektu ESP-IDF | `scripts/jh esp flash --root . --project <dir> --port <port>` | Ponownie sprawdza istniejący build i wgrywa jego obrazy pod adresy z manifestu. |
-| Kompilacja przykładów z repozytorium | `scripts/examples_dispatcher.py build --target <target>` | Kompiluje manifesty przykładów przez `jh compile`. |
+| Kompilacja przykładów z repozytorium | `scripts/jh example build --root . --target <target>` | Kompiluje manifesty przykładów przez `jh compile`. |
 | Ręczna kompilacja testów działania na RP | `scripts/build_rp_pico_parity_fixtures.sh` | Kompiluje testy USB wielordzeniowego i SDLogger dla wszystkich obsługiwanych natywnych kombinacji target/runtime. |
 
 <a id="polityka-artefaktów"></a>
@@ -92,7 +92,7 @@ Przygotowuje środowisko na Debianie, Ubuntu i systemach zgodnych z tymi dystryb
 Skrypt używa `sudo` dla pakietów systemowych, `/usr/local/bin`, reguły udev
 oraz zaakceptowanej przez użytkownika zmiany zapory sieciowej. Pobiera narzędzia i
 zależności, więc wymaga dostępu do sieci. Dedykowany skrypt zapory
-sieciowej to `scripts/configure_ota_firewall.py`; obsługuje `--check`, jawne
+sieciowej to `scripts/jh ota firewall`; obsługuje `--check`, jawne
 `--interface` / `--network`; zmiany wymagają potwierdzenia lub opcji `--yes`.
 
 ### `scripts/install_host_tools.sh`
@@ -827,7 +827,7 @@ z każdym wariantem przez `jh compile --assembly`. Polecenie `list` pokazuje je
 jako `<target>/<assembly>`. Lokalny wybór nie zawęża żadnej z tych list.
 `jh compile` sprawdza manifest artefaktów podczas każdego builda ESP-IDF.
 
-Etapy `examples-<target>` skryptu `runalltests.sh` uruchamiają `build` dla
+Etapy `examples-<target>` skryptu `runalltests.sh` uruchamiają `jh example build` dla
 `rp2040`, `stm32g474` i `esp32s3`. Aktualną macierz pokazuje `list`, dlatego ta strona nie podaje
 liczby konfiguracji. Przykłady RISC-V WiFi pozostają wykluczone, dopóki
 RP2350 RISC-V + CYW43 jest nieobsługiwane.
@@ -1111,12 +1111,11 @@ profilu i zastępuje plik ustawień atomowo. `--check` jest tylko do odczytu,
 jawnie wybrany profil VS Code lub fixture testowy. `runmefirst.ps1` wywołuje
 tego skrypt automatycznie poza trybem `-FirmwareOnly`.
 
-### `scripts/configure_ota_firewall.py`
+### `scripts/jh ota firewall`
 
-Wywołuje `jh ota firewall`, które sprawdza i konfiguruje trwały dostęp
-przychodzący dla
-połączenia zwrotnego OTA i odpowiedzi na wyszukiwanie urządzeń po stronie
-hosta. Współdzielony punkt wejścia wybiera backend Linux lub Windows, znajduje
+Sprawdza i konfiguruje reguły dla połączenia zwrotnego OTA i odpowiedzi na
+wyszukiwanie urządzeń po stronie hosta. Polecenie wybiera backend dla
+Linuksa lub Windows, znajduje
 sieć RFC1918 na domyślnym interfejsie IPv4, zawęża reguły do tego interfejsu i
 podsieci, i domyślnie wybiera port 8266. W Linuksie dopuszcza TCP dla
 połączenia zwrotnego oraz UDP na tym samym porcie, na którym host odbiera

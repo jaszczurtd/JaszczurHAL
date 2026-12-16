@@ -21,9 +21,9 @@ platformach - z wybranego portu `hal_serial`.
 Uruchom z głównego katalogu repozytorium:
 
 ```bash
-./scripts/examples_dispatcher.py build \
+./scripts/jh example build --root . \
   --target rp2040 --example 28_serial_commands
-./scripts/examples_dispatcher.py build \
+./scripts/jh example build --root . \
   --target stm32g474 --example 28_serial_commands
 ```
 

@@ -494,8 +494,8 @@ opisuje `device_tree.json`. Dispatcher przykładów wyświetla i kompiluje każd
 montaż z każdym wariantem:
 
 ```bash
-scripts/examples_dispatcher.py list
-scripts/examples_dispatcher.py build --target rp2040 --example 01_core_runtime
+scripts/jh example list --root .
+scripts/jh example build --root . --target rp2040 --example 01_core_runtime
 ```
 
 Zobacz [przykłady JaszczurHAL](../../examples/README.pl.md).

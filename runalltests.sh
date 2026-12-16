@@ -459,14 +459,14 @@ stage_repository() {
     fi
     info "Checking release metadata..."
     if [[ -n "${JH_RELEASE_TAG:-}" ]]; then
-        python3 scripts/check_release_metadata.py \
+        "${JH_EXECUTABLE}" release check --root "${SCRIPT_DIR}" \
             --tag "${JH_RELEASE_TAG}" --release-ref origin/main
     else
-        python3 scripts/check_release_metadata.py
+        "${JH_EXECUTABLE}" release check --root "${SCRIPT_DIR}"
     fi
     info "Linting the effective feature configuration of every project..."
-    python3 scripts/generate_hal_features.py \
-        --lint --effective --input-root . \
+    "${JH_EXECUTABLE}" feature lint --root "${SCRIPT_DIR}" \
+        --effective --input-root . \
         --resolution-output "${GATE_BUILD_ROOT}/effective-feature-resolution.json"
 }
 
@@ -948,7 +948,7 @@ stage_library() {
 stage_examples() {
     info "Building every $1 example configuration through jh compile..."
     run_logged "${LOG_ROOT}/jh_examples_$1_build.log" \
-        "${SCRIPT_DIR}/scripts/examples_dispatcher.py" build \
+        "${JH_EXECUTABLE}" example build --root "${SCRIPT_DIR}" \
             --target "$1" --jobs "${JOBS}"
 }
 

@@ -1395,6 +1395,11 @@ wskazuje ustawienie `jaszczurhal.root`. `jh ide vscode check` z tymi samymi
 argumentami sprawdza aktualność plików. `--dry-run --json` zwraca trzy
 dokumenty bez zapisu.
 
+`jh release check --root <ścieżka>` sprawdza, czy wersja projektu z
+`security/sbom.cdx.json` odpowiada jedynemu wierszowi `version=<wartość>`
+w pliku `VERSION`. Podaj razem `--tag <nazwa> --release-ref <ref>`, aby
+sprawdzić również nazwę tagu i przynależność jego commita do historii wydania.
+
 `jh sbom --root <ścieżka> --check` porównuje wersjonowany CycloneDX
 z wynikiem zbudowanym z inwentarza i dokładnie określonych wersji zależności. Pomiń
 `--check`, aby odświeżyć dokument.

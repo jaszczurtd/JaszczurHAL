@@ -698,22 +698,20 @@ potwierdzenie. Uruchom skrypt ponownie po zmianie sieci LAN, interfejsu lub
 portu połączenia zwrotnego:
 
 ```bash
-python3 scripts/configure_ota_firewall.py
-python3 scripts/configure_ota_firewall.py --check
-python3 scripts/configure_ota_firewall.py --dry-run
-python3 scripts/configure_ota_firewall.py \
+scripts/jh ota firewall
+scripts/jh ota firewall --check
+scripts/jh ota firewall --dry-run
+scripts/jh ota firewall \
   --interface enp7s0 --network 192.168.2.0/24
 ```
 
-W systemie Windows użyj interpretera Pythona z zarządzanego środowiska oraz
-aliasu interfejsu wyświetlanego przez `Get-NetConnectionProfile`:
+W systemie Windows podaj alias interfejsu wyświetlany przez
+`Get-NetConnectionProfile`.
 
 ```powershell
-.\.build\windows\venv\Scripts\python.exe `
-  .\scripts\configure_ota_firewall.py --dry-run `
+.\scripts\jh.ps1 ota firewall --dry-run `
   --interface 'Wi-Fi' --network '192.168.2.0/24'
-.\.build\windows\venv\Scripts\python.exe `
-  .\scripts\configure_ota_firewall.py --check `
+.\scripts\jh.ps1 ota firewall --check `
   --interface 'Wi-Fi' --network '192.168.2.0/24'
 ```
 
@@ -885,7 +883,7 @@ Jeśli wykrywanie urządzeń lub wgrywanie zawiedzie, sprawdź kolejno:
 7. Punkt dostępowy zezwala na ruch z urządzenia do hosta, a licznik reguły
    zapory hosta rośnie, gdy płytka rozpoczyna połączenie zwrotne TCP. Jeśli
    interfejs lub LAN się zmieniły, uruchom ponownie
-   `scripts/configure_ota_firewall.py`.
+   `scripts/jh ota firewall`.
 8. Powtarzające się błędy uwierzytelniania zwykle oznaczają niezgodność
    hasła. Przekroczenie limitu czasu oczekiwania na zaakceptowanie połączenia
    TCP po udanym uwierzytelnieniu UDP zwykle wskazuje błędną regułę zapory dla

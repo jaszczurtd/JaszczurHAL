@@ -1694,11 +1694,6 @@ add_test(NAME test_documentation_i18n_parity
         ${CMAKE_CURRENT_SOURCE_DIR}/../scripts/check_documentation_i18n_parity.py
         ${CMAKE_CURRENT_SOURCE_DIR}/..
 )
-add_test(NAME test_release_metadata
-    COMMAND ${Python3_EXECUTABLE}
-        ${CMAKE_CURRENT_SOURCE_DIR}/test_release_metadata.py
-        ${CMAKE_CURRENT_SOURCE_DIR}/..
-)
 add_test(NAME test_sbom_inventory
     COMMAND ${Python3_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/test_sbom_inventory.py

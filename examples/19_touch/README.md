@@ -20,5 +20,5 @@ On ESP32-S3-Zero I2C uses GPIO4/GPIO5 rather than GPIO25/GPIO24, because the
 board does not have those pins.
 
 Use external pull-up resistors on the I2C lines. Build with a VS Code task,
-or run `scripts/examples_dispatcher.py build --target rp2040 --example 19_touch`
+or run `scripts/jh example build --root . --target rp2040 --example 19_touch`
 from the repository root.

@@ -73,7 +73,7 @@ instalację, wycofywanie aktualizacji i odzyskiwanie opisano w dokumencie
 | `SECURITY.md` | Zasady zgłaszania, wstępnej oceny, klasyfikacji ważności i utrzymania. |
 | `scripts/jh sbom` | Natywny generator SBOM działający offline. `scripts/generate_sbom.py` udostępnia polecenie zgodności. |
 | `scripts/sync_generated.py` | Wspólny skrypt odświeżający wszystkie generowane artefakty przechowywane w repozytorium, w tym SBOM, i weryfikujący je w trybie tylko do odczytu. |
-| `scripts/check_release_metadata.py` | Kontrola zgodności VERSION, SBOM, nazwy tagu i przynależności commitu do historii głównej gałęzi. |
+| `jh release check` | Kontrola zgodności VERSION, SBOM, nazwy tagu i przynależności commitu do historii głównej gałęzi. |
 | `scripts/check_vulnerabilities.sh` | Opcjonalny skrypt uruchamiający dostępne lokalnie skanery podatności. |
 | `scripts/cve_bin_tool_triage.py` | Zamienia `security/cve-bin-tool-triage.toml` na plik OpenVEX, z którego korzysta skan `cve-bin-tool`. |
 
@@ -224,7 +224,7 @@ Przed utworzeniem tagu wydania sprawdź, czy `VERSION` i wersja projektu w
 SBOM są zgodne:
 
 ```bash
-python3 scripts/check_release_metadata.py
+scripts/jh release check --root .
 ```
 
 Utwórz tag dopiero po włączeniu commitu wydania do `main`. CI uruchamiane przez tag sprawdza jego nazwę oraz to, czy wskazany commit jest przodkiem `origin/main`; odrzuca tag z rozbieżnej gałęzi wydania. CI na hoście uruchamia również pełny zestaw testów z ASan/UBSan, testy natywne z ThreadSanitizerem oraz krótkie testy fuzzingowe parserów HTTP, WebSocket i przesyłania multipart.
