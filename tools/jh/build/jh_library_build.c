@@ -658,11 +658,22 @@ static const char *pico_sdk_dir(build_t *b) {
 static const char *riscv_toolchain_dir(build_t *b) {
   const jh_library_build_options_t *o = b->options;
   const char *toolchain = o->toolchain != NULL ? o->toolchain : "";
-  if (toolchain[0] == '\0')
-    toolchain =
-        environment(b, "JH_RISCV_TOOLCHAIN_DIR",
-                    text(b, JH_PARTS(jh_span(o->root),
-                                     jh_span("/third_party/riscv-toolchain"))));
+  if (toolchain[0] == '\0') {
+    toolchain = environment(b, "JH_RISCV_TOOLCHAIN_DIR", "");
+    if (toolchain[0] == '\0') {
+#ifdef JH_SHARED_TOOLS_DIRECTORY
+      const char *dependencies = environment(b, "JH_DEPENDENCY_ROOT", o->root);
+      const char *tools = environment(
+          b, "JHBASE_TOOLS_ROOT",
+          text(b, JH_PARTS(jh_span(dependencies),
+                           jh_span("/" JH_SHARED_TOOLS_DIRECTORY))));
+      toolchain =
+          text(b, JH_PARTS(jh_span(tools), jh_span("/riscv-toolchain")));
+#else
+      toolchain = "third_party/riscv-toolchain";
+#endif
+    }
+  }
   return rooted(b, toolchain);
 }
 

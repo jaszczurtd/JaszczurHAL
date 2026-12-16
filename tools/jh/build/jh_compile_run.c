@@ -80,6 +80,7 @@ static bool reset_cache(jh_compile_ctx_t *c, jb_json_tree_view_t plan,
     return cc_ok(c);
   const char *cached = plan_text(c, reset, "cachedSource");
   const char *requested = plan_text(c, reset, "requestedSource");
+  const char *requested_toolchain = plan_text(c, reset, "requestedToolchain");
   if (!plan_flag(reset, "allowed"))
     return STEP_FAIL(c,
                      jh_span("refusing to reset stale CMake cache outside "
@@ -87,14 +88,20 @@ static bool reset_cache(jh_compile_ctx_t *c, jb_json_tree_view_t plan,
                      jh_span(build), jh_span("\n       cached source: "),
                      jh_span(cached), jh_span("\n       requested source: "),
                      jh_span(requested));
-  const char *warning =
-      CC_TEXT(c,
-              jh_span("warning: stale CMake cache contract changed; "
-                      "resetting "),
-              jh_span(build), jh_span(" (source "), jh_span(cached),
-              jh_span(" -> "), jh_span(requested), jh_span(", generator "),
-              jh_span(plan_text(c, reset, "cachedGenerator")), jh_span(" -> "),
-              jh_span(plan_text(c, reset, "generator")), jh_span(")"));
+  const char *warning = CC_TEXT(
+      c,
+      jh_span("warning: stale CMake cache contract changed; "
+              "resetting "),
+      jh_span(build), jh_span(" (source "), jh_span(cached), jh_span(" -> "),
+      jh_span(requested), jh_span(", generator "),
+      jh_span(plan_text(c, reset, "cachedGenerator")), jh_span(" -> "),
+      jh_span(plan_text(c, reset, "generator")),
+      jh_span(requested_toolchain[0] != '\0'
+                  ? CC_TEXT(c, jh_span(", RISC-V toolchain "),
+                            jh_span(plan_text(c, reset, "cachedToolchain")),
+                            jh_span(" -> "), jh_span(requested_toolchain))
+                  : ""),
+      jh_span(")"));
   if (!cc_ok(c))
     return false;
   const bool color = color_enabled(c);

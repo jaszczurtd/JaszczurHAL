@@ -33,6 +33,25 @@ const char *jh_code_find(jh_cli_t *ctx, const char *name) {
           ctx, JH_PARTS(jh_string_span(&home), jh_span(name + 1 + length)));
     jb_string_destroy(&home);
   }
+#ifdef _WIN32
+  if (strpbrk(name, "\\/:") == NULL) {
+    jb_string_t path = {0};
+    jh_failure_t failure;
+    jh_failure_init(&failure);
+    const char *program = NULL;
+    if (jh_cli_ok(ctx, jb_string_init(&path, jb_heap_allocator()))) {
+      const hal_status_t status =
+          jh_process_windows_command(name, ctx->base, &path, &failure);
+      if (status == HAL_OK)
+        program = jh_cli_text(ctx, JH_PARTS(jh_string_span(&path)));
+      else if (status == HAL_ENOMEM || status == HAL_EOVERFLOW)
+        (void)jh_cli_ok(ctx, status);
+    }
+    jb_string_destroy(&path);
+    jh_failure_destroy(&failure);
+    return program;
+  }
+#endif
   const char *program = jh_host_program(ctx, name);
   if (code_program(program))
     return program;
@@ -44,24 +63,6 @@ const char *jh_code_find(jh_cli_t *ctx, const char *name) {
           jh_cli_text(ctx, JH_PARTS(jh_span(program), jh_span(extensions[i])));
       if (code_program(candidate))
         return candidate;
-    }
-  }
-  if (strpbrk(name, "\\/:*?") == NULL) {
-    const char *where = jh_host_program(ctx, "where.exe");
-    const char *const args[] = {name, NULL};
-    uint32_t code;
-    const char *line =
-        jh_host_output(ctx, where, ctx->base, args, 10000, &code);
-    while (code == 0 && *line) {
-      const size_t length = strcspn(line, "\r\n");
-      if (length) {
-        const char *candidate =
-            jh_cli_text(ctx, JH_PARTS(((jb_json_span_t){line, length})));
-        if (code_program(candidate))
-          return candidate;
-      }
-      line += length;
-      line += strspn(line, "\r\n");
     }
   }
 #endif

@@ -9,7 +9,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from repo_root import hal_include_args
+from repo_root import hal_include_args, managed_riscv_compiler
 
 ROOT = Path(sys.argv[1]).resolve()
 SOURCE = r'''
@@ -102,7 +102,7 @@ def main():
                              "timer_alarm_owned"):
                 assert any(section in line and f" {function}(" in line
                            for line in table.splitlines()), (target, function, table)
-        riscv = ROOT / "third_party/riscv-toolchain/bin/riscv32-unknown-elf-gcc"
+        riscv = managed_riscv_compiler(ROOT)
         if riscv.exists():
             for language in ("c", "cpp"):
                 obj = work / f"riscv-{language}.o"

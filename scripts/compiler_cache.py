@@ -5,11 +5,9 @@ from __future__ import annotations
 
 import argparse
 from contextlib import redirect_stdout
-import json
 import os
 from pathlib import Path
 import shlex
-import subprocess
 import sys
 
 from codegen_support import atomic_write_text
@@ -20,25 +18,7 @@ def compiler_cache_environment(
     repo_root: Path, label: str, build_environment: dict[str, str] | None = None
 ) -> tuple[Path, dict[str, str]]:
     """Verify the pinned tool and isolate its settings from the caller's cache."""
-    if os.environ.get("JH_WITH_INSTALLER", "").lower() in {"on", "true", "yes", "y", "1"}:
-        from project_config import jh_executable
-
-        command = [jh_executable(), "components", "ensure", "--root", str(repo_root),
-                   "--name", "ccache", "--check", "--json"]
-        result = subprocess.run(command, env=build_environment, capture_output=True,
-                                encoding="utf-8", check=False)
-        if result.returncode != 0:
-            detail = result.stderr.strip() or f"exit status {result.returncode}"
-            raise RuntimeError(
-                f"Native ccache check failed: {detail}. "
-                "Run jh components ensure --root <HAL> --name ccache"
-            )
-        record = json.loads(result.stdout)
-        if not isinstance(record, dict) or not isinstance(record.get("path"), str) or not record["path"]:
-            raise ValueError("Native ccache check did not return an executable path")
-        executable = Path(record["path"])
-    else:
-        executable = component_manager.ensure_ccache(repo_root, verify_only=True)
+    executable = component_manager.host_tool_path(repo_root, "ccache", build_environment)
     if os.name == "nt":
         cache_root = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData/Local")
     else:

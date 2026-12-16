@@ -283,6 +283,10 @@ Główne opcje to:
 | `--clean` | Utwórz od nowa wybrany katalog kompilacji |
 | `-j`, `--jobs N` | Liczba równoległych zadań kompilacji |
 
+Przy przejściu istniejącego buildu RP2350 RISC-V na wspólny toolchain użyj
+`--clean` w skrypcie biblioteki lub nowego katalogu dla bezpośredniego CMake.
+Pico SDK zapisuje ścieżkę kompilatora w wygenerowanym drzewie CMake.
+
 Domyślny katalog wynikowy to `.build/static/<target>/<board>/`. Standardowa kompilacja sprawdza bibliotekę statyczną i komplet kontrolnych plików ELF/BIN/UF2. Opcja `--library-only` ogranicza kontrolę do samej biblioteki:
 
 ```text
@@ -300,7 +304,13 @@ Program kontrolny rdzenia 1 sprawdza symbole punktu wejścia i obsługi wielu rd
 
 ### Bezpośrednie użycie CMake
 
-Skrypt przygotowuje zależności w ustalonych wersjach i przekazuje ustawienia pamięci podręcznej CMake. Przy `HAL_ENABLE_FREERTOS` bezpośrednia konfiguracja CMake uruchamia `scripts/component_manager.py`, aby przygotować lub sprawdzić FreeRTOS-Kernel. Zewnętrzny `JH_FREERTOS_KERNEL_DIR` jest sprawdzany, ale nigdy zastępowany. Po przygotowaniu pozostałych zależności podstawowa konfiguracja RP2040 wygląda tak:
+Skrypt przygotowuje zależności w ustalonych wersjach i przekazuje ustawienia
+pamięci podręcznej CMake. Przy `HAL_ENABLE_FREERTOS` CMake sprawdza
+FreeRTOS-Kernel przez `jh components ensure --check`. Przypięty checkout
+przygotujesz skryptem instalacyjnym lub przez
+`scripts/ensure_freertos_kernel.sh --enable`. We własnym checkoucie
+zainicjuj przypięte podmoduły i wskaż go przez `JH_FREERTOS_KERNEL_DIR`.
+Po przygotowaniu zależności skonfiguruj podstawowy build RP2040:
 
 ```bash
 cmake -S link_libraries/rp_pico_lib -B .build/manual/rp2040-pico \
@@ -391,9 +401,12 @@ cmake --build .build/manual/stm32g474-host --parallel
 
 Bez `CMAKE_TOOLCHAIN_FILE` lub `JH_STM32_HOST_SANITY` konfiguracja kończy się błędem wskazującym obie możliwości. Wygenerowane pliki płytki pozostają w katalogu kompilacji CMake, który musi znajdować się pod `.build`.
 
-Funkcje projektu przekaż przez `EXTRA_HAL_DEFINES` lub `scripts/build_stm32_lib.sh -D ...`. `HAL_ENABLE_FREERTOS` włącza integrację z jądrem w ustalonej wersji. Bezpośrednie wywołanie CMake uruchamia `scripts/component_manager.py`, aby przygotować lub sprawdzić jądro.
-
-Skrypt powłoki wywołuje `scripts/ensure_freertos_kernel.sh` dla `--freertos` lub jawnego `-D HAL_ENABLE_FREERTOS`. Jeżeli funkcję wskazano tylko w `hal_project_config.h`, zależność przygotowuje CMake. Obie ścieżki korzystają z tego samego menedżera. Zewnętrzny `JH_FREERTOS_KERNEL_DIR` jest weryfikowany, ale nigdy zastępowany.
+Funkcje projektu przekaż przez `EXTRA_HAL_DEFINES` lub
+`scripts/build_stm32_lib.sh -D ...`. `HAL_ENABLE_FREERTOS` włącza przypięte
+jądro. Skrypt buildu przygotowuje je dla `--freertos` lub jawnego
+`-D HAL_ENABLE_FREERTOS`. Jeżeli funkcję wybrano w `hal_project_config.h`,
+przed konfiguracją przygotuj zależności skryptem instalacyjnym.
+CMake sprawdza checkout wskazany przez `JH_FREERTOS_KERNEL_DIR`.
 
 Bez systemu operacyjnego wygenerowany punkt wejścia HAL pracuje w pętli kooperacyjnej. Przy FreeRTOS zadaniami zarządza scheduler.
 

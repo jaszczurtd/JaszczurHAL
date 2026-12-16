@@ -53,8 +53,8 @@ entry point.
 | Pico SDK | `pico_sdk_version.conf` | `pico-sdk/` | Native RP2040/RP2350 SDK |
 | ESP-IDF | `esp_idf_version.conf` | `esp-idf/` | Native ESP32-family SDK and tool bootstrap |
 | picotool | `picotool_version.conf` | `picotool/` | Source for the native RP upload/metadata utility |
-| cppcheck | `jhbase/third_party/cppcheck_version.conf` | `cppcheck/` | Source of the static analyzer and MISRA addon used by the cppcheck gates |
-| CMake (oldest supported) | `jhbase/third_party/cmake_minimum_version.conf` | `cmake-minimum/` | Official Kitware release of the minimum every `cmake_minimum_required` declares; the `host` and `library-*` gate stages build with it (Linux) |
+| cppcheck | `jhbase/third_party/cppcheck_version.conf` | `../.build/component-tools/cppcheck/` | Source of the static analyzer and MISRA addon used by the cppcheck gates |
+| CMake (oldest supported) | `jhbase/third_party/cmake_minimum_version.conf` | `../.build/component-tools/cmake-minimum/` | Official Kitware release of the minimum every `cmake_minimum_required` declares; the `host` and `library-*` gate stages build with it (Linux) |
 
 HAL's CMake integration selects `utf8proc/` when `JHBASE_UNICODE=ON`.
 An explicit `JHBASE_UTF8PROC_DIR` overrides that path. Prepare the checkout
@@ -79,6 +79,16 @@ checkout after verification. If the previous checkout predates this record
 or contains local Git objects, its copy stays under
 `third_party/.jh-component-state/`. The installer reports the path and size
 of the copy, along with the command that removes it.
+
+The Linux and Windows setup scripts use `jh components ensure` by default.
+They first prepare jhbase, utf8proc, and PCRE2 so the host CLI can build.
+For on-demand ESP-IDF setup, use `jh esp setup --root <JaszczurHAL>`.
+The shared recipes install cppcheck, PMD, the RISC-V toolchain,
+the minimum CMake, and ccache under `.build/component-tools/`.
+Set `JHBASE_TOOLS_ROOT` to an absolute path in both HAL and standalone jhbase
+to use one installation per tool. Keep that directory outside the managed
+`third_party/jhbase` checkout. Run setup again to populate the new cache
+when upgrading a checkout. `JH_WITH_INSTALLER=OFF` selects the legacy setup.
 
 The native installer's CMake source dependencies are cached by commit under
 `.build/installer-sources/`. Existing CMake build directories can refer to
@@ -186,7 +196,7 @@ snapshot directly; the tool entries are not duplicated in
 ## Built tools and toolchains
 
 PMD 7.26.0, pinned by jhbase's `pmd_version.conf`, is installed from its
-authenticated binary ZIP below `third_party/pmd/`. The component manager verifies the archive digest, complete
+authenticated binary ZIP below `.build/component-tools/pmd/`. The installer verifies the archive digest, complete
 extracted-file manifest, and reported PMD version. A system Java runtime is the
 only host requirement; `runmefirst.sh` installs `default-jre-headless`.
 `config/tooling/cpd.json` defines the source scope and thresholds for
@@ -199,9 +209,8 @@ artifacts and the executable live under:
 .build/tools/picotool/
 ```
 
-cppcheck, pinned by jhbase's `cppcheck_version.conf`, is built the same way
-from `third_party/cppcheck` into
-`.build/tools/cppcheck/`; `bin/` there holds the executable with its `cfg/`,
+cppcheck, pinned by jhbase's `cppcheck_version.conf`, is built into
+`.build/component-tools/cppcheck/`. Its `bin/` holds the executable, `cfg/`,
 `addons/` and `platforms/`. Gates run it through `scripts/cppcheck.sh`, which
 refuses a build that does not match the pin.
 
@@ -209,7 +218,7 @@ The `rp2350-riscv` target uses the prebuilt toolchain pinned by jhbase's
 `riscv_toolchain_version.conf` and installed at:
 
 ```text
-third_party/riscv-toolchain/bin/riscv32-unknown-elf-gcc
+.build/component-tools/riscv-toolchain/bin/riscv32-unknown-elf-gcc
 ```
 
 Its release identity and complete extracted-file manifest are recorded inside

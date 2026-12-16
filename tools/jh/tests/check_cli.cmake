@@ -1465,21 +1465,25 @@ file(WRITE "${extension_root}/config/tooling/vscode_extensions.json"
   [=[{"recommendations":["fixture.one","fixture.two","fixture.three"]}]=])
 set(installed "${extension_root}/installed.txt")
 file(WRITE "${installed}" "FIXTURE.ONE\n")
-set(ENV{JH_TEST_INSTALLED_EXTENSIONS} "${installed}")
 if(CMAKE_HOST_WIN32)
   set(code_tool "${extension_root}/code.cmd")
+  # TYPE expects native separators. Use the path derived by cmd.exe.
   file(WRITE "${code_tool}" [=[@echo off
 if "%1"=="--list-extensions" (
-  type "%JH_TEST_INSTALLED_EXTENSIONS%"
-  exit /b 0
+  if not exist "%~dp0installed.txt" exit 1
+  type "%~dp0installed.txt"
+  if errorlevel 1 exit 1
+  exit 0
 )
 if "%1"=="--install-extension" (
-  >>"%JH_TEST_INSTALLED_EXTENSIONS%" echo %2
-  exit /b 0
+  >>"%~dp0installed.txt" echo %2
+  if errorlevel 1 exit 1
+  exit 0
 )
-exit /b 2
+exit 2
 ]=])
 else()
+  set(ENV{JH_TEST_INSTALLED_EXTENSIONS} "${installed}")
   set(code_tool "${extension_root}/code")
   file(WRITE "${code_tool}" [=[#!/bin/sh
 case "$1" in
@@ -1492,6 +1496,9 @@ esac
 endif()
 set(extensions ide extensions --root "${extension_root}" --code "${code_tool}")
 invoke(1 ${extensions})
+contains("${stdout}" "  fixture.two" "missing second extension")
+contains("${stdout}" "  fixture.three" "missing third extension")
+lacks("${stdout}" "  fixture.one" "first extension is already installed")
 file(WRITE "${extension_root}/answer" "n\n")
 execute_process(COMMAND "${JH}" ${extensions} --install
   WORKING_DIRECTORY "${JH_WORK}/cwd" INPUT_FILE "${extension_root}/answer"
@@ -1511,7 +1518,10 @@ set(ide_saved_path "$ENV{PATH}")
 set(ide_saved_code "$ENV{JH_VSCODE_CODE}")
 unset(ENV{JH_VSCODE_CODE})
 if(CMAKE_HOST_WIN32)
-  set(ENV{PATH} "${extension_root};${ide_saved_path}")
+  set(other_editor "${JH_WORK}/other editor")
+  file(MAKE_DIRECTORY "${other_editor}")
+  file(COPY_FILE "${JH}" "${other_editor}/code.exe")
+  set(ENV{PATH} "${extension_root};${other_editor};${ide_saved_path}")
 else()
   set(ENV{PATH} "${extension_root}:${ide_saved_path}")
 endif()
@@ -1520,6 +1530,9 @@ contains("${stdout}" "All recommended VS Code extensions are installed."
   "code found on PATH")
 set(ENV{PATH} "${ide_saved_path}")
 set(ENV{JH_VSCODE_CODE} "${ide_saved_code}")
+file(REMOVE "${installed}")
+invoke(1 ${extensions})
+contains("${stderr}" "code --list-extensions failed" "unreadable extension fixture")
 unset(ENV{JH_TEST_INSTALLED_EXTENSIONS})
 
 set(ide "${JH_WORK}/IDE workspace")

@@ -492,9 +492,10 @@ if ($RepoRoot.StartsWith('\\')) {
 Prepare-HostSettings
 Ensure-ManagedPython
 
-$UseNativeInstaller = $env:JH_WITH_INSTALLER -match '^(ON|1|TRUE|YES|Y)$'
+$UseNativeInstaller = -not $env:JH_WITH_INSTALLER -or $env:JH_WITH_INSTALLER -match '^(ON|1|TRUE|YES|Y)$'
 if ($UseNativeInstaller) {
     $BootstrapCMake = Find-BootstrapCMake
+    $env:Path = "$(Split-Path -Parent $BootstrapCMake);$env:Path"
     foreach ($component in @('jhbase', 'utf8proc', 'pcre2')) {
         if ($component -eq 'jhbase' -and $env:JH_JHBASE_DIR) { continue }
         $bootstrapSource = @($ComponentManager, 'component', $component, '--repo-root', $RepoRoot)

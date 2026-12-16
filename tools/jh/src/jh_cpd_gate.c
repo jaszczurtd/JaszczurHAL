@@ -6,7 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #ifdef JH_WITH_INSTALLER
-#include "jb_tool_recipes.h"
+#include "jh_component_install.h"
 #endif
 
 typedef struct {
@@ -129,6 +129,7 @@ static bool collect_scope(jh_esp_t *e, cpd_scope_t *scope) {
   return esp_ok(e);
 }
 
+#ifndef JH_WITH_INSTALLER
 static hal_status_t find_scanner(void *user, const char *path,
                                  jb_json_span_t relative, const char *name) {
   (void)relative;
@@ -143,36 +144,25 @@ static hal_status_t find_scanner(void *user, const char *path,
     return HAL_OK;
   return jh_list_push(&collection->scope->files, jh_span(path));
 }
+#endif
 
 static const char *pmd_path(jh_cli_t *ctx, jh_esp_t *e) {
   if (ctx->args.present[opt_tool])
     return jh_cli_path(ctx, ctx->args.values[opt_tool], ctx->base, true);
+#ifdef JH_WITH_INSTALLER
+  const char *jhbase = NULL, *tools = NULL;
+  bool changed = false;
+  if (!jh_component_roots(ctx, e->repo_root, &jhbase, &tools))
+    return "";
+  const char *native =
+      jh_component_shared_tool(ctx, jhbase, tools, NULL, jh_component_host(),
+                               JB_TOOL_PMD, true, &changed);
+  return native == NULL ? "" : native;
+#else
   cpd_scope_t found = {0};
   cpd_collection_t collection = {e, &found};
   const char *path = "";
   const char *directory = esp_join(e, e->repo_root, "third_party/pmd");
-#ifdef JH_WITH_INSTALLER
-  jb_vector_t environment = {0};
-  if (esp_environment_capture(e, &environment)) {
-    const char *dependencies =
-        esp_environment_get(&environment, "JH_DEPENDENCY_ROOT");
-    const char *root = dependencies != NULL && *dependencies != '\0'
-                           ? esp_resolve(e, dependencies, e->options->base)
-                           : e->repo_root;
-    const char *tools = esp_environment_get(&environment, "JHBASE_TOOLS_ROOT");
-    const char *location = tools != NULL && *tools != '\0'
-                               ? esp_resolve(e, tools, e->options->base)
-                               : esp_join(e, root, ".build/component-tools");
-    const char *managed = esp_join(e, location, "pmd");
-    if (esp_is_dir(managed)) {
-      directory = managed;
-      (void)jh_cli_require(
-          ctx, jb_tool_archive_contents(directory, true, jh_cli_canceled), 3,
-          "native PMD installation differs from its manifest");
-    }
-  }
-  jh_list_destroy(&environment);
-#endif
   if (esp_list_init(e, &found.files) &&
       jh_cli_ok(ctx, jh_walk_files(directory, jh_span(""), find_scanner,
                                    &collection, &ctx->failure))) {
@@ -184,6 +174,7 @@ static const char *pmd_path(jh_cli_t *ctx, jh_esp_t *e) {
   }
   jh_list_destroy(&found.files);
   return path;
+#endif
 }
 
 static bool write_sources(jh_esp_t *e, const char *path,

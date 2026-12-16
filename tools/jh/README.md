@@ -1124,7 +1124,9 @@ Pico SDK targets use the Pico SDK of a HAL library build: `JH_PICO_SDK_DIR`,
 else `third_party/pico-sdk`. RP2350 RISC-V takes its compiler from
 `--toolchain-bin` or the managed tools first, then from the RISC-V toolchain
 of a library build: `JH_RISCV_TOOLCHAIN_DIR`, else
-`third_party/riscv-toolchain`. Relative values start at the checkout. Like
+`.build/component-tools/riscv-toolchain` under the dependency root.
+`JHBASE_TOOLS_ROOT` selects the shared tools directory. Relative toolchain
+paths start at the checkout. Like
 the library build, the command checks them with `scripts/ensure_pico_sdk.sh`
 and `scripts/ensure_riscv_toolchain.sh` (on Windows through the component
 manager) before CMake runs.
@@ -1376,20 +1378,21 @@ in order and record durations.
 
 ## Native host-tool installer
 
-Set `JH_WITH_INSTALLER=ON` to enable `jh components ensure` in the launcher.
+The launcher enables `jh components ensure` by default.
+`JH_WITH_INSTALLER=OFF` selects the legacy installation scripts.
 This option requires a jhbase revision with external installer sources and
 the shared tool recipes. The bootstrap prepares the pinned libarchive,
 zlib and curl checkouts outside jhbase. To prepare them separately, run
 `cmake -P cmake/jh_install_dependencies.cmake`. On Linux, install the OpenSSL
 development package (`libssl-dev` on Debian and Ubuntu).
 
-`jh components ensure --root <path> --name <component>` installs or checks Unity,
+`jh components ensure --root <path> --name <component>` installs or checks
 cppcheck, PMD, the RISC-V or Xtensa toolchain, the minimum CMake, or ccache.
 `--check` only verifies the installation. Use `--json` to read the resolved
 path and set `JHBASE_TOOLS_ROOT` to share an installation with jhbase. If the
 variable is unset, HAL uses `.build/component-tools` under its dependency root.
 The same command prepares the Git sources in the HAL catalog, including
-Pico SDK, FreeRTOS and ESP-IDF with their pinned submodules. For Pico SDK,
+Unity, Pico SDK, FreeRTOS and ESP-IDF with their pinned submodules. For Pico SDK,
 FreeRTOS, ESP-IDF and jhbase, `--component-dir <path>` selects a checkout the
 caller manages, and jh only verifies it. Other components are prepared in that
 directory, like `--dir` of `scripts/component_manager.py`. There jh replaces
@@ -1463,7 +1466,7 @@ flash map and delegates device access to the managed programmer.
 
 ## Host setup and standalone utilities
 
-With `JH_WITH_INSTALLER=ON`, `runmefirst.ps1` uses `jh windows tools`
+`runmefirst.ps1` uses `jh windows tools` by default
 to resolve Windows programs, verify or repair the managed archives, and
 publish both tool-state files. The first launch uses an available CMake
 3.22+ or the pinned bootstrap archive. With Visual Studio 2026 and CMake older

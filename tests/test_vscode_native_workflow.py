@@ -15,7 +15,7 @@ import tempfile
 from unittest import mock
 
 
-from repo_root import repo_root  # noqa: E402
+from repo_root import managed_riscv_compiler, repo_root  # noqa: E402
 from source_assertions import unbound_bus_settings  # noqa: E402
 
 ROOT = repo_root(sys.argv, __file__)
@@ -151,7 +151,7 @@ expected = {
     "rp2350-arm": ("pico2", None),
     "rp2350-riscv": (
         "pico2",
-        str(ROOT / "third_party" / "riscv-toolchain"),
+        str(managed_riscv_compiler(ROOT).parents[1]),
     ),
 }
 known_targets = {

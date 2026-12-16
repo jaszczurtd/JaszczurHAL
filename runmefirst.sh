@@ -7,18 +7,6 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-clean_build_artifacts() {
-  if [ ! -d "${SCRIPT_DIR}/.build" ]; then
-    echo "No existing build artifact directories to remove."
-    return
-  fi
-
-  rm -rf -- "${SCRIPT_DIR}/.build"
-  echo "Removed ${SCRIPT_DIR}/.build."
-}
-
-clean_build_artifacts
-
 # ── Why this script needs sudo (shown before the first password prompt) ──────
 cat <<'WHYSUDO'
 

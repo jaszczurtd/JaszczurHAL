@@ -726,8 +726,8 @@ and checks the reported PMD version. A Java runtime is required; Linux
 ### `scripts/ensure_cppcheck.sh`
 
 Builds cppcheck from the tag commit pinned by jhbase in
-`third_party/jhbase/third_party/cppcheck_version.conf`. The source is checked out into
-`third_party/cppcheck` and built in `.build/tools/cppcheck/`; `bin/` there holds
+`third_party/jhbase/third_party/cppcheck_version.conf`. The build is published under
+`.build/component-tools/cppcheck/`. Its `bin/` holds
 the executable together with its `cfg/`, `addons/` and `platforms/`. Analysis
 results and the MISRA addon change between cppcheck releases, so gates use this
 build instead of the distribution package and every host gets the same
@@ -745,7 +745,7 @@ Installs the Raspberry Pi prebuilt `riscv32-unknown-elf` toolchain that
 jhbase pins in `third_party/jhbase/third_party/riscv_toolchain_version.conf`,
 for the native `rp2350-riscv` target. It maps
 the host architecture to the matching release asset, extracts the archive into
-`third_party/riscv-toolchain`, records a component stamp, and verifies the GCC
+`.build/component-tools/riscv-toolchain`, records a component stamp, and verifies the GCC
 major version.
 
 If the executable, content manifest, archive identity, or stamp differs from

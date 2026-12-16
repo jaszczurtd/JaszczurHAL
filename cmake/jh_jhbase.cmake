@@ -19,6 +19,25 @@ function(jh_dependency_root OUT_DIR)
     set(${OUT_DIR} "${_jh_dep_root}" PARENT_SCOPE)
 endfunction()
 
+# Host tools are stored outside the verified jhbase source checkout.
+function(jh_shared_tools_relative OUT_PATH)
+    file(READ "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../config/tooling/managed_components.json"
+        _jh_components)
+    string(JSON _jh_tools GET "${_jh_components}" sharedToolsDirectory)
+    set(${OUT_PATH} "${_jh_tools}" PARENT_SCOPE)
+endfunction()
+
+function(jh_native_installer_enabled OUT_VALUE)
+    if(DEFINED JH_WITH_INSTALLER)
+        set(_jh_native "${JH_WITH_INSTALLER}")
+    elseif(NOT "$ENV{JH_WITH_INSTALLER}" STREQUAL "")
+        set(_jh_native "$ENV{JH_WITH_INSTALLER}")
+    else()
+        set(_jh_native ON)
+    endif()
+    set(${OUT_VALUE} "${_jh_native}" PARENT_SCOPE)
+endfunction()
+
 # jh_jhbase_dir(<out dir> [<out revision>]): the checkout and the revision its
 # package records (the pin, or empty for an external checkout, which then
 # reports its own git HEAD). Stops the configure when the checkout is missing.

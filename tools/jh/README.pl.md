@@ -1156,8 +1156,9 @@ Targety Pico SDK używają tego samego Pico SDK co build biblioteki HAL:
 `JH_PICO_SDK_DIR`, a bez tej zmiennej `third_party/pico-sdk`. RP2350 RISC-V
 szuka kompilatora najpierw w `--toolchain-bin` i w zarządzanych narzędziach,
 a potem w toolchainie RISC-V buildu biblioteki: `JH_RISCV_TOOLCHAIN_DIR`, a bez
-tej zmiennej `third_party/riscv-toolchain`. Ścieżki względne liczą się od
-checkoutu. Tak jak build biblioteki, polecenie sprawdza je przed
+tej zmiennej `.build/component-tools/riscv-toolchain` w katalogu zależności.
+`JHBASE_TOOLS_ROOT` wskazuje wspólny katalog narzędzi. Względne ścieżki
+toolchainu liczą się od checkoutu. Tak jak build biblioteki, polecenie sprawdza je przed
 uruchomieniem CMake skryptami `scripts/ensure_pico_sdk.sh`
 i `scripts/ensure_riscv_toolchain.sh` (na Windows przez menedżer komponentów).
 
@@ -1407,7 +1408,8 @@ bramki i zapisywać czasy ich wykonania.
 
 ## Natywny instalator narzędzi hosta
 
-Ustaw `JH_WITH_INSTALLER=ON`, aby launcher udostępnił `jh components ensure`.
+Launcher domyślnie udostępnia `jh components ensure`. Ustaw
+`JH_WITH_INSTALLER=OFF`, aby użyć poprzednich skryptów instalacji.
 Opcja wymaga rewizji jhbase obsługującej zewnętrzne źródła instalatora
 i wspólne receptury narzędzi. Bootstrap przygotowuje przypięte checkouty
 libarchive, zlib i curl poza jhbase. Możesz też przygotować je osobno przez
@@ -1415,11 +1417,11 @@ libarchive, zlib i curl poza jhbase. Możesz też przygotować je osobno przez
 pakiet deweloperski OpenSSL (`libssl-dev` w Debianie i Ubuntu).
 
 `jh components ensure --root <ścieżka> --name <komponent>` instaluje albo
-sprawdza Unity, cppcheck, PMD, toolchain RISC-V lub Xtensa, minimalny CMake
+sprawdza cppcheck, PMD, toolchain RISC-V lub Xtensa, minimalny CMake
 albo ccache. `--check` tylko sprawdza instalację. `--json` zwraca ścieżkę
 narzędzia. `JHBASE_TOOLS_ROOT` pozwala dzielić instalację z jhbase. Bez tej
 zmiennej HAL używa `.build/component-tools` w katalogu zależności.
-To samo polecenie przygotowuje źródła Git z katalogu HAL, w tym Pico SDK,
+To samo polecenie przygotowuje źródła Git z katalogu HAL, w tym Unity, Pico SDK,
 FreeRTOS i ESP-IDF z przypiętymi podmodułami. Dla Pico SDK, FreeRTOS, ESP-IDF
 i jhbase `--component-dir <ścieżka>` wskazuje checkout, którym zarządza
 wywołujący, a jh tylko go sprawdza. Pozostałe komponenty jh przygotowuje w tym
@@ -1495,7 +1497,7 @@ i zleca odczyt urządzenia zarządzanemu programatorowi.
 
 ## Setup hosta i narzędzia pomocnicze
 
-Przy `JH_WITH_INSTALLER=ON` skrypt `runmefirst.ps1` używa
+Skrypt `runmefirst.ps1` domyślnie używa
 `jh windows tools` do wyboru programów Windows, kontroli lub naprawy
 zarządzanych archiwów oraz zapisu obu plików stanu. Pierwsze uruchomienie
 używa dostępnego CMake 3.22+ albo przypiętego archiwum startowego.

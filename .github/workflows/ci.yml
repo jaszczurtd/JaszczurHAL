@@ -41,11 +41,13 @@ jobs:
           path: C:\jh\tools
           key: windows-tools-${{ hashFiles('third_party/windows_tools_version.conf', 'third_party/jhbase_version.conf', 'third_party/windows_requirements.txt') }}
 
-      - name: Cache pinned ccache binary
+      - name: Cache shared installer dependencies and tools
         uses: actions/cache@v5
         with:
-          path: third_party/ccache
-          key: ccache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('third_party/jhbase_version.conf', 'scripts/component_manager.py') }}
+          path: |
+            .build/installer-sources
+            .build/component-tools
+          key: shared-tools-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('third_party/jhbase_version.conf', 'config/tooling/managed_components.json') }}
 
       - name: Prepare native Windows environment
         shell: powershell
@@ -398,11 +400,13 @@ jobs:
           path: C:\jh\tools
           key: windows-tools-${{ hashFiles('third_party/windows_tools_version.conf', 'third_party/jhbase_version.conf', 'third_party/windows_requirements.txt') }}
 
-      - name: Cache pinned ccache binary
+      - name: Cache shared installer dependencies and tools
         uses: actions/cache@v5
         with:
-          path: third_party/ccache
-          key: ccache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('third_party/jhbase_version.conf', 'scripts/component_manager.py') }}
+          path: |
+            .build/installer-sources
+            .build/component-tools
+          key: shared-tools-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('third_party/jhbase_version.conf', 'config/tooling/managed_components.json') }}
 
       - name: Prepare native Windows environment
         shell: powershell
@@ -510,19 +514,13 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Cache pinned ccache binary
-        uses: actions/cache@v5
-        with:
-          path: third_party/ccache
-          key: ccache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('third_party/jhbase_version.conf', 'scripts/component_manager.py') }}
-
-      - name: Cache pinned cppcheck build
+      - name: Cache shared installer dependencies and tools
         uses: actions/cache@v5
         with:
           path: |
-            third_party/cppcheck
-            .build/tools/cppcheck
-          key: cppcheck-${{ runner.os }}-${{ hashFiles('third_party/jhbase_version.conf', 'scripts/component_manager.py') }}
+            .build/installer-sources
+            .build/component-tools
+          key: shared-tools-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('third_party/jhbase_version.conf', 'config/tooling/managed_components.json') }}
 
       - name: Cache pinned ESP-IDF SDK and tools
         uses: actions/cache@v5
@@ -649,19 +647,13 @@ jobs:
     steps:
       - uses: actions/checkout@v6
 
-      - name: Cache pinned ccache binary
-        uses: actions/cache@v5
-        with:
-          path: third_party/ccache
-          key: ccache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('third_party/jhbase_version.conf', 'scripts/component_manager.py') }}
-
-      - name: Cache pinned cppcheck build
+      - name: Cache shared installer dependencies and tools
         uses: actions/cache@v5
         with:
           path: |
-            third_party/cppcheck
-            .build/tools/cppcheck
-          key: cppcheck-${{ runner.os }}-${{ hashFiles('third_party/jhbase_version.conf', 'scripts/component_manager.py') }}
+            .build/installer-sources
+            .build/component-tools
+          key: shared-tools-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('third_party/jhbase_version.conf', 'config/tooling/managed_components.json') }}
 
       - name: Install host tools and pinned components
         run: ./scripts/install_host_tools.sh

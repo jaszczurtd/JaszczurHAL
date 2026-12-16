@@ -21,7 +21,7 @@ import tempfile
 import textwrap
 import unittest
 
-from repo_root import repo_root  # noqa: E402
+from repo_root import managed_riscv_compiler, repo_root  # noqa: E402
 
 ROOT = repo_root(sys.argv, __file__)
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -33,7 +33,7 @@ SUPPORT_MODULE = ROOT / "cmake" / "jh_rp_sdk_support.cmake"
 FLASH_MEMORY = Path("src/rp2_common/pico_standard_link/script_include/memory_flash.incl")
 MANAGED_PICOTOOL = ROOT / ".build" / "tools" / "picotool" / "picotool"
 SDK_RISCV_TOOLCHAIN = ROOT / "third_party/pico-sdk/cmake/preload/toolchains/pico_riscv_gcc.cmake"
-MANAGED_RISCV = ROOT / "third_party" / "riscv-toolchain"
+MANAGED_RISCV = managed_riscv_compiler(ROOT)
 
 PROBE = textwrap.dedent(
     """\
@@ -331,14 +331,14 @@ class RpSdkSupportTests(unittest.TestCase):
         self.assertIn(pin["RISCV_TOOLCHAIN_TRIPLE"], triples)
 
     @unittest.skipUnless(
-        SDK_RISCV_TOOLCHAIN.is_file() and MANAGED_RISCV.is_dir(),
+        SDK_RISCV_TOOLCHAIN.is_file() and MANAGED_RISCV.is_file(),
         "pinned Pico SDK or managed RISC-V toolchain is not present",
     )
     def test_riscv_toolchain_pinned_in_jhbase_takes_the_sdk_zcmp_flags(self) -> None:
         # The SDK uses the first flag set whose probe compiles; without Zcmp
         # support it would quietly fall back to the plain rv32imac set.
         pin = component_manager.supplied_pin(ROOT, "riscv-toolchain")[0]
-        gcc = MANAGED_RISCV / "bin" / f"{pin['RISCV_TOOLCHAIN_TRIPLE']}-gcc"
+        gcc = MANAGED_RISCV.with_name(f"{pin['RISCV_TOOLCHAIN_TRIPLE']}-gcc{MANAGED_RISCV.suffix}")
         version = subprocess.run(
             [str(gcc), "-dumpversion"], capture_output=True, text=True, check=True
         ).stdout.strip()

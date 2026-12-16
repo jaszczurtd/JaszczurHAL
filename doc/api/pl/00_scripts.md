@@ -769,8 +769,8 @@ graficznego.
 ### `scripts/ensure_cppcheck.sh`
 
 Buduje cppcheck z commita tagu przypiętego przez jhbase w
-`third_party/jhbase/third_party/cppcheck_version.conf`. Źródła trafiają do `third_party/cppcheck`,
-a build do `.build/tools/cppcheck/`; jego `bin/` zawiera plik wykonywalny razem
+`third_party/jhbase/third_party/cppcheck_version.conf`. Build trafia do
+`.build/component-tools/cppcheck/`. Jego `bin/` zawiera plik wykonywalny razem
 z `cfg/`, `addons/` i `platforms/`. Wyniki analizy i addon MISRA zmieniają się
 między wydaniami cppcheck, dlatego bramki używają tego builda zamiast pakietu
 z dystrybucji i na każdym hoście dają te same wyniki.
@@ -788,7 +788,7 @@ w wersji, którą jhbase wskazuje w
 `third_party/jhbase/third_party/riscv_toolchain_version.conf`, dla natywnego
 targetu `rp2350-riscv`. Dobiera archiwum
 wydania do architektury hosta i rozpakowuje je do
-`third_party/riscv-toolchain`, zapisuje stempel komponentu oraz weryfikuje
+`.build/component-tools/riscv-toolchain`, zapisuje stempel komponentu oraz weryfikuje
 główną wersję GCC.
 
 Jeśli plik wykonywalny, manifest zawartości, tożsamość archiwum lub stempel

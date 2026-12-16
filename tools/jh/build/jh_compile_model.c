@@ -452,9 +452,26 @@ static jb_json_tree_t *target_view(jh_compile_ctx_t *c,
     cc_set_text(c, cache, "PICO_SDK_PATH", "${jhRoot}/third_party/pico-sdk");
     if (jh_span_equal(
             jh_build_descriptor_text(target->root, "architecture", "isa"),
-            jh_span("riscv32")))
-      cc_set_text(c, cache, "PICO_TOOLCHAIN_PATH",
-                  "${jhRoot}/third_party/riscv-toolchain");
+            jh_span("riscv32"))) {
+      const char *path = "${jhRoot}/third_party/riscv-toolchain";
+#ifdef JH_SHARED_TOOLS_DIRECTORY
+      const char *override = cc_environment(c, "JH_RISCV_TOOLCHAIN_DIR");
+      const char *tools = cc_environment(c, "JHBASE_TOOLS_ROOT");
+      const char *dependencies = cc_environment(c, "JH_DEPENDENCY_ROOT");
+      if (tools == NULL || tools[0] == '\0')
+        tools = cc_path_join(c,
+                             dependencies != NULL && dependencies[0] != '\0'
+                                 ? esp_resolve(&c->e, dependencies, c->base)
+                                 : c->root,
+                             JH_SHARED_TOOLS_DIRECTORY);
+      else
+        tools = esp_resolve(&c->e, tools, c->base);
+      path = override != NULL && override[0] != '\0'
+                 ? esp_resolve(&c->e, override, c->root)
+                 : cc_path_join(c, tools, "riscv-toolchain");
+#endif
+      cc_set_text(c, cache, "PICO_TOOLCHAIN_PATH", path);
+    }
     cc_set_text(c, upload, "strategy", "uf2");
   } else if (strcmp(provider, "jh-stm32-baremetal") == 0) {
     cc_set_text(c, cache, "JH_TARGET", id);

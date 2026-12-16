@@ -40,11 +40,9 @@ COMMANDS=(
 )
 PYTHON_MODULES=(serial yaml)
 
-INSTALLER_REQUESTED=0
 case "${JH_WITH_INSTALLER:-}" in
-    [Oo][Nn]|[Tt][Rr][Uu][Ee]|[Yy]|[Yy][Ee][Ss]|1)
+    ""|[Oo][Nn]|[Tt][Rr][Uu][Ee]|[Yy]|[Yy][Ee][Ss]|1)
         PACKAGES+=(libssl-dev)
-        INSTALLER_REQUESTED=1
         ;;
 esac
 
@@ -188,26 +186,6 @@ sudo apt-get update
 sudo apt-get install -y "${PACKAGES[@]}"
 install_osv_scanner
 install_cve_bin_tool
-if [[ "${INSTALLER_REQUESTED}" -eq 1 ]]; then
-    # These three checkouts are inputs of the host tool itself.
-    for component in jhbase utf8proc pcre2; do
-        if [[ "$component" == jhbase && -n "${JH_JHBASE_DIR:-}" ]]; then
-            continue
-        fi
-        "${JH_COMPONENT_PYTHON:-python3}" "${SCRIPT_DIR}/component_manager.py" \
-            component "$component" --repo-root "${REPO_ROOT}"
-    done
-    jh_result="$(mktemp)"
-    trap 'rm -f -- "${jh_result}"' EXIT
-    cmake "-DJH_ROOT=${REPO_ROOT}" "-DJH_RESULT_FILE=${jh_result}" \
-        -P "${SCRIPT_DIR}/jh_bootstrap.cmake"
-    JH_COMPONENT_EXECUTABLE="$(head -n 1 "${jh_result}")"
-    JH_COMPONENT_EXECUTABLE_ROOT="${REPO_ROOT}"
-    export JH_COMPONENT_EXECUTABLE JH_COMPONENT_EXECUTABLE_ROOT
-    for tool in pmd ccache; do
-        "${JH_COMPONENT_EXECUTABLE}" components ensure --root "${REPO_ROOT}" --name "$tool"
-    done
-fi
 # CI checks the committed SBOM; refreshing it here would hide a stale one.
 "${REPO_ROOT}/third_party/update_components.sh" --no-sbom
 check_tools

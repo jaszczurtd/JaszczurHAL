@@ -172,13 +172,11 @@ done
 # reused: checked out again and cleaned of everything but the pinned
 # components and built tools. Git
 # components are copied from this tree with rsync, as real directories like
-# in CI; before any stage runs, whichever were selected, the checkout's
-# component verification rejects a local edit in them, submodules included.
-# Archive tools (PMD, the RISC-V toolchain) are installed in the checkout from
-# their pinned archives instead of copied, once, and kept.
+# in CI. The selected commit prepares and verifies its own pinned dependencies.
 run_on_commit() {
     local sha worktree entry
-    local git_components=() archive_components=() excludes=(-e /.build/tools)
+    local git_components=() archive_components=()
+    local excludes=(-e /.build/tools -e /.build/component-tools -e /.build/installer-sources)
     sha="$(git rev-parse --verify "${COMMIT_REV}^{commit}")"
     # One checkout per repository copy.
     worktree="${COMMIT_GATE_ROOT}/$(printf '%s' "${SCRIPT_DIR}" | sha256sum | cut -c1-12)"
@@ -212,12 +210,16 @@ run_on_commit() {
         mkdir -p "${worktree}/${entry}"
         rsync -a --delete "${SCRIPT_DIR}/${entry}/" "${worktree}/${entry}/"
     done
-    for entry in "${archive_components[@]}"; do
-        python3 "${worktree}/scripts/component_manager.py" component "${entry}" \
-            --enable --repo-root "${worktree}"
-    done
-    "${worktree}/scripts/ensure_cppcheck.sh"
-    "${worktree}/scripts/ensure_picotool.sh" --enable
+    if grep -q -- '--no-sbom' "${worktree}/third_party/update_components.sh"; then
+        "${worktree}/third_party/update_components.sh" --no-sbom
+    else
+        for entry in "${archive_components[@]}"; do
+            python3 "${worktree}/scripts/component_manager.py" component "${entry}" \
+                --enable --repo-root "${worktree}"
+        done
+        "${worktree}/scripts/ensure_cppcheck.sh"
+        "${worktree}/scripts/ensure_picotool.sh" --enable
+    fi
     # Whatever stages run, they build only from the pinned components: the
     # copies must be clean, submodules included, before any stage starts.
     info "Verifying the pinned components in ${worktree}..."
@@ -303,31 +305,28 @@ STM32_HOST_BUILD="${GATE_BUILD_ROOT}/stm32-host"
 STM32_ARM_BUILD="${GATE_BUILD_ROOT}/stm32-target"
 STM32_TOOLCHAIN="${SCRIPT_DIR}/link_libraries/stm32_lib/toolchain_stm32g474.cmake"
 
-# ensure_cmake_build BUILD CONFIGURE_ARGS...: configure BUILD the first time,
-# then build it. Stages that share a build call this, so a full run builds it
-# once and a stage run alone still gets it.
-# The oldest CMake every cmake_minimum_required declares (jhbase pin,
-# third_party/cmake-minimum): the host build and the library-* stages run
-# with it; the other stages keep the system CMake.
-cmake_minimum_python() {
-    python3 - "${SCRIPT_DIR}" "$1" <<'PY'
+# The minimum CMake version comes from the same pin as the gate binary.
+cmake_minimum_version() {
+    python3 - "${SCRIPT_DIR}" <<'PY'
 import sys
 from pathlib import Path
 root = Path(sys.argv[1])
 sys.path.insert(0, str(root / "scripts"))
 import component_manager
-if sys.argv[2] == "bin":
-    print(component_manager.cmake_minimum_bin(root))
-else:
-    pin = component_manager.supplied_pin(root, "cmake-minimum")[0]
-    print(pin["CMAKE_MINIMUM_VERSION"].rsplit(".", 1)[0])
+pin = component_manager.supplied_pin(root, "cmake-minimum")[0]
+print(pin["CMAKE_MINIMUM_VERSION"].rsplit(".", 1)[0])
 PY
+}
+
+host_tool_path() {
+    python3 "${SCRIPT_DIR}/scripts/component_manager.py" tool-path "$1" --repo-root "${SCRIPT_DIR}"
 }
 
 # with_minimum_cmake COMMAND...: run COMMAND with the oldest CMake first in PATH.
 with_minimum_cmake() {
     local bin
-    bin="$(cmake_minimum_python bin)"
+    bin="$(host_tool_path cmake-minimum)" || return
+    bin="$(dirname "${bin}")"
     if [[ ! -x "${bin}/cmake" ]]; then
         fail "The oldest supported CMake is missing at ${bin}; run third_party/update_components.sh"
         exit 1
@@ -338,7 +337,7 @@ with_minimum_cmake() {
 # Every cmake_minimum_required in the repository declares the pinned minimum.
 check_cmake_minimum_declarations() {
     local minimum declared
-    minimum="$(cmake_minimum_python minimum)"
+    minimum="$(cmake_minimum_version)"
     declared="$(git -C "${SCRIPT_DIR}" grep -h -o -E 'cmake_minimum_required\(VERSION [0-9.]+' \
         | sed 's/.* //' | sort -u)"
     if [[ "${declared}" != "${minimum}" ]]; then
@@ -381,7 +380,8 @@ check_rp_ram_paths() {
     case "${target}" in
         rp2040) atomics="all" ;;
         rp2350-riscv)
-            tools="${SCRIPT_DIR}/third_party/riscv-toolchain/bin/riscv32-unknown-elf-"
+            tools="$(host_tool_path riscv-toolchain)" || return
+            tools="$(dirname "${tools}")/riscv32-unknown-elf-"
             ;;
     esac
     python3 "${SCRIPT_DIR}/scripts/check_rp_ram_paths.py" "${elf}" \

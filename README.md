@@ -190,6 +190,9 @@ require Python; the target SDK, startup code, and linker setup are still needed.
 Install dependencies with `./runmefirst.sh` on Linux or `./runmefirst.ps1`
 in PowerShell on Windows. Follow the [Windows setup guide](doc/en/windows_setup.md)
 for its supported build and debugging workflows.
+Both setup scripts use the native `jh` installer by default. Share its host
+tool cache with standalone jhbase by pointing `JHBASE_TOOLS_ROOT` at the
+same absolute directory in both checkouts. See the [dependency setup guide](third_party/README.md).
 
 The complete quality gate runs on Linux:
 

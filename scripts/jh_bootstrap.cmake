@@ -5,7 +5,7 @@ cmake_minimum_required(VERSION 3.22)
 #   cmake -DJH_ROOT=<checkout> [-DJH_RESULT_FILE=<file>] [-DJH_ARCH=x64|x86]
 #         [-DJH_OUTPUT_ROOT=<dir>] [-DJH_GENERATOR=<name>] [-DJH_JOBS=<n>]
 #         [-DJH_BUILD_TYPE=<config>] [-DJH_VERIFY_ONLY=ON]
-#         [-DJH_KEPT_RESULTS=<n>] [-DJH_WITH_INSTALLER=ON]
+#         [-DJH_KEPT_RESULTS=<n>] [-DJH_WITH_INSTALLER=OFF]
 #         -P scripts/jh_bootstrap.cmake
 #
 # JH_VERIFY_ONLY returns a published executable built from exactly these
@@ -50,8 +50,8 @@ cmake_minimum_required(VERSION 3.22)
 # environment of that installation's vcvarsall.bat, so Ninja must be in PATH
 # or come with the installation. The managed checkouts come from
 # scripts/ensure_jhbase.sh, scripts/ensure_utf8proc.sh and
-# scripts/ensure_pcre2.sh. JH_WITH_INSTALLER (also an environment variable)
-# adds the native installer and prepares its pinned sources before configure.
+# scripts/ensure_pcre2.sh. Bootstrap includes the native installer and
+# prepares its pinned sources unless JH_WITH_INSTALLER is OFF.
 
 function(jh_fail message)
   message(FATAL_ERROR "[jh-bootstrap] ${message}")
@@ -274,8 +274,11 @@ endif()
 if(NOT DEFINED JH_ARCH OR JH_ARCH STREQUAL "")
   set(JH_ARCH x64)
 endif()
-if(NOT DEFINED JH_WITH_INSTALLER)
+if(NOT DEFINED JH_WITH_INSTALLER AND NOT "$ENV{JH_WITH_INSTALLER}" STREQUAL "")
   set(JH_WITH_INSTALLER "$ENV{JH_WITH_INSTALLER}")
+endif()
+if(NOT DEFINED JH_WITH_INSTALLER)
+  set(JH_WITH_INSTALLER ON)
 endif()
 if(NOT DEFINED JH_KEPT_RESULTS OR JH_KEPT_RESULTS STREQUAL "")
   set(JH_KEPT_RESULTS 8)

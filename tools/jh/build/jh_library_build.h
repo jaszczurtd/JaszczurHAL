@@ -72,7 +72,7 @@ hal_status_t jh_library_pico_sdk(const jh_library_build_options_t *options,
 
 /** The RISC-V toolchain root of a Pico SDK library build for a RISC-V
  * target: options->toolchain, else JH_RISCV_TOOLCHAIN_DIR, else
- * <root>/third_party/riscv-toolchain; a relative path starts at the
+ * the managed tools directory; a relative path starts at the
  * checkout. With prepare, scripts/ensure_riscv_toolchain.sh installs or
  * checks it. Reads options and out as jh_library_pico_sdk does, with
  * toolchain in place of sdk_dir. */

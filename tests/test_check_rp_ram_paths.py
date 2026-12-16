@@ -14,6 +14,8 @@ import sys
 import tempfile
 from pathlib import Path
 
+from repo_root import managed_riscv_compiler
+
 ROOT = Path(sys.argv[1]).resolve()
 CHECK = ROOT / "scripts/check_rp_ram_paths.py"
 
@@ -268,7 +270,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="jh-rp-ram-listing-") as directory:
         listing_cases(Path(directory))
     arm = tools("arm-none-eabi-")
-    riscv = tools(str(ROOT / "third_party/riscv-toolchain/bin/riscv32-unknown-elf-"))
+    riscv = tools(str(managed_riscv_compiler(ROOT).with_name("riscv32-unknown-elf-")))
     if arm is None and riscv is None:
         print("RP RAM path check: listings PASS; images SKIP (no ARM or RISC-V toolchain)")
         return

@@ -72,7 +72,23 @@ static const char *selected_root(jh_cli_t *ctx, const char *env,
   return result;
 }
 
-static jb_tool_host_t native_host(void) {
+bool jh_component_roots(jh_cli_t *ctx, const char *root, const char **jhbase,
+                        const char **tools) {
+  const char *dependencies = selected_root(ctx, "JH_DEPENDENCY_ROOT", root);
+  jh_component_field_t pin = {"JHBASE_DIR", NULL};
+  if (!jh_component_read_pin(
+          ctx, jh_cli_path(ctx, "third_party/jhbase_version.conf", root, false),
+          &pin, 1))
+    return false;
+  *jhbase = selected_root(ctx, "JH_JHBASE_DIR",
+                          jh_cli_path(ctx, pin.value, dependencies, false));
+  *tools = selected_root(
+      ctx, "JHBASE_TOOLS_ROOT",
+      jh_cli_path(ctx, JH_SHARED_TOOLS_DIRECTORY, dependencies, false));
+  return ctx->failure.status == HAL_OK;
+}
+
+jb_tool_host_t jh_component_host(void) {
 #ifdef _WIN32
   SYSTEM_INFO system;
   GetNativeSystemInfo(&system);
@@ -552,7 +568,7 @@ static hal_status_t tool_ready(void *context, const char *path, bool changed) {
 const char *jh_component_shared_tool(jh_cli_t *ctx, const char *jhbase,
                                      const char *tools, const char *cmake,
                                      jb_tool_host_t host, jb_tool_id_t id,
-                                     bool *changed) {
+                                     bool check, bool *changed) {
   const char *git = required_program(ctx, opt_git, "git");
   if (!cmake || ctx->args.present[opt_cmake])
     cmake = required_program(ctx, opt_cmake, "cmake");
@@ -572,7 +588,7 @@ const char *jh_component_shared_tool(jh_cli_t *ctx, const char *jhbase,
                                      .cmd = cmd,
                                      .jobs = jh_cli_size(ctx, jobs),
                                      .host = host,
-                                     .check = ctx->args.present[opt_check],
+                                     .check = check,
                                      .log_to_stderr = true,
                                      .canceled = jh_cli_canceled,
                                      .ready = tool_ready,
@@ -583,10 +599,13 @@ const char *jh_component_shared_tool(jh_cli_t *ctx, const char *jhbase,
     if (repair_required)
       (void)jh_cli_error(
           ctx, status, 3,
-          JH_PARTS(jh_span("pinned "), jh_span(jb_tool_name(id)),
-                   jh_span(" is missing, unsealed, or different below "),
-                   jh_span(tools),
-                   jh_span(". Rerun the same command without --check.")));
+          JH_PARTS(
+              jh_span("pinned "), jh_span(jb_tool_name(id)),
+              jh_span(" is missing, unsealed, or different below "),
+              jh_span(tools),
+              jh_span(
+                  ". Run jh components ensure --root <JaszczurHAL> --name "),
+              jh_span(jb_tool_name(id)), jh_span(" to repair it.")));
     else if (status != HAL_OK)
       (void)jh_cli_error(ctx, status, status == HAL_ECANCELED ? 130 : 3,
                          JH_PARTS(jh_span("cannot ensure pinned "),
@@ -636,22 +655,15 @@ int jh_cli_components(jh_cli_t *ctx) {
                             : HAL_OK,
                         2, "checkout options require a Git source component"))
       return 0;
-    jh_component_field_t jhbase_dir = {"JHBASE_DIR", NULL};
-    if (!jh_component_read_pin(
-            ctx,
-            jh_cli_path(ctx, "third_party/jhbase_version.conf", root, false),
-            &jhbase_dir, 1))
+    const char *jhbase = NULL;
+    if (!jh_component_roots(ctx, root, &jhbase, &tools))
       return 0;
-    const char *jhbase =
-        selected_root(ctx, "JH_JHBASE_DIR",
-                      jh_cli_path(ctx, jhbase_dir.value, dependencies, false));
-    tools = selected_root(
-        ctx, "JHBASE_TOOLS_ROOT",
-        jh_cli_path(ctx, ".build/component-tools", dependencies, false));
-    const jb_tool_host_t host = native_host();
-    executable = ccache ? ccache_ensure(ctx, jhbase, tools, host, &changed)
-                        : jh_component_shared_tool(ctx, jhbase, tools, NULL,
-                                                   host, id, &changed);
+    const jb_tool_host_t host = jh_component_host();
+    executable =
+        ccache
+            ? ccache_ensure(ctx, jhbase, tools, host, &changed)
+            : jh_component_shared_tool(ctx, jhbase, tools, NULL, host, id,
+                                       ctx->args.present[opt_check], &changed);
   } else if (!jh_git_component(ctx, root, dependencies, name, NULL, &executable,
                                &changed)) {
     (void)jh_cli_require(ctx, HAL_EUNSUPPORTED, 2, "unknown native component");

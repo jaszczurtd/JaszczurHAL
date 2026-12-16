@@ -198,7 +198,7 @@
       "supplier": "PMD contributors",
       "licenses": ["BSD-Style-PMD"],
       "purl": "pkg:generic/pmd@{PMD_VERSION}",
-      "paths": ["third_party/pmd", "third_party/jhbase/third_party/pmd_version.conf"],
+      "paths": [".build/component-tools/pmd", "third_party/jhbase/third_party/pmd_version.conf"],
       "upstream": "https://github.com/pmd/pmd",
       "feature_flags": [],
       "notes": "Authenticated upstream binary distribution used only for the C/C++ CPD quality gate; the archive and version are pinned and verified by the component manager."
@@ -213,7 +213,7 @@
       "supplier": "Cppcheck team",
       "licenses": ["GPL-3.0-or-later"],
       "purl": "pkg:generic/cppcheck@{CPPCHECK_VERSION}",
-      "paths": ["third_party/cppcheck", "third_party/jhbase/third_party/cppcheck_version.conf"],
+      "paths": [".build/component-tools/cppcheck", "third_party/jhbase/third_party/cppcheck_version.conf"],
       "upstream": "https://github.com/danmar/cppcheck",
       "feature_flags": [],
       "notes": "Host analyzer built from its pinned tag for the cppcheck quality gate and consumers' MISRA scans; it is not linked into firmware."
@@ -227,7 +227,7 @@
       "supplier": "Raspberry Pi Ltd and GNU toolchain contributors",
       "licenses": ["GPL-3.0-or-later WITH GCC-exception-3.1"],
       "purl": "pkg:generic/raspberrypi-riscv-toolchain@{RISCV_TOOLCHAIN_TAG}-gcc{RISCV_TOOLCHAIN_GCC_MAJOR}",
-      "paths": ["third_party/riscv-toolchain", "third_party/jhbase/third_party/riscv_toolchain_version.conf"],
+      "paths": [".build/component-tools/riscv-toolchain", "third_party/jhbase/third_party/riscv_toolchain_version.conf"],
       "upstream": "https://github.com/raspberrypi/pico-sdk-tools",
       "feature_flags": [],
       "notes": "Pinned prebuilt riscv32-unknown-elf GCC 15 toolchain for RP2350 Hazard3 firmware builds; distributed as part of the official Pico SDK tools release."
@@ -241,7 +241,7 @@
       "supplier": "Kitware, Inc. and CMake contributors",
       "licenses": ["BSD-3-Clause"],
       "purl": "pkg:generic/cmake@{CMAKE_MINIMUM_VERSION}",
-      "paths": ["third_party/cmake-minimum", "third_party/jhbase/third_party/cmake_minimum_version.conf"],
+      "paths": [".build/component-tools/cmake-minimum", "third_party/jhbase/third_party/cmake_minimum_version.conf"],
       "upstream": "https://github.com/Kitware/CMake",
       "feature_flags": [],
       "notes": "Official prebuilt release of the oldest CMake every cmake_minimum_required declares; the host and library-* gate stages build with it on Linux. It is not linked into firmware."
@@ -255,7 +255,7 @@
       "supplier": "ccache contributors",
       "licenses": ["GPL-3.0-or-later"],
       "purl": "pkg:generic/ccache@{CCACHE_VERSION}",
-      "paths": ["third_party/ccache", "third_party/jhbase/third_party/ccache_version.conf"],
+      "paths": [".build/component-tools/ccache", "third_party/jhbase/third_party/ccache_version.conf"],
       "upstream": "https://github.com/ccache/ccache",
       "feature_flags": [],
       "notes": "Official compiler-cache binaries for the local example matrix. Archives and version come from jhbase; cached compilation results survive clean build directories. Not linked into firmware."

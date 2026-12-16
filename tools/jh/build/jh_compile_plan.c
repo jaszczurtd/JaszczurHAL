@@ -338,7 +338,7 @@ static const char *cache_value(jh_compile_ctx_t *c, const char *text,
 /* reset_stale_cmake_cache_if_needed, as a decision. */
 static void reset_decision(jh_compile_ctx_t *c, jb_json_tree_t *plan,
                            const char *source, const char *build,
-                           const char *generator) {
+                           const char *generator, const char *riscv_toolchain) {
   const char *cache_path = esp_join(&c->e, build, "CMakeCache.txt");
   jb_file_data_t data = {0};
   if (!cc_ok(c) || !esp_is_file(cache_path) ||
@@ -354,8 +354,14 @@ static void reset_decision(jh_compile_ctx_t *c, jb_json_tree_t *plan,
   const char *cached =
       esp_resolve(&c->e, esp_expand_user(&c->e, home), c->base);
   const char *requested = esp_resolve(&c->e, source, c->base);
+  const char *previous_toolchain = cache_value(c, text, "PICO_TOOLCHAIN_PATH");
+  const bool toolchain_changed =
+      riscv_toolchain != NULL && previous_toolchain != NULL &&
+      !cc_same_path(esp_resolve(&c->e, previous_toolchain, c->base),
+                    esp_resolve(&c->e, riscv_toolchain, c->base));
   if (cc_same_path(cached, requested) &&
-      (cached_generator == NULL || strcmp(cached_generator, generator) == 0))
+      (cached_generator == NULL || strcmp(cached_generator, generator) == 0) &&
+      !toolchain_changed)
     return;
   jb_json_tree_t *reset = cc_object(c);
   cc_set_text(c, reset, "cachedSource", cached);
@@ -363,6 +369,10 @@ static void reset_decision(jh_compile_ctx_t *c, jb_json_tree_t *plan,
   cc_set_text(c, reset, "cachedGenerator",
               cached_generator != NULL ? cached_generator : "?");
   cc_set_text(c, reset, "generator", generator);
+  if (toolchain_changed) {
+    cc_set_text(c, reset, "cachedToolchain", previous_toolchain);
+    cc_set_text(c, reset, "requestedToolchain", riscv_toolchain);
+  }
   jb_json_tree_t *allowed = cc_bool(c, managed_allowed(c, build));
   cc_set(c, reset, "allowed", cc_root(allowed));
   jb_json_tree_destroy(allowed);
@@ -603,7 +613,6 @@ static void platform_args(jh_compile_ctx_t *c, jb_json_tree_view_t config,
         "picotool"
 #endif
     );
-  const char *riscv = host_tool(c, "riscv");
   const char *openocd = host_tool(c, "openocd");
   bool ninja_generator = strlen(generator) == 5;
   for (size_t i = 0; ninja_generator && i < 5; ++i)
@@ -615,12 +624,6 @@ static void platform_args(jh_compile_ctx_t *c, jb_json_tree_view_t config,
     cc_append_text(
         c, argv,
         CC_TEXT(c, jh_span("-DJH_PICOTOOL_EXECUTABLE="), jh_span(picotool)));
-  if (riscv != NULL && target != NULL && strcmp(target, "rp2350-riscv") == 0)
-    cc_append_text(
-        c, argv,
-        CC_TEXT(c, jh_span("-DPICO_TOOLCHAIN_PATH="),
-                jh_span(cc_purepath(
-                    c, esp_parent(&c->e, esp_parent(&c->e, riscv))))));
   if (openocd != NULL && target != NULL && strcmp(target, "stm32g474") == 0)
     cc_append_text(c, argv,
                    CC_TEXT(c, jh_span("-DOPENOCD_BIN="), jh_span(openocd)));
@@ -760,12 +763,36 @@ done:
   jh_list_destroy(&messages);
 }
 
-/* objdump_program: the objdump of the verified Windows toolchain, else the
- * target's objdump from PATH, else objdump. NULL when none exists. */
+static const char *riscv_cache_path(jh_compile_ctx_t *c,
+                                    jb_json_tree_view_t config) {
+  const char *target = config_text(c, config, "target");
+  if (target == NULL || strcmp(target, "rp2350-riscv") != 0)
+    return NULL;
+#ifndef JH_SHARED_TOOLS_DIRECTORY
+  const char *compiler = host_tool(c, "riscv");
+  if (compiler != NULL)
+    return cc_purepath(c, esp_parent(&c->e, esp_parent(&c->e, compiler)));
+#endif
+  return cc_str(c, cc_get(cc_get(cc_get(config, "cmake"), "cache"),
+                          "PICO_TOOLCHAIN_PATH"));
+}
+
+/* Find objdump beside the configured compiler, then fall back to PATH. */
 static const char *objdump_program(jh_compile_ctx_t *c,
                                    jb_json_tree_view_t config) {
   const char *target = config_text(c, config, "target");
   const bool riscv = target != NULL && strcmp(target, "rp2350-riscv") == 0;
+  const char *toolchain = riscv_cache_path(c, config);
+  if (toolchain != NULL) {
+#ifdef _WIN32
+    const char *name = "bin/riscv32-unknown-elf-objdump.exe";
+#else
+    const char *name = "bin/riscv32-unknown-elf-objdump";
+#endif
+    const char *candidate = cc_path_join(c, toolchain, name);
+    if (esp_is_file(candidate))
+      return candidate;
+  }
   const char *tool = host_tool(c, riscv ? "riscv" : "gnu-arm");
   if (tool != NULL) {
     const char *candidate =
@@ -809,11 +836,15 @@ static bool cmake_plan(jh_compile_ctx_t *c, jb_json_tree_view_t config,
       cmake_build_dir(c, config, cmake_base_dir(c, config, false), debug);
   const char *artifacts = artifact_dir(c, config);
   /* cmake_build_config: the debug tree builds CMAKE_BUILD_TYPE=Debug. */
+  const char *riscv_toolchain = riscv_cache_path(c, config);
   jb_json_tree_t *effective = cc_copy(c, config);
-  if (debug) {
+  if (debug || riscv_toolchain != NULL) {
     jb_json_tree_t *section = cc_section(c, cc_root(effective), "cmake");
     jb_json_tree_t *cache = cc_section(c, cc_root(section), "cache");
-    cc_set_text(c, cache, "CMAKE_BUILD_TYPE", "Debug");
+    if (debug)
+      cc_set_text(c, cache, "CMAKE_BUILD_TYPE", "Debug");
+    if (riscv_toolchain != NULL)
+      cc_set_text(c, cache, "PICO_TOOLCHAIN_PATH", riscv_toolchain);
     cc_set(c, section, "cache", cc_root(cache));
     cc_set(c, effective, "cmake", cc_root(section));
     jb_json_tree_destroy(cache);
@@ -852,7 +883,7 @@ static bool cmake_plan(jh_compile_ctx_t *c, jb_json_tree_view_t config,
       c->options->neutral_identity ? esp_parent(&c->e, artifacts) : artifacts;
   set_text_member(c, plan, "lockFile",
                   esp_join(&c->e, lock_dir, ".jh-build.lock"));
-  reset_decision(c, plan, source, build, generator);
+  reset_decision(c, plan, source, build, generator, riscv_toolchain);
   configured_keys(c, view, &current);
   recorded_keys(c, build, &recorded);
   jh_list_sort(&recorded);

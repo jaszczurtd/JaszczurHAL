@@ -1,5 +1,6 @@
 {
   "schemaVersion": 1,
+  "sharedToolsDirectory": ".build/component-tools",
   "gitComponents": [
     {
       "id": "pcre2",

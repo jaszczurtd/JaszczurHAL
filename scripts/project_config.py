@@ -255,14 +255,17 @@ def read_project_config(
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
 
 
-def _same_checkout(root: str) -> bool:
+def _same_checkout(root: str, expected: Path) -> bool:
     try:
-        return Path(root).resolve() == REPOSITORY_ROOT.resolve()
+        return Path(root).resolve() == expected.resolve()
     except OSError:
         return False
 
 
-def jh_executable(cmake: str = "cmake", environment: Mapping[str, str] | None = None) -> str:
+def jh_executable(
+    cmake: str = "cmake", environment: Mapping[str, str] | None = None,
+    *, verify_only: bool = False, repo_root: Path = REPOSITORY_ROOT,
+) -> str:
     """The jh host CLI of this checkout: JH_EXECUTABLE of the environment when
     it names a file and JH_EXECUTABLE_ROOT, if set, is this checkout;
     otherwise what scripts/jh_bootstrap.cmake publishes, building the tool
@@ -274,14 +277,16 @@ def jh_executable(cmake: str = "cmake", environment: Mapping[str, str] | None = 
     environment = os.environ if environment is None else environment
     given = environment.get("JH_EXECUTABLE", "")
     root = environment.get("JH_EXECUTABLE_ROOT", "")
-    if given and Path(given).is_file() and (not root or _same_checkout(root)):
+    same = _same_checkout(root, repo_root) if root else repo_root == REPOSITORY_ROOT
+    if given and Path(given).is_file() and same:
         return given
     with tempfile.TemporaryDirectory(prefix="jh-bootstrap-") as directory:
         result_file = Path(directory) / "result.txt"
+        mode = ["-DJH_VERIFY_ONLY=ON"] if verify_only else []
         try:
             result = subprocess.run(
-                [cmake, f"-DJH_ROOT={REPOSITORY_ROOT}", f"-DJH_RESULT_FILE={result_file}",
-                 "-P", str(REPOSITORY_ROOT / "scripts" / "jh_bootstrap.cmake")],
+                [cmake, f"-DJH_ROOT={repo_root}", f"-DJH_RESULT_FILE={result_file}",
+                 *mode, "-P", str(repo_root / "scripts" / "jh_bootstrap.cmake")],
                 env=dict(environment), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                 text=True, encoding="utf-8", errors="replace", check=False,
             )
@@ -295,7 +300,7 @@ def jh_executable(cmake: str = "cmake", environment: Mapping[str, str] | None = 
             )
         executable = result_file.read_text(encoding="utf-8").splitlines()[0]
     os.environ["JH_EXECUTABLE"] = executable
-    os.environ["JH_EXECUTABLE_ROOT"] = str(REPOSITORY_ROOT)
+    os.environ["JH_EXECUTABLE_ROOT"] = str(repo_root)
     return executable
 
 

@@ -191,9 +191,10 @@ hal_status_t jh_process_user_home(const char *user, jb_string_t *out,
 
 static hal_status_t executable_file_status(const char *path, bool check_access);
 
-hal_status_t jh_process_executable(const char *name, const char *base,
-                                   bool absolute_entries_only, jb_string_t *out,
-                                   jh_failure_t *failure) {
+static hal_status_t find_executable(const char *name, const char *base,
+                                    bool absolute_entries_only,
+                                    const char *const *suffixes,
+                                    jb_string_t *out, jh_failure_t *failure) {
   if (name == NULL || *name == '\0' || base == NULL || out == NULL ||
       failure == NULL)
     return jh_fail_arguments(failure);
@@ -215,17 +216,11 @@ hal_status_t jh_process_executable(const char *name, const char *base,
   (void)jb_string_init(&candidate, jb_heap_allocator());
   (void)jb_string_init(&executable, jb_heap_allocator());
   (void)jb_string_init(&directory, jb_heap_allocator());
-  status = jh_append(&executable, name);
   bool path_set = false;
-  if (status == HAL_OK)
-    status = jh_process_environment("PATH", &environment, &path_set);
+  status = jh_process_environment("PATH", &environment, &path_set);
 #ifdef _WIN32
   const char separator = ';';
   const bool check_path_access = false;
-  const size_t length = strlen(name);
-  if (status == HAL_OK &&
-      (length < 4 || _stricmp(name + length - 4, ".exe") != 0))
-    status = jh_append(&executable, ".exe");
 #else
   if (status == HAL_OK && !path_set && !absolute_entries_only)
     status = jh_append(&environment, "/bin:/usr/bin");
@@ -256,19 +251,24 @@ hal_status_t jh_process_executable(const char *name, const char *base,
     if (status == HAL_OK && use)
       status = jh_unresolved_path(jb_string_data(&candidate), base, &directory,
                                   failure);
-    if (status == HAL_OK && use)
-      status =
-          jh_unresolved_path(jb_string_data(&executable),
-                             jb_string_data(&directory), &candidate, failure);
-    if (status == HAL_OK && use &&
-        executable_file_status(jb_string_data(&candidate), check_path_access) ==
-            HAL_OK) {
-      found = true;
-      status = jb_string_assign(out, jb_string_data(&candidate),
-                                jb_string_size(&candidate));
-      break;
+    for (size_t i = 0; status == HAL_OK && use && suffixes[i] != NULL; ++i) {
+      status = jb_string_assign(&executable, name, strlen(name));
+      if (status == HAL_OK)
+        status = jh_append(&executable, suffixes[i]);
+      if (status == HAL_OK)
+        status =
+            jh_unresolved_path(jb_string_data(&executable),
+                               jb_string_data(&directory), &candidate, failure);
+      if (status == HAL_OK &&
+          executable_file_status(jb_string_data(&candidate),
+                                 check_path_access) == HAL_OK) {
+        found = true;
+        status = jb_string_assign(out, jb_string_data(&candidate),
+                                  jb_string_size(&candidate));
+        break;
+      }
     }
-    if (end == NULL)
+    if (found || end == NULL)
       break;
     const size_t consumed = (size_t)(end - remaining.data) + 1;
     remaining.data += consumed;
@@ -288,6 +288,34 @@ hal_status_t jh_process_executable(const char *name, const char *base,
   jb_string_destroy(&environment);
   return status;
 }
+
+hal_status_t jh_process_executable(const char *name, const char *base,
+                                   bool absolute_entries_only, jb_string_t *out,
+                                   jh_failure_t *failure) {
+  const char *suffix = "";
+#ifdef _WIN32
+  const size_t length = name != NULL ? strlen(name) : 0;
+  if (length < 4 || _stricmp(name + length - 4, ".exe") != 0)
+    suffix = ".exe";
+#endif
+  const char *const suffixes[] = {suffix, NULL};
+  return find_executable(name, base, absolute_entries_only, suffixes, out,
+                         failure);
+}
+
+#ifdef _WIN32
+hal_status_t jh_process_windows_command(const char *name, const char *base,
+                                        jb_string_t *out,
+                                        jh_failure_t *failure) {
+  const char *const suffixes[] = {".exe", ".cmd", ".bat", ".com", NULL};
+  const char *const exact[] = {"", NULL};
+  const char *suffix = name != NULL ? strrchr(name, '.') : NULL;
+  for (size_t i = 0; suffix != NULL && suffixes[i] != NULL; ++i)
+    if (_stricmp(suffix, suffixes[i]) == 0)
+      return find_executable(name, base, false, exact, out, failure);
+  return find_executable(name, base, false, suffixes, out, failure);
+}
+#endif
 
 hal_status_t jh_process_scratch(jb_temp_dir_t **out, jh_failure_t *failure) {
   if (out == NULL || *out != NULL || failure == NULL)

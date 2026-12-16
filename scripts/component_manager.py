@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+from contextlib import redirect_stdout
 from dataclasses import dataclass
 import hashlib
 import http.client
@@ -23,7 +24,7 @@ import sys
 import tarfile
 import tempfile
 import time
-from typing import Callable, Iterable, Optional, Sequence
+from typing import Callable, Iterable, Mapping, Optional, Sequence
 import urllib.error
 import urllib.request
 import urllib.parse
@@ -54,6 +55,9 @@ MANIFEST_FILE = ARCHIVE_MANIFEST_FILE
 VERSION_STAMP = COMPONENT_VERSION_STAMP
 EXCLUSIONS_FILE = ARCHIVE_EXCLUSIONS_FILE
 ESP_IDF_TOOL_SNAPSHOT = Path("security/esp_idf_tools.json")
+BOOTSTRAP_COMPONENTS = frozenset(("jhbase", "utf8proc", "pcre2"))
+SHARED_TOOLS = frozenset(("pmd", "cppcheck", "riscv-toolchain",
+                          "cmake-minimum", "ccache"))
 
 _PYTHON_DISTRIBUTION_VERSION_QUERY = (
     "import importlib.metadata as metadata, sys; "
@@ -1405,26 +1409,21 @@ def ensure_git_component(
     if submodule_override is not None:
         submodules_text = submodule_override
     submodules = tuple(shlex.split(submodules_text))
-    native_command = os.environ.get("JH_COMPONENT_EXECUTABLE", "")
-    native_root = os.environ.get("JH_COMPONENT_EXECUTABLE_ROOT", "")
-    if (native_command and native_root and Path(native_root).resolve() == repo_root
-            and name not in ("jhbase", "utf8proc", "pcre2", "unity")):
-        command = [native_command, "components", "ensure", "--root", str(repo_root),
-                   "--name", name, "--json"]
-        if verify_only:
-            command.append("--check")
-        if directory_override:
-            command += ["--component-dir", str(destination)]
-        if submodule_override is not None:
-            command.append(f"--submodules={submodules_text}")
-        result = _run(command)
-        checked = json.loads(result.stdout)
-        if checked.get("status") != "HAL_OK" or not checked.get("path"):
-            raise ComponentError(f"Native component installer gave no checkout for {name}")
-        return Path(checked["path"])
     external = bool(directory_override) and name in (
         "freertos", "pico-sdk", "esp-idf", "jhbase"
     )
+    # Explicit external checkouts can initialize their pinned submodules in
+    # normal mode. The native --component-dir interface only verifies them.
+    native_command = (_native_installer(repo_root, verify_only=verify_only)
+                      if name not in BOOTSTRAP_COMPONENTS and (verify_only or not external)
+                      else "")
+    if native_command:
+        options = []
+        if directory_override:
+            options += ["--component-dir", str(destination)]
+        if submodule_override is not None:
+            options.append(f"--submodules={submodules_text}")
+        return _native_component(native_command, repo_root, name, verify_only, *options)
     if external:
         actual = _git_head(destination)
         if actual != config[f"{spec.prefix}_REF"]:
@@ -1749,22 +1748,12 @@ def ensure_picotool_linux(
     sdk = _resolve_component_dir(
         repo_root, sdk_config["PICO_SDK_DIR"], sdk_override or os.environ.get("PICO_SDK_PATH", "")
     )
-    native_command = os.environ.get("JH_COMPONENT_EXECUTABLE", "")
-    native_root = os.environ.get("JH_COMPONENT_EXECUTABLE_ROOT", "")
-    if (sys.platform.startswith("linux") and native_command and native_root
-            and Path(native_root).resolve() == repo_root and not rebuild
+    if (sys.platform.startswith("linux") and not rebuild
             and build == _managed_build_dir(repo_root, "picotool")
-            and sdk == default_sdk and source == default_source
-            and not os.environ.get("JH_DEPENDENCY_ROOT")):
-        command = [native_command, "components", "ensure", "--root", str(repo_root),
-                   "--name", "picotool", "--json"]
-        if verify_only:
-            command.append("--check")
-        command += ["--sdk-dir", str(sdk)]
-        checked = json.loads(_run(command).stdout)
-        if checked.get("status") != "HAL_OK" or not checked.get("path"):
-            raise ComponentError("Native component installer gave no picotool executable")
-        return Path(checked["path"])
+            and sdk == default_sdk and source == default_source):
+        native = _native_installer(repo_root, verify_only=verify_only)
+        if native:
+            return _native_component(native, repo_root, "picotool", verify_only)
     changed = sync_git_checkout(
         config["PICOTOOL_REPO"], config["PICOTOOL_REF"], source,
         verify_only=verify_only,
@@ -2161,26 +2150,86 @@ def ensure_windows_tools(
     return resolved
 
 
-def _installer_enabled() -> bool:
-    return os.environ.get("JH_WITH_INSTALLER", "").lower() in {"on", "true", "1", "yes", "y"}
+def installer_enabled(environment: Mapping[str, str] | None = None) -> bool:
+    env = os.environ if environment is None else environment
+    return env.get("JH_WITH_INSTALLER", "").lower() in {"", "on", "true", "1", "yes", "y"}
 
 
-def _native_installer(repo_root: Path) -> str:
+def shared_tools_root(repo_root: Path) -> Path:
+    override = os.environ.get("JHBASE_TOOLS_ROOT")
+    if override:
+        return Path(override).resolve()
+    source = "managed_components.json"
+    directory = require_string(load_tooling_contract(source, root=repo_root).get("sharedToolsDirectory"),
+                               "sharedToolsDirectory", source=source)
+    return Path(os.environ.get("JH_DEPENDENCY_ROOT") or repo_root).resolve() / directory
+
+
+def _native_checkout(repo_root: Path) -> bool:
+    if repo_root == SCRIPT_DIR.parent:
+        return True
+    if not (repo_root / "scripts" / "jh_bootstrap.cmake").is_file():
+        return False
+    contract = load_tooling_contract("managed_components.json", root=repo_root)
+    return "sharedToolsDirectory" in contract
+
+
+def _native_installer(
+    repo_root: Path, *, verify_only: bool, environment: Mapping[str, str] | None = None,
+) -> str:
     """The jh that prepares components of repo_root, or "" for this manager:
     JH_COMPONENT_EXECUTABLE when its root is repo_root, otherwise the jh of
-    this checkout when JH_WITH_INSTALLER is on."""
-    native = os.environ.get("JH_COMPONENT_EXECUTABLE", "")
-    native_root = os.environ.get("JH_COMPONENT_EXECUTABLE_ROOT", "")
+    the selected checkout if it supports native installation by default."""
+    env = os.environ if environment is None else environment
+    if not installer_enabled(env):
+        return ""
+    native = env.get("JH_COMPONENT_EXECUTABLE", "")
+    native_root = env.get("JH_COMPONENT_EXECUTABLE_ROOT", "")
     if native and native_root and Path(native_root).resolve() == repo_root:
         return native
-    if native or repo_root != SCRIPT_DIR.parent or not _installer_enabled():
+    if not _native_checkout(repo_root):
         return ""
     from project_config import ProjectConfigError, jh_executable
 
     try:
-        return jh_executable(os.environ.get("JH_BOOTSTRAP_CMAKE") or "cmake")
+        return jh_executable(env.get("JH_BOOTSTRAP_CMAKE") or "cmake", env,
+                             verify_only=verify_only, repo_root=repo_root)
     except ProjectConfigError as error:
         raise ComponentError(str(error)) from error
+
+
+def _native_component(
+    executable: str, root: Path, name: str, verify_only: bool, *options: str,
+    environment: Mapping[str, str] | None = None,
+) -> Path:
+    command = [executable, "components", "ensure", "--root", str(root),
+               "--name", name, "--json", *options]
+    if verify_only:
+        command.append("--check")
+    checked = json.loads(_run(command, encoding="utf-8",
+                              env=dict(environment) if environment is not None else None).stdout)
+    if checked.get("status") != "HAL_OK" or not checked.get("path"):
+        raise ComponentError(f"Native component installer gave no path for {name}")
+    return Path(checked["path"])
+
+
+def host_tool_path(
+    repo_root: Path, name: str, environment: Mapping[str, str] | None = None,
+) -> Path:
+    native = _native_installer(repo_root, verify_only=True, environment=environment)
+    if native:
+        return _native_component(native, repo_root, name, True, environment=environment)
+    if name == "cppcheck":
+        return resolve_cppcheck(repo_root)
+    if name == "cmake-minimum":
+        return cmake_minimum_bin(repo_root) / "cmake"
+    if name == "riscv-toolchain":
+        return ensure_riscv_toolchain(repo_root, verify_only=True)
+    if name == "ccache":
+        return ensure_ccache(repo_root, verify_only=True)
+    if name == "pmd":
+        return ensure_pmd(repo_root, verify_only=True)
+    raise ComponentError(f"Unknown host tool: {name}")
 
 
 def _component_enabled(name: str, arguments: argparse.Namespace) -> bool:
@@ -2266,7 +2315,7 @@ def ensure_component(arguments: argparse.Namespace) -> None:
     elif arguments.with_submodules is not None:
         submodules = arguments.with_submodules
     install_esp = name == "esp-idf" and getattr(arguments, "install_sdk_tools", True)
-    native = _native_installer(repo_root) if install_esp else ""
+    native = _native_installer(repo_root, verify_only=arguments.verify_only) if install_esp else ""
     if native:
         command = [native, "esp", "setup", "--root", str(repo_root),
                    "--python", sys.executable]
@@ -2279,6 +2328,20 @@ def ensure_component(arguments: argparse.Namespace) -> None:
         completed = _run(command, encoding="utf-8")
         print(completed.stdout, end="")
         return
+    shared_directory = not directory or (
+        name == "riscv-toolchain" and installer_enabled() and _native_checkout(repo_root)
+        and _resolve_component_dir(repo_root, "", directory)
+        == (shared_tools_root(repo_root) / name).resolve()
+    )
+    if name in SHARED_TOOLS and shared_directory and not arguments.build_dir and not arguments.rebuild:
+        if sys.platform == "win32" and name == "cmake-minimum":
+            info("The oldest supported CMake is a Linux gate tool; skipping on Windows.")
+            return
+        native = _native_installer(repo_root, verify_only=arguments.verify_only)
+        if native:
+            path = _native_component(native, repo_root, name, arguments.verify_only)
+            ok(f"{name} ready: {path}")
+            return
     if name in GIT_COMPONENTS:
         component_directory = ensure_git_component(
             name, repo_root, verify_only=arguments.verify_only,
@@ -2301,21 +2364,8 @@ def ensure_component(arguments: argparse.Namespace) -> None:
             directory_override=directory,
         )
     elif name == "ccache":
-        # With JH_WITH_INSTALLER, compiler_cache.py verifies the native one.
-        native = _native_installer(repo_root) if _installer_enabled() and not directory else ""
-        if native:
-            command = [native, "components", "ensure", "--root", str(repo_root),
-                       "--name", "ccache", "--json"]
-            if arguments.verify_only:
-                command.append("--check")
-            checked = json.loads(_run(command, encoding="utf-8").stdout)
-            ok(f"ccache {'installed' if checked.get('changed') else 'already installed'}: "
-               f"{checked.get('path')}")
-        else:
-            ensure_ccache(
-                repo_root, verify_only=arguments.verify_only,
-                directory_override=directory,
-            )
+        ensure_ccache(repo_root, verify_only=arguments.verify_only,
+                      directory_override=directory)
     elif name == "pmd":
         ensure_pmd(
             repo_root,
@@ -2387,7 +2437,7 @@ def build_parser() -> argparse.ArgumentParser:
     tool_path = subparsers.add_parser(
         "tool-path", help="print a ready pinned host tool executable"
     )
-    tool_path.add_argument("name", choices=("cppcheck",))
+    tool_path.add_argument("name", choices=("cppcheck", "pmd", "ccache", "cmake-minimum", "riscv-toolchain"))
     tool_path.add_argument("--repo-root", default=str(Path(__file__).resolve().parents[1]))
 
     tools = subparsers.add_parser("windows-tools", help="ensure native Windows host tools")
@@ -2412,12 +2462,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         elif arguments.command in ("source-components", "all"):
             names = tuple(GIT_COMPONENTS) if arguments.command == "source-components" else SOURCE_COMPONENT_ORDER
             for name in names:
-                # The opt-in setup has already bootstrapped the installer
-                # against this deliberate external jhbase selection.
+                # The native bootstrap verifies the selected external jhbase.
                 if (name == "jhbase" and os.environ.get("JH_JHBASE_DIR")
-                        and os.environ.get("JH_COMPONENT_EXECUTABLE")
-                        and os.environ.get("JH_COMPONENT_EXECUTABLE_ROOT")
-                        == str(Path(arguments.repo_root).resolve())):
+                        and installer_enabled()
+                        and _native_checkout(Path(arguments.repo_root).resolve())):
                     continue
                 component_arguments = argparse.Namespace(
                     name=name,
@@ -2441,7 +2489,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             else:
                 print("All managed third-party components are synchronized.")
         elif arguments.command == "tool-path":
-            print(resolve_cppcheck(Path(arguments.repo_root).resolve()))
+            with redirect_stdout(sys.stderr):
+                tool = host_tool_path(Path(arguments.repo_root).resolve(), arguments.name)
+            print(tool)
         elif arguments.command == "windows-tools":
             ensure_windows_tools(
                 Path(arguments.repo_root).resolve(),

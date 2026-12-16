@@ -219,6 +219,24 @@ if(NOT no_reset)
 endif()
 file(REMOVE_RECURSE "${project}/.build")
 
+# The Pico SDK caches the compiler even when PICO_TOOLCHAIN_PATH changes.
+# Check that the plan resets the generated CMake tree on a toolchain move.
+string(JSON riscv_manifest SET "${manifest}" cmake cache PICO_TOOLCHAIN_PATH
+  "\"${project}/new-riscv\"")
+write_project("${riscv_manifest}" "${settings}")
+invoke(0 ${base_args} --target rp2350-riscv --dry-run --json)
+string(JSON riscv_build GET "${stdout}" plan cmakeBuildDir)
+file(MAKE_DIRECTORY "${riscv_build}")
+file(WRITE "${riscv_build}/CMakeCache.txt"
+  "CMAKE_HOME_DIRECTORY:INTERNAL=${root}/cmake/jh_firmware_project\nCMAKE_GENERATOR:INTERNAL=Ninja\nPICO_TOOLCHAIN_PATH:PATH=${project}/old-riscv\n")
+invoke(0 ${base_args} --target rp2350-riscv --dry-run --json)
+text_at("${project}/old-riscv" "old RISC-V toolchain" plan resetCache cachedToolchain)
+text_at("${project}/new-riscv" "new RISC-V toolchain" plan resetCache requestedToolchain)
+plan_list(configure configure)
+has("-DPICO_TOOLCHAIN_PATH=${project}/new-riscv" "${configure}" "RISC-V configure")
+file(REMOVE_RECURSE "${riscv_build}")
+write_project("${manifest}" "${settings}")
+
 # --- Debug tree ---
 invoke(0 ${base_args} --debug --dry-run --json)
 text_at("${project}/.build/cmake/rp2040/pico/debug" "debug tree" plan cmakeBuildDir)
@@ -1513,7 +1531,11 @@ endif()
 # The example queue uses the manifest's board, runs every variant and shares
 # the requested budget between workers. The fixture has no SDK requirements.
 set(queue "${work}/example queue")
-set(queue_names native_queue_fixture_a native_queue_fixture_b)
+string(SHA256 queue_key "${work}")
+string(SUBSTRING "${queue_key}" 0 12 queue_key)
+set(queue_a "native_queue_fixture_${queue_key}_a")
+set(queue_b "native_queue_fixture_${queue_key}_b")
+set(queue_names "${queue_a}" "${queue_b}")
 set(logs "${root}/.build/examples/logs")
 foreach(name IN LISTS queue_names)
   file(MAKE_DIRECTORY "${queue}/${name}/.vscode")
@@ -1524,7 +1546,7 @@ foreach(name IN LISTS queue_names)
     "#define JH_PROJECT_VARIANTS(X) X(EXTRA, \"Extra build\", FIXTURE_EXTRA = 1)\n")
 endforeach()
 if(NOT CMAKE_HOST_WIN32)
-  file(CREATE_LINK "${queue}/native_queue_fixture_a" "${queue}/linked" SYMBOLIC)
+  file(CREATE_LINK "${queue}/${queue_a}" "${queue}/linked" SYMBOLIC)
   file(CREATE_LINK "loop" "${queue}/loop" SYMBOLIC)
   file(CREATE_LINK "missing" "${queue}/dangling" SYMBOLIC)
   invoke(0 example list --root "${root}" --input-root "${queue}" --json)
@@ -1537,7 +1559,7 @@ endif()
 set(ENV{CMAKE_BUILD_PARALLEL_LEVEL} 9)
 set(ENV{JH_VSCODE_MEMORY_OVERVIEW} 1)
 invoke(0 example build --root "${root}" --input-root "${queue}" --target rp2040
-  --example native_queue_fixture_a --example native_queue_fixture_b
+  --example "${queue_a}" --example "${queue_b}"
   --jobs 6 --python "${python_given}" --verbose --json)
 status(HAL_OK)
 string(JSON projects GET "${stdout}" projects)

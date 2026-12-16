@@ -8,18 +8,19 @@ from typing import Any
 
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
-TOOLING_CONFIG_ROOT = REPOSITORY_ROOT / "config" / "tooling"
 
 
 class ToolingContractError(ValueError):
     """A tooling contract is missing or malformed."""
 
 
-def load_tooling_contract(name: str) -> dict[str, Any]:
+def load_tooling_contract(
+    name: str, *, root: Path = REPOSITORY_ROOT,
+) -> dict[str, Any]:
     """Load one versioned tooling contract by its plain JSON filename."""
     if not name or Path(name).name != name or not name.endswith(".json"):
         raise ToolingContractError(f"invalid tooling contract name: {name!r}")
-    path = TOOLING_CONFIG_ROOT / name
+    path = (root / "config" / "tooling") / name
     try:
         document = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as error:

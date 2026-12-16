@@ -117,15 +117,12 @@ def resolve_pmd(repo_root: Path, override: str = "") -> Path:
         if not candidate.is_file():
             raise CpdError(f"PMD executable is missing: {candidate}")
         return candidate
-    executable = "pmd.bat" if sys.platform == "win32" else "pmd"
-    root = repo_root / "third_party/pmd"
-    matches = sorted(path for path in root.rglob(executable) if path.is_file())
-    if len(matches) != 1:
-        raise CpdError(
-            f"Expected one managed {executable} below {root}, found {len(matches)}. "
-            "Run scripts/ensure_pmd.sh --force."
-        )
-    return matches[0].resolve()
+    from component_manager import ComponentError, host_tool_path
+
+    try:
+        return host_tool_path(repo_root, "pmd")
+    except ComponentError as error:
+        raise CpdError(str(error)) from error
 
 
 def _write_file_list(path: Path, sources: list[Path]) -> None:

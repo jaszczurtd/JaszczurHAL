@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Any
 
+from component_manager import installer_enabled, shared_tools_root
 from generate_board_config import load_registry
 
 
@@ -107,9 +109,12 @@ def tooling_target_registry(jh_root: Path) -> dict[str, dict[str, Any]]:
             toolchain = "cmake"
             cache["PICO_SDK_PATH"] = "${jhRoot}/third_party/pico-sdk"
             if target["architecture"]["isa"] == "riscv32":
-                cache["PICO_TOOLCHAIN_PATH"] = (
-                    "${jhRoot}/third_party/riscv-toolchain"
-                )
+                if installer_enabled():
+                    tools = shared_tools_root(jh_root) / "riscv-toolchain"
+                    override = os.environ.get("JH_RISCV_TOOLCHAIN_DIR")
+                    cache["PICO_TOOLCHAIN_PATH"] = str((jh_root / override).resolve() if override else tools)
+                else:
+                    cache["PICO_TOOLCHAIN_PATH"] = "${jhRoot}/third_party/riscv-toolchain"
             upload = {"strategy": "uf2"}
         elif provider == "jh-stm32-baremetal":
             toolchain = "cmake"

@@ -363,7 +363,7 @@ with tempfile.TemporaryDirectory(prefix="jh compiler cache ") as temp_dir:
 
 def check_cache_relocation() -> None:
     """Debug builds share results; newly created HAL config headers invalidate them."""
-    executable = component_manager.ensure_ccache(ROOT, verify_only=True)
+    executable = component_manager.host_tool_path(ROOT, "ccache")
     tool_environment = examples_dispatcher.workflow().cmake_process_environment() or os.environ
     compiler = shutil.which("arm-none-eabi-gcc", path=tool_environment.get("PATH"))
     objcopy = shutil.which("arm-none-eabi-objcopy", path=tool_environment.get("PATH"))

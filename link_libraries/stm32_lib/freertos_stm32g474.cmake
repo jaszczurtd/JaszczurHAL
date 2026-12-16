@@ -36,25 +36,8 @@ function(jh_ensure_freertos_kernel)
         return()
     endif()
 
-    find_package(Python3 REQUIRED COMPONENTS Interpreter)
-    set(_helper "${JH_REPO_ROOT}/scripts/component_manager.py")
-    if(NOT EXISTS "${_helper}")
-        message(FATAL_ERROR "Missing FreeRTOS dependency helper: ${_helper}")
-    endif()
-
-    set(_ensure_args component freertos --enable --repo-root "${JH_REPO_ROOT}")
-    if(NOT "${JH_FREERTOS_KERNEL_DIR}" STREQUAL "${_jh_freertos_kernel_dir_default}")
-        list(APPEND _ensure_args --kernel-dir "${JH_FREERTOS_KERNEL_DIR}")
-    endif()
-
-    execute_process(
-        COMMAND "${Python3_EXECUTABLE}" "${_helper}" ${_ensure_args}
-        RESULT_VARIABLE _ensure_result
-    )
-    if(NOT _ensure_result EQUAL 0)
-        message(FATAL_ERROR "Failed to prepare FreeRTOS-Kernel for STM32G474 builds.")
-    endif()
-
+    include("${JH_REPO_ROOT}/cmake/jh_project_config.cmake")
+    jh_verify_freertos_kernel("${JH_REPO_ROOT}" "${JH_FREERTOS_KERNEL_DIR}")
     set_property(GLOBAL PROPERTY JH_FREERTOS_KERNEL_ENSURED TRUE)
 endfunction()
 

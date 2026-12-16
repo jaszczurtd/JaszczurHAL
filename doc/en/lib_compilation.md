@@ -284,6 +284,10 @@ The main options are:
 | `--clean` | Recreate the selected build directory |
 | `-j`, `--jobs N` | Parallel build jobs |
 
+When switching an existing RP2350 RISC-V build to the shared toolchain,
+use `--clean` for the library helper or a fresh build directory for direct
+CMake. Pico SDK caches the compiler path in the generated CMake tree.
+
 The default output is `.build/static/<target>/<board>/`. A default build
 verifies the static library and complete ELF/BIN/UF2 probe set; a
 `--library-only` build verifies only the archive:
@@ -302,10 +306,11 @@ The core-1 probe checks application-entry and multicore symbols. In bare-metal c
 ### Direct CMake build
 
 The helper prepares pinned dependencies and supplies the cache variables.
-When `HAL_ENABLE_FREERTOS` is selected, direct CMake invokes
-`scripts/component_manager.py` to prepare or verify FreeRTOS-Kernel. An
-external `JH_FREERTOS_KERNEL_DIR` is verified and never replaced. After the
-other dependencies are present, the equivalent basic RP2040 configuration is:
+When `HAL_ENABLE_FREERTOS` is selected, CMake verifies FreeRTOS-Kernel through
+`jh components ensure --check`. Prepare the pinned checkout with the setup
+script or `scripts/ensure_freertos_kernel.sh --enable`. To use your own
+checkout, initialize its pinned submodules and set `JH_FREERTOS_KERNEL_DIR`.
+After preparing the dependencies, configure a basic RP2040 build:
 
 ```bash
 cmake -S link_libraries/rp_pico_lib -B .build/manual/rp2040-pico \
@@ -396,9 +401,12 @@ Without either `CMAKE_TOOLCHAIN_FILE` or `JH_STM32_HOST_SANITY` the
 configuration stops and names both options. Generated board files stay inside
 the CMake build tree, so keep the build directory under a `.build` root.
 
-Pass project features through `EXTRA_HAL_DEFINES` or `scripts/build_stm32_lib.sh -D ...`. `HAL_ENABLE_FREERTOS` enables integration with the pinned kernel. Direct CMake configuration runs `scripts/component_manager.py` to prepare or verify it.
-
-The shell script calls `scripts/ensure_freertos_kernel.sh` for `--freertos` or explicit `-D HAL_ENABLE_FREERTOS`. If the feature is requested only in `hal_project_config.h`, CMake prepares the dependency. Both paths use the same manager. An external `JH_FREERTOS_KERNEL_DIR` is verified, never replaced.
+Pass project features through `EXTRA_HAL_DEFINES` or `scripts/build_stm32_lib.sh -D ...`.
+`HAL_ENABLE_FREERTOS` enables the pinned kernel. The build helper prepares it
+for `--freertos` or explicit `-D HAL_ENABLE_FREERTOS`. When the feature is
+selected in `hal_project_config.h`, prepare the dependencies with setup
+before configuring. CMake verifies the checkout selected by
+`JH_FREERTOS_KERNEL_DIR`.
 
 Bare-metal firmware uses a cooperative loop through the generated HAL application entry. FreeRTOS firmware uses scheduler-managed tasks.
 

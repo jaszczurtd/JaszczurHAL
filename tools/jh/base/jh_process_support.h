@@ -49,6 +49,12 @@ hal_status_t jh_process_user_home(const char *user, jb_string_t *out,
 hal_status_t jh_process_executable(const char *name, const char *base,
                                    bool absolute_entries_only, jb_string_t *out,
                                    jh_failure_t *failure);
+#ifdef _WIN32
+/** Find a Windows executable or batch launcher in PATH directory order. */
+hal_status_t jh_process_windows_command(const char *name, const char *base,
+                                        jb_string_t *out,
+                                        jh_failure_t *failure);
+#endif
 /** Check a resolved path before launch. The file must be regular and allow
  * execution on POSIX or be a Win32/Win64 executable on Windows. On failure,
  * record the path and the filesystem or executable-type status. */

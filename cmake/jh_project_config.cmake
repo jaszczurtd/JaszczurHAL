@@ -100,10 +100,13 @@ function(jh_project_config_tool OUT_VAR ROOT SCRATCH)
             return()
         endif()
     endif()
+    include("${ROOT}/cmake/jh_jhbase.cmake")
+    jh_native_installer_enabled(_jh_native)
     set(_jh_pt_result "${SCRATCH}/jh-tool.txt")
     file(REMOVE "${_jh_pt_result}")
     execute_process(
         COMMAND "${CMAKE_COMMAND}" "-DJH_ROOT=${ROOT}" -DJH_VERIFY_ONLY=ON
+            "-DJH_WITH_INSTALLER=${_jh_native}"
             "-DJH_RESULT_FILE=${_jh_pt_result}" -P "${ROOT}/scripts/jh_bootstrap.cmake"
         RESULT_VARIABLE _jh_pt_code
         OUTPUT_VARIABLE _jh_pt_output
@@ -115,6 +118,43 @@ function(jh_project_config_tool OUT_VAR ROOT SCRATCH)
     file(STRINGS "${_jh_pt_result}" _jh_pt_lines LIMIT_COUNT 1 ENCODING UTF-8)
     _jh_tool_configure_depends("${ROOT}" "${_jh_pt_lines}")
     set(${OUT_VAR} "${_jh_pt_lines}" PARENT_SCOPE)
+endfunction()
+
+function(jh_verify_freertos_kernel ROOT DIRECTORY)
+    include("${ROOT}/cmake/jh_jhbase.cmake")
+    jh_native_installer_enabled(_jh_native)
+    if(_jh_native)
+        jh_project_config_tool(_jh "${ROOT}" "${CMAKE_CURRENT_BINARY_DIR}")
+        execute_process(
+            COMMAND "${_jh}" components ensure --root "${ROOT}" --name freertos
+                --component-dir "${DIRECTORY}" --check
+            RESULT_VARIABLE _jh_status)
+        if(NOT _jh_status EQUAL 0)
+            message(FATAL_ERROR
+                "FreeRTOS-Kernel at ${DIRECTORY} failed verification. "
+                "Run scripts/ensure_freertos_kernel.sh --enable.")
+        endif()
+        message(STATUS "FreeRTOS-Kernel synchronized at ${DIRECTORY}")
+    else()
+        find_package(Python3 REQUIRED COMPONENTS Interpreter)
+        include("${ROOT}/cmake/jh_version_pins.cmake")
+        jh_read_version_pin("${ROOT}/third_party/freertos_core_version.conf"
+            FREERTOS_KERNEL_DIR _jh_kernel_default)
+        get_filename_component(_jh_kernel_default "${_jh_kernel_default}"
+            ABSOLUTE BASE_DIR "${ROOT}")
+        set(_jh_kernel_args "")
+        if(NOT DIRECTORY STREQUAL _jh_kernel_default)
+            list(APPEND _jh_kernel_args --kernel-dir "${DIRECTORY}")
+        endif()
+        execute_process(
+            COMMAND "${CMAKE_COMMAND}" -E env JH_WITH_INSTALLER=OFF
+                "${Python3_EXECUTABLE}" "${ROOT}/scripts/component_manager.py"
+                component freertos --enable --repo-root "${ROOT}" ${_jh_kernel_args}
+            RESULT_VARIABLE _jh_status)
+        if(NOT _jh_status EQUAL 0)
+            message(FATAL_ERROR "Failed to prepare FreeRTOS-Kernel at ${DIRECTORY}")
+        endif()
+    endif()
 endfunction()
 
 # Hand JH_PROJECT_CONFIG_VARIABLES, the variables it names,

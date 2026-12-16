@@ -452,23 +452,13 @@ int jh_cli_windows_tools(jh_cli_t *ctx) {
   jb_download_global_cleanup();
   if (ctx->failure.status != HAL_OK)
     return 0;
-  const char *base = jh_host_env(ctx, "JH_JHBASE_DIR");
-  if (base[0] == '\0') {
-    jh_component_field_t pin = {"JHBASE_DIR", NULL};
-    if (!jh_component_read_pin(
-            ctx,
-            jh_cli_path(ctx, "third_party/jhbase_version.conf", root, false),
-            &pin, 1))
-      return 0;
-    const char *dependency = jh_host_env(ctx, "JH_DEPENDENCY_ROOT");
-    base =
-        jh_cli_path(ctx, pin.value, dependency[0] ? dependency : root, false);
-  }
-  const char *shared = jh_host_env(ctx, "JHBASE_TOOLS_ROOT");
+  const char *base = NULL, *shared = NULL;
+  if (!jh_component_roots(ctx, root, &base, &shared))
+    return 0;
   bool changed = false;
-  const char *riscv =
-      jh_component_shared_tool(ctx, base, shared[0] ? shared : tools, paths[0],
-                               JB_TOOL_WINDOWS_X64, JB_TOOL_RISCV, &changed);
+  const char *riscv = jh_component_shared_tool(
+      ctx, base, shared, paths[0], JB_TOOL_WINDOWS_X64, JB_TOOL_RISCV,
+      ctx->args.present[opt_check], &changed);
   static const char *const suite[] = {
       "riscv32-unknown-elf-g++.exe", "riscv32-unknown-elf-ar.exe",
       "riscv32-unknown-elf-ranlib.exe", "riscv32-unknown-elf-objdump.exe"};

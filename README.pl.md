@@ -183,6 +183,10 @@ i konfiguracja linkera.
 Zainstaluj zależności przez `./runmefirst.sh` na Linuksie albo
 `./runmefirst.ps1` w PowerShell na Windows. Dostępne sposoby kompilacji
 i debugowania w Windows opisuje [poradnik konfiguracji](doc/pl/windows_setup.md).
+Oba skrypty domyślnie używają natywnego instalatora `jh`. Aby korzystać z
+tej samej pamięci podręcznej narzędzi w samodzielnym jhbase, ustaw
+`JHBASE_TOOLS_ROOT` na ten sam katalog bezwzględny w obu repozytoriach.
+Szczegóły opisuje [poradnik instalacji zależności](third_party/README.pl.md).
 
 Pełna bramka jakości działa na Linuksie:
 
