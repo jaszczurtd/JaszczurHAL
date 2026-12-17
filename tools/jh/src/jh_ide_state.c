@@ -176,13 +176,15 @@ done:
   (void)jh_process_unlock_directory(&lock);
 }
 
-bool jh_ide_state_save(jh_cli_t *ctx, const char *project,
-                       const jh_ide_state_edit_t *edits, size_t count) {
+static bool edit_state(jh_cli_t *ctx, const char *project,
+                       const jh_ide_state_edit_t *edits, size_t count,
+                       bool drop_board) {
   jh_process_directory_lock_t *lock = NULL;
   jb_json_tree_t *state = NULL, *overlay = NULL;
   jb_json_tree_view_t view = {0};
   jb_string_t text = {0};
   bool exists = false, changed = false;
+  const char *removed = "";
   size_t written = 0;
   const jb_json_tree_format_t format = {LOCAL_STATE_MAX, 2, false, false};
   const char *settings = jh_cli_path(ctx, ".vscode", project, false);
@@ -197,34 +199,63 @@ bool jh_ide_state_save(jh_cli_t *ctx, const char *project,
                  jh_json_read_settings(&ctx->location, path, LOCAL_STATE_MAX,
                                        &state, &exists, &ctx->failure)))
     goto done;
+  if (drop_board && !exists)
+    goto done;
   if (!exists && state == NULL &&
       !jh_cli_ok(ctx, jh_json_loads_text(jh_span("{}"), &state)))
     goto done;
-  size_t bytes = 128;
+  /* Deletions alone need no overlay. In particular, dropping obsolete
+   * board keys must leave the picker's prepared JSON result intact. */
+  size_t bytes = 0;
   for (size_t i = 0; i < count; ++i)
     if (edits[i].value != NULL)
       bytes += strlen(edits[i].key) + 6 * strlen(edits[i].value) + 32;
-  jh_result_writer(ctx, bytes, count);
-  jh_result_object(ctx, NULL);
+  if (bytes) {
+    jh_result_writer(ctx, bytes + 128, count);
+    jh_result_object(ctx, NULL);
+  }
   for (size_t i = 0; i < count && ctx->failure.status == HAL_OK; ++i) {
     if (edits[i].value != NULL)
       jh_result_text(ctx, edits[i].key, edits[i].value);
     else {
+      if (drop_board && jh_cli_ok(ctx, jb_json_tree_root(state, &view))) {
+        const jb_json_tree_view_t field = jh_json_field(view, edits[i].key);
+        jb_json_span_t value = {0};
+        if (field.tree) {
+          if (!jh_json_string(field, &value))
+            value = jh_span("?");
+          removed = jh_cli_text(
+              ctx, JH_PARTS(jh_span(removed), jh_span(*removed ? " " : ""),
+                            jh_span(edits[i].key), jh_span("="), value));
+        }
+      }
       const hal_status_t erased =
           jb_json_tree_erase(state, jh_span(edits[i].key));
       if (erased != HAL_ENOENT)
         (void)jh_cli_ok(ctx, erased);
     }
   }
-  jh_result_object_end(ctx);
+  if (bytes) {
+    jh_result_object_end(ctx);
+    if (ctx->failure.status != HAL_OK ||
+        !jh_cli_ok(ctx, jb_json_writer_finish(&ctx->writer, &written)) ||
+        !jh_cli_ok(
+            ctx, jh_json_loads_text(jh_string_span(&ctx->result), &overlay)) ||
+        !jh_cli_ok(ctx, jb_json_tree_root(overlay, &view)) ||
+        !jh_cli_ok(ctx, jb_json_tree_merge(state, view)))
+      goto done;
+  }
   if (ctx->failure.status != HAL_OK ||
-      !jh_cli_ok(ctx, jb_json_writer_finish(&ctx->writer, &written)) ||
-      !jh_cli_ok(ctx,
-                 jh_json_loads_text(jh_string_span(&ctx->result), &overlay)) ||
-      !jh_cli_ok(ctx, jb_json_tree_root(overlay, &view)) ||
-      !jh_cli_ok(ctx, jb_json_tree_merge(state, view)) ||
-      !jh_cli_ok(ctx, jb_json_tree_root(state, &view)) ||
-      !jh_cli_ok(ctx, jb_string_init(&text, jb_heap_allocator())) ||
+      !jh_cli_ok(ctx, jb_json_tree_root(state, &view)))
+    goto done;
+  if (drop_board && !*removed)
+    goto done;
+  if (drop_board && !jh_json_count(view)) {
+    (void)jh_cli_require(ctx, jb_fs_remove(path, false), 3,
+                         "cannot remove the empty local settings file");
+    goto done;
+  }
+  if (!jh_cli_ok(ctx, jb_string_init(&text, jb_heap_allocator())) ||
       !jh_cli_ok(ctx, jb_json_tree_format(view, &format, jh_string_sink, &text,
                                           &written)) ||
       !jh_cli_ok(ctx, jh_append(&text, "\n")) ||
@@ -235,12 +266,27 @@ bool jh_ide_state_save(jh_cli_t *ctx, const char *project,
                      jb_file_write_atomic(path, jb_string_data(&text),
                                           jb_string_size(&text), false,
                                           &changed),
-                     3, "cannot save the project's local settings"))
+                     3, "cannot save the project's local settings") &&
+      !drop_board)
     add_ignore_rule(ctx, project);
 done:
   (void)jh_process_unlock_directory(&lock);
+  if (ctx->failure.status == HAL_OK && *removed)
+    fprintf(ctx->json ? stderr : stdout,
+            "Removed the board path selection (%s) from " LOCAL_STATE "\n",
+            removed);
   jb_string_destroy(&text);
   jb_json_tree_destroy(overlay);
   jb_json_tree_destroy(state);
   return ctx->failure.status == HAL_OK;
+}
+
+bool jh_ide_state_save(jh_cli_t *ctx, const char *project,
+                       const jh_ide_state_edit_t *edits, size_t count) {
+  return edit_state(ctx, project, edits, count, false);
+}
+
+bool jh_ide_state_drop_board(jh_cli_t *ctx, const char *project) {
+  const jh_ide_state_edit_t edits[] = {{"target", NULL}, {"board", NULL}};
+  return edit_state(ctx, project, edits, COUNTOF(edits), true);
 }

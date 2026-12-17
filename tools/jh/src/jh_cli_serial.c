@@ -6,7 +6,6 @@
 #include "jh_monitor.h"
 #include "jh_process_support.h"
 #include "jh_python_repr.h"
-#include <jb/filesystem.h>
 #include <jb/serial.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -948,13 +947,19 @@ static bool wait_for_upload(monitor_t *m) {
     return true;
   if (!jh_cli_ok(m->ctx, jh_monitor_upload_marker(m->project, &m->scratch)))
     return false;
-  for (;;) {
-    jb_fs_info_t info = {0};
-    if (interrupted() ||
-        jb_fs_status(jb_string_data(&m->scratch), true, &info) != HAL_OK)
+  while (!interrupted()) {
+    bool active = false;
+    const hal_status_t status = jh_monitor_upload_active(
+        &m->host, jb_string_data(&m->scratch), &active);
+    if (interrupted())
       return true;
+    if (!jh_cli_require(m->ctx, status, 4, "cannot inspect upload marker"))
+      return false;
+    if (!active)
+      break;
     jh_monitor_pause(&m->host, 500);
   }
+  return true;
 }
 
 /* main() of core.py after its arguments. */

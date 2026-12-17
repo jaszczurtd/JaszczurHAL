@@ -267,9 +267,11 @@ Other holders are never stopped. Linux finds the holders with `fuser` and
 While a port is open, the monitor keeps an ownership marker with its PID and
 process start identity below `jaszczurhal-monitor` in the temporary directory,
 in the format of `vscode/runtime/monitor/ownership.py`. `jh-vscode upload`
-uses the marker to ask the monitor to release the port; on Linux SIGUSR1 has
-the same effect. The monitor then waits until the project's
-`.vscode/.jh-upload-in-progress` marker disappears and reconnects.
+uses the marker to ask the monitor to release the port. On Linux SIGUSR1 has
+the same effect. The monitor reconnects when the uploader removes
+`.vscode/.jh-upload-in-progress`. If the uploader exits unexpectedly, the
+monitor or the next upload removes the stale marker after checking the PID
+and process start identity. Older markers contain only a PID.
 
 The monitor locks the port exclusively, sets DTR, clears RTS and, on Linux,
 clears HUPCL so that closing the port does not reset the board. It waits
@@ -1188,9 +1190,9 @@ one recorded in the manifest and requires a rebuild if they differ.
 `--require-available` refuses a port that does not exist, and
 `--identity-json <json>` also refuses a port whose USB identity does not match,
 as `jh serial check` does. Both checks run just before `esptool` opens the
-port. `jh-vscode upload` passes `espFlashManifestSha256` from
-`jh compile --json`, requests the availability check and, when the project
-defines a USB identity, the identity check too. A port in URL form, such as
+port. `jh-vscode upload` uses the manifest SHA-256 from the same ESP-IDF build
+and checks port availability. It also checks the project's USB identity
+when enabled. A port in URL form, such as
 `rfc2217://` or `socket://`, reaches `esptool` unchanged and pyserial opens
 it; neither check accepts such a port.
 
@@ -1356,6 +1358,23 @@ assembly, lists choices by default, and prompts with `--interactive`.
 Both selection commands update `jaszczurhal.local.json` in the
 project's `.vscode` directory.
 
+`jh ide upload --root <path> --project <path>` uses the project's upload
+strategy. RP boards with UF2 or serial upload use a private UF2 copy.
+If the configured `upload.bootselVolume` is missing and no port was selected,
+`jh` looks for the board's verified CDC port even when another BOOTSEL
+drive is mounted.
+For OpenOCD, `jh` runs the CMake target in `cmake.targets.upload` (default
+`firmware_upload`) without probing a serial port. ESP-IDF builds and flashes
+under one lock. A custom `espIdf.runner` runs after the lock is released.
+
+`jh ide clear-identity --root <path> --project <path>` requires an RP project
+with UF2 upload. It builds neutral firmware for the selected board and checks
+the original project identity again before flashing. Use `--port <port>` for
+CDC reset or `--bootsel-volume <id>` to select a mounted BOOTSEL volume.
+Both actions can pause the project's monitor. `--allow-unverified-port`
+skips the USB identity check for the port. It cannot release a port held
+by another process.
+
 `jh ide upload-uf2` builds an RP image for an existing BOOTSEL volume.
 `jh ide upload-ota` builds the configured RP or ESP-IDF OTA image.
 The commands take a private copy while holding the build lock and check
@@ -1389,6 +1408,18 @@ compile database and writes `.vscode/c_cpp_properties.json`. Use
 `--assembly <name>` or `--variant <id>` to select the database for that
 configuration. cpptools reads the database directly. CMake builds select
 `gcc-arm`, while ESP-IDF uses the compiler and flags from the database.
+
+`jh ide sync-board-picker --root <path> --project <path>` refreshes the
+picker and its folder-open task in an existing `.vscode/tasks.json`. It
+updates managed debug tasks and profiles, creating `launch.json` if needed.
+Custom tasks, debuggers and `settings.json` stay intact. The default comes
+from the manifest. For a device tree project the command removes obsolete
+local `target` and `board` keys while keeping the assembly and port.
+Duplicate picker entries stop synchronization before any file is written.
+Use `--verbose` to list each file written. With `--json`, stdout contains
+one `ide.sync-board-picker` result. Its `files` object holds `tasks.json`
+and `launch.json`, and `changed` counts how many of those two files changed.
+The summary and verbose messages go to stderr.
 
 `jh ide vscode sync --project <path> [--root <path>]` updates tasks,
 developer settings and Cortex-Debug profiles. It preserves custom tasks,

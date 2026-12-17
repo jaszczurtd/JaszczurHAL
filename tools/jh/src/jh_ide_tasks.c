@@ -1,4 +1,5 @@
 #include "jh_ide_vscode.h"
+#include "jh_json_check.h"
 #include <string.h>
 
 static bool equals(jb_json_tree_view_t item, const char *key,
@@ -346,17 +347,124 @@ void jh_ide_copy_task_references(jh_vscode_t *ide, esp_json_t *json,
  * drops it when this run no longer generates it, instead of keeping a copy
  * next to the new one. is_assembly_task of vscode_task_config.py applies the
  * same label rule to the device tree tasks of sync-board-picker. */
-static bool managed_generated_task(jh_vscode_t *ide, const char *label) {
+static bool assembly_task(jh_vscode_t *ide, const char *label) {
   const char *check = jh_ide_field(&ide->env, ide->tree_check, "label");
-  if ((*check != '\0' && strcmp(label, check) == 0) ||
-      strncmp(label, JH_VSCODE_DEBUG_TASK " ",
-              strlen(JH_VSCODE_DEBUG_TASK " ")) == 0)
+  return (*check != '\0' && strcmp(label, check) == 0) ||
+         strncmp(label, JH_VSCODE_DEBUG_TASK " ",
+                 strlen(JH_VSCODE_DEBUG_TASK " ")) == 0;
+}
+
+static bool managed_generated_task(jh_vscode_t *ide, const char *label) {
+  if (assembly_task(ide, label))
     return true;
   for (size_t i = 0; i < COUNTOF(variant_choices); ++i)
     if (strncmp(label, variant_choices[i].label,
                 strlen(variant_choices[i].label)) == 0)
       return true;
   return false;
+}
+
+/* Folder open owns individual fields of the picker and its task. Replace
+ * those fields as whole values, leaving extension keys in their positions. */
+static void update_item(esp_json_t *json, jb_json_tree_view_t old,
+                        jb_json_tree_view_t desired) {
+  esp_json_object(json, NULL);
+  for (size_t i = 0; i < jh_json_count(old); ++i) {
+    const jb_json_tree_view_t item = jh_json_item(old, i);
+    jb_json_tree_view_t value = {0};
+    jh_ide_member(json, jb_json_tree_find(desired, jh_json_key(item), &value) ==
+                                HAL_OK
+                            ? value
+                            : item);
+  }
+  for (size_t i = 0; i < jh_json_count(desired); ++i) {
+    const jb_json_tree_view_t item = jh_json_item(desired, i);
+    jb_json_tree_view_t value = {0};
+    if (jb_json_tree_find(old, jh_json_key(item), &value) != HAL_OK)
+      jh_ide_member(json, item);
+  }
+  esp_json_object_end(json);
+}
+
+static bool current_assembly_tasks(jh_vscode_t *ide, jb_json_tree_view_t tasks,
+                                   jb_json_tree_view_t desired) {
+  size_t next = 0;
+  for (size_t i = 0; i < jh_json_count(tasks); ++i) {
+    const jb_json_tree_view_t item = jh_json_item(tasks, i);
+    if (assembly_task(ide, jh_ide_field(&ide->env, item, "label")) &&
+        (next == jh_json_count(desired) ||
+         !esp_tree_equal(&ide->env, item, jh_json_item(desired, next++))))
+      return false;
+  }
+  return next == jh_json_count(desired);
+}
+
+static void update_list(jh_vscode_t *ide, esp_json_t *json,
+                        jb_json_tree_view_t current, const char *field,
+                        const char *key, jb_json_tree_view_t desired,
+                        jb_json_tree_view_t generated) {
+  jh_esp_t *e = &ide->env;
+  const jb_json_tree_view_t list = jh_json_field(current, field);
+  const char *id = jh_ide_field(e, desired, key);
+  const bool replace =
+      generated.tree && !current_assembly_tasks(ide, list, generated);
+  bool found = false;
+  esp_json_array(json, field);
+  for (size_t i = 0; i < jh_json_count(list); ++i) {
+    const jb_json_tree_view_t item = jh_json_item(list, i);
+    if (equals(item, key, id)) {
+      if (found) {
+        (void)ESP_FAIL(e, jh_span("tasks.json contains duplicate '"),
+                       jh_span(id), jh_span("' "), jh_span(field));
+        break;
+      }
+      update_item(json, item, desired);
+      found = true;
+    } else if (!replace || !assembly_task(ide, jh_ide_field(e, item, "label")))
+      esp_json_tree(json, NULL, item);
+  }
+  if (!found)
+    esp_json_tree(json, NULL, desired);
+  if (replace)
+    for (size_t i = 0; i < jh_json_count(generated); ++i)
+      esp_json_tree(json, NULL, jh_json_item(generated, i));
+  esp_json_array_end(json);
+}
+
+static void sync_picker(jh_vscode_t *ide, esp_json_t *json,
+                        jb_json_tree_view_t current) {
+  jh_esp_t *e = &ide->env;
+  const size_t index = task_template_index(ide, "Project: Sync board picker");
+  if (index == jh_json_count(ide->task_template)) {
+    (void)ESP_FAIL(e, jh_span("missing sync-board-picker task template"));
+    return;
+  }
+  esp_json_t defaults = {0};
+  if (esp_json_begin(e, &defaults)) {
+    esp_json_array(&defaults, "inputs");
+    picker(ide, &defaults);
+    esp_json_array_end(&defaults);
+    esp_json_array(&defaults, "tasks");
+    if (ide->assemblies.tree)
+      debug_tasks(ide, &defaults);
+    esp_json_array_end(&defaults);
+  }
+  esp_json_end(&defaults);
+  jb_json_tree_view_t view = {0};
+  jb_json_tree_t *tree =
+      esp_storage(e, defaults.status)
+          ? esp_parse_text(e, jh_string_span(&defaults.text), &view)
+          : NULL;
+  if (tree) {
+    update_list(ide, json, current, "inputs", "id",
+                jh_json_item(jh_json_field(view, "inputs"), 0),
+                (jb_json_tree_view_t){0});
+    update_list(ide, json, current, "tasks", "label",
+                jh_json_item(ide->task_template, index),
+                jh_json_field(view, "tasks"));
+  }
+  jb_json_tree_destroy(tree);
+  jb_string_destroy(&defaults.text);
 }
 
 static void user_tasks(jh_vscode_t *ide, esp_json_t *json,
@@ -378,6 +486,10 @@ static void user_tasks(jh_vscode_t *ide, esp_json_t *json,
 
 void jh_ide_tasks(jh_vscode_t *ide, esp_json_t *json,
                   jb_json_tree_view_t current) {
+  if (ide->picker_only) {
+    sync_picker(ide, json, current);
+    return;
+  }
   esp_json_string(json, "version", jh_span("2.0.0"));
   esp_json_array(json, "inputs");
   picker(ide, json);

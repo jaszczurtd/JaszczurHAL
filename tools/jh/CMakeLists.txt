@@ -350,7 +350,9 @@ if(BUILD_TESTING)
   target_compile_definitions(jh_failure_objects PRIVATE
     jb_fs_status=jh_test_fs_status jb_fs_mkdir=jh_test_fs_mkdir
     jh_serial_check=jh_test_serial_check jh_serial_list=jh_test_serial_list
-    jh_bootsel_scan=jh_test_bootsel_scan
+    jh_bootsel_scan=jh_test_bootsel_scan jh_bootsel_upload=jh_test_bootsel_upload
+    jh_monitor_release_upload=jh_test_monitor_release_upload
+    jh_process_scratch=jh_test_process_scratch
     jh_process_lock_directory_mode=jh_test_lock_directory_mode
     jh_project_config_read=jh_test_config_read jh_esp_run=jh_test_esp_run)
   jh_tool_target(jh_failure_objects)

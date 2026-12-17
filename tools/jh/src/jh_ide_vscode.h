@@ -20,7 +20,7 @@ typedef struct {
       tree_check, launch_template;
   const char *project, *hal_relative, *module, *usb_product;
   const char *assembly, *target, *board;
-  bool example;
+  bool example, picker_only;
 } jh_vscode_t;
 
 const char *jh_ide_field(jh_esp_t *e, jb_json_tree_view_t object,

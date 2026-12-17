@@ -18,6 +18,9 @@ if "%~1"=="monitor" goto native_ide
 if "%~1"=="list-ports" goto native_ide
 if "%~1"=="change-port" goto native_ide
 if "%~1"=="select-board" goto native_ide
+if "%~1"=="sync-board-picker" goto native_ide
+if "%~1"=="upload" goto native_ide
+if "%~1"=="clear-identity" goto native_ide
 if "%~1"=="upload-uf2" goto native_ide
 if "%~1"=="upload-ota" goto native_ide
 

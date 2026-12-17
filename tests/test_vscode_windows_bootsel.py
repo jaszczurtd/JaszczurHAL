@@ -43,17 +43,6 @@ with TemporaryDirectory(prefix="jh windows bootsel ") as temporary:
 
     config.update({"toolchain": "cmake", "target": "rp2350-arm",
                    "uploadPort": "COM17", "identity": identity})
-    args = runtime.build_parser().parse_args(["upload", "--project", str(project)])
-    with patch.object(runtime, "load_config_for_action", return_value=(project, config, 0)), patch.object(
-        runtime, "build_preflight_diagnostics", return_value=[]
-    ), patch.object(runtime, "bootsel_inventory", return_value=([mount], [record])) as scan, patch.object(
-        runtime, "upload_built_image", return_value=0
-    ) as upload, patch.object(runtime, "release_port_for_upload") as release:
-        assert runtime.command_upload(args) == 0
-    scan.assert_called_once_with(volume)
-    upload.assert_called_once_with(args, project, config)
-    release.assert_not_called()
-
     source = project / "moduł RP.uf2"
     for port, bypass, child_result, expected_status in (
         (None, False, 0, 0), ("COM17", False, 0, 0), ("COM17", True, 6, 6),

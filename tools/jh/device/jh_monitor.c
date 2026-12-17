@@ -734,14 +734,157 @@ static hal_status_t same_monitor(const jh_monitor_host_t *host,
   return status;
 }
 
-hal_status_t jh_monitor_lock_policy(const jh_monitor_host_t *host,
-                                    const char *project, const char *port,
-                                    jh_monitor_policy_t policy,
-                                    jb_string_t *report, bool *free) {
+/* Older native and Python uploaders wrote only the decimal PID. A second
+ * line records the start identity so that PID reuse cannot stall a monitor. */
+static hal_status_t inspect_upload(const jh_monitor_host_t *host,
+                                   const char *path, bool finish,
+                                   bool *active) {
+  *active = false;
+  jb_fs_info_t info = {0};
+  hal_status_t status = jb_fs_status(path, false, &info);
+  if (status == HAL_ENOENT)
+    return HAL_OK;
+  if (status != HAL_OK)
+    return status;
+  if (info.kind != JB_FS_REGULAR || !info.size || info.size > 256)
+    return HAL_EBUSY;
+  jb_file_data_t file = {0};
+  status = jb_file_read(path, 256, &file);
+  if (status != HAL_OK)
+    return status == HAL_ENOENT ? HAL_OK : status;
+  const char *text = (const char *)file.data;
+  size_t end = 0;
+  while (end < file.length && text[end] >= '0' && text[end] <= '9')
+    ++end;
+  uint64_t number = 0;
+  bool negative = false;
+  if (!end || (end < file.length && text[end] != '\n') ||
+      memchr(text, '\0', file.length) ||
+      !jh_python_int((jb_json_span_t){text, end}, 10, (uint64_t)UINT32_MAX + 1u,
+                     &negative, &number) ||
+      !number || number > UINT32_MAX) {
+    jb_file_release(&file);
+    return HAL_EBUSY;
+  }
+  const uint32_t pid = (uint32_t)number;
+  const size_t offset = end < file.length ? end + 1 : end;
+  const jb_json_span_t saved = {text + offset, file.length - offset};
+  jb_string_t start = {0};
+  bool exited = false;
+  status = jb_string_init(&start, jb_heap_allocator());
+  if (status == HAL_OK) {
+    if (host && host->identity) {
+      status = start_identity(host, pid, &start);
+      exited = status == HAL_OK && !start.length;
+    } else {
+      status = jh_process_probe_identity(pid, &start, &exited);
+    }
+  }
+  const bool reused = saved.length && start.length &&
+                      !jh_span_equal(saved, jh_string_span(&start));
+  jb_string_destroy(&start);
+  jb_file_release(&file);
+  if (status != HAL_OK)
+    return status;
+  if (finish && (pid != self_pid(host) || reused))
+    return HAL_EBUSY;
+  if (!finish && !exited && !reused) {
+    *active = true;
+    return HAL_OK;
+  }
+  status = jb_fs_remove(path, false);
+  return status == HAL_ENOENT ? HAL_OK : status;
+}
+
+static hal_status_t publish_upload(const jh_monitor_host_t *host,
+                                   const char *path, bool *created) {
+  const uint32_t pid = self_pid(host);
+  jb_string_t start = {0};
+  hal_status_t status = jb_string_init(&start, jb_heap_allocator());
+  if (status == HAL_OK)
+    status = start_identity(host, pid, &start);
+  if (status == HAL_OK) {
+    char text[256];
+    const int size = snprintf(text, sizeof text, "%lu%s%s", (unsigned long)pid,
+                              start.length ? "\n" : "", jb_string_data(&start));
+    status = size < 0 || (size_t)size >= sizeof text
+                 ? HAL_EOVERFLOW
+                 : jh_process_publish_new(path, text, (size_t)size, created);
+  }
+  jb_string_destroy(&start);
+  return status;
+}
+
+/* Hold the .vscode lock only across inspection, removal and publication.
+ * Two processes recovering the same stale marker must never unlink the
+ * winner's new marker. The project build lock can already be held here. */
+typedef enum { CLAIM_UPLOAD, CHECK_UPLOAD, FINISH_UPLOAD } upload_action_t;
+
+static hal_status_t update_upload(const jh_monitor_host_t *host,
+                                  const char *path, upload_action_t action,
+                                  bool *result) {
+  bool busy = false, created = false;
+  jh_process_directory_lock_t *lock = NULL;
+  jb_string_t directory = {0};
+  jh_failure_t failure;
+  jh_failure_init(&failure);
+  hal_status_t status = jb_string_init(&directory, jb_heap_allocator());
+  if (status == HAL_OK)
+    status = jh_path_parent(path, &directory, &failure);
+  if (status == HAL_OK && action == CLAIM_UPLOAD)
+    status = jb_fs_mkdir(jb_string_data(&directory), true);
+  if (status == HAL_OK)
+    status = jh_process_lock_directory_mode(
+        jb_string_data(&directory), false, host ? host->canceled : NULL,
+        host ? host->context : NULL, NULL, NULL, &lock);
+  if (status == HAL_OK)
+    status = inspect_upload(host, path, action == FINISH_UPLOAD, &busy);
+  if (status == HAL_OK && action == CLAIM_UPLOAD) {
+    if (!busy)
+      status = publish_upload(host, path, &created);
+    if (!created && status == HAL_OK)
+      status = HAL_EBUSY;
+  }
+  *result = action == CLAIM_UPLOAD ? created : busy;
+  const hal_status_t unlocked = jh_process_unlock_directory(&lock);
+  jh_failure_destroy(&failure);
+  jb_string_destroy(&directory);
+  if (action != CLAIM_UPLOAD && status == HAL_ENOENT)
+    status = HAL_OK;
+  return status == HAL_OK ? unlocked : status;
+}
+
+hal_status_t jh_monitor_upload_active(const jh_monitor_host_t *host,
+                                      const char *path, bool *active) {
+  return update_upload(host, path, CHECK_UPLOAD, active);
+}
+
+hal_status_t jh_monitor_upload_finish(const char *path) {
+  bool unused;
+  return update_upload(NULL, path, FINISH_UPLOAD, &unused);
+}
+
+static hal_status_t begin_upload(const jh_monitor_host_t *host,
+                                 const char *project, jb_string_t *marker) {
+  bool created = false;
+  hal_status_t status = jh_monitor_upload_marker(project, marker);
+  if (status == HAL_OK)
+    status =
+        update_upload(host, jb_string_data(marker), CLAIM_UPLOAD, &created);
+  if (!created)
+    jb_string_clear(marker);
+  return status;
+}
+
+static hal_status_t request_port(const jh_monitor_host_t *host,
+                                 const char *project, const char *port,
+                                 jh_monitor_policy_t policy,
+                                 jb_string_t *marker, jb_string_t *report,
+                                 bool *free) {
   *free = false;
   jb_string_clear(report);
   snapshot_t snapshot;
-  jh_monitor_owner_t current;
+  jh_monitor_owner_t current = {0};
   hal_status_t status = snapshot_init(&snapshot);
   if (status == HAL_OK)
     status = jh_monitor_owner_init(&current);
@@ -772,10 +915,13 @@ hal_status_t jh_monitor_lock_policy(const jh_monitor_host_t *host,
   }
   /* ProcessLookupError and PermissionError keep the port busy; so does any
    * other failure of the request, where Python raises. */
-  if (jh_monitor_release_request(host, &snapshot.owner,
-                                 JH_MONITOR_RELEASE_REPLACE) != HAL_OK)
+  if (marker && (status = begin_upload(host, project, marker)) != HAL_OK)
     goto done;
-  status = wait_released(host, project, port, 2000u, free);
+  if (jh_monitor_release_request(host, &snapshot.owner,
+                                 marker ? JH_MONITOR_RELEASE_UPLOAD
+                                        : JH_MONITOR_RELEASE_REPLACE) != HAL_OK)
+    goto done;
+  status = wait_released(host, project, port, marker ? 3000u : 2000u, free);
   if (status != HAL_OK || *free || canceled(host))
     goto done;
   bool same = false;
@@ -788,6 +934,21 @@ done:
   if (status != HAL_OK)
     *free = false;
   return status;
+}
+
+hal_status_t jh_monitor_lock_policy(const jh_monitor_host_t *host,
+                                    const char *project, const char *port,
+                                    jh_monitor_policy_t policy,
+                                    jb_string_t *report, bool *free) {
+  return request_port(host, project, port, policy, NULL, report, free);
+}
+
+hal_status_t jh_monitor_release_upload(const jh_monitor_host_t *host,
+                                       const char *project, const char *port,
+                                       jb_string_t *marker, jb_string_t *report,
+                                       bool *free) {
+  return request_port(host, project, port, JH_MONITOR_REPLACE_OWN, marker,
+                      report, free);
 }
 
 void jh_monitor_reader_init(jh_monitor_reader_t *reader,

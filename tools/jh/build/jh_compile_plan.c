@@ -909,7 +909,10 @@ static bool cmake_plan(jh_compile_ctx_t *c, jb_json_tree_view_t config,
   /* cmake_targets: the defaults, then the manifest's targets. */
   const char *target_name = debug ? "firmware_debug" : "firmware";
   const char *target_key = debug ? "buildDebug" : "build";
-  if (c->options->compile_db) {
+  if (c->options->upload) {
+    target_key = "upload";
+    target_name = "firmware_upload";
+  } else if (c->options->compile_db) {
     target_key = "compileDb";
     target_name = "firmware_compile_db";
   }
@@ -1013,6 +1016,23 @@ static bool esp_plan(jh_compile_ctx_t *c, jb_json_tree_view_t config,
   }
   cc_set(c, plan, "espInputs", cc_root(inputs));
 
+  /* A project extension still takes the legacy runner's flash arguments.
+   * Generated projects naming our compatibility script use native flash. */
+  if (c->options->upload && cc_has(esp, "runner")) {
+    const char *runner = cc_str(c, cc_get(esp, "runner"));
+    jb_json_span_t name = {0};
+    if (!runner || !jh_python_strip(jh_span(runner), &name) || !name.length)
+      (void)CC_FAIL(c, jh_span("ESP-IDF target is missing its runner path"));
+    else {
+      const char *path =
+          esp_resolve(&c->e, esp_expand_user(&c->e, runner), c->project_dir);
+      if (!cc_same_path(
+              path, esp_resolve(&c->e, "scripts/build_esp_idf.py", c->root))) {
+        cc_set_text(c, plan, "flashRunner", path);
+        cc_set_text(c, plan, "flashPython", python_executable(c));
+      }
+    }
+  }
   /* Keep the equivalent standalone commands available in dry-run plans. */
   static const char *const actions[] = {"build", "artifacts", "flash"};
   for (size_t a = 0; a < COUNTOF(actions) && cc_ok(c); ++a) {

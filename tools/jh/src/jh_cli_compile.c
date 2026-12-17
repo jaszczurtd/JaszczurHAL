@@ -224,6 +224,7 @@ bool jh_cli_run_build(jh_cli_t *ctx, const jh_compile_options_t *options,
     return true;
   const int code = ctx->failure.exit_code;
   if (strcmp(ctx->command->first, "ide") == 0 && code != 8 && code != 130 &&
+      !(options->upload && (code == 4 || code == 6)) &&
       !(options->compile_db && code == 1)) {
     jb_json_tree_view_t plan = {0};
     jb_json_span_t toolchain = {0};
@@ -327,10 +328,11 @@ int jh_cli_compile(jh_cli_t *ctx) {
   options.canceled = dry_run ? NULL : jh_cli_canceled;
   if (ctx->failure.status != HAL_OK)
     return 0;
-  if (strcmp(ctx->command->name, "ide.upload-uf2") == 0 ||
+  if (strcmp(ctx->command->name, "ide.upload") == 0 ||
+      strcmp(ctx->command->name, "ide.clear-identity") == 0 ||
+      strcmp(ctx->command->name, "ide.upload-uf2") == 0 ||
       strcmp(ctx->command->name, "ide.upload-ota") == 0) {
-    jh_cli_ide_upload(ctx, &options,
-                      strcmp(ctx->command->name, "ide.upload-ota") == 0);
+    jh_cli_ide_upload(ctx, &options);
     return 0;
   }
   if (model_only) {

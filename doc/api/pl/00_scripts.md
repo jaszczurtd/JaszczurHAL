@@ -1055,13 +1055,12 @@ zdefiniowane w [Interfejsach narzędziowych](#interfejsy-narzędziowe).
 
 ### `scripts/vscode_task_config.py`
 
-Moduł źródłowy używany do generowania rozszerzeń VS Code, opisu
-skrótów klawiszowych, definicji zadań, pola wyboru płytki oraz
-zarządzanych profili Cortex-Debug. Udostępnia również funkcje migracji i
-synchronizacji używanych przez `sync-board-picker`. Generowane projekty,
-samodzielny generator projektów oraz testy aktualności plików generowanych importują te funkcje
-zamiast utrzymywać osobne szablony JSON. Zachowanie widoczne dla użytkownika
-każdego generowanego zadania jest udokumentowane w
+Generatory projektów i testy aktualności plików importują ten moduł do
+obsługi rozszerzeń VS Code, skrótów klawiszowych, zadań, wyboru płytki
+i profili Cortex-Debug. Po otwarciu zaufanego katalogu polecenie
+`jh ide sync-board-picker` odświeża selektor, jego automatyczne zadanie
+i zarządzane wpisy debugowania bezpośrednio w C. Opis każdego generowanego
+zadania znajduje się w
 [Generowanych zadaniach VS Code](../../../vscode/README.pl.md#generowane-zadania-vs-code).
 
 Przy zmianie nazwy zadania zarządzanego zmień jego etykietę w tym module,

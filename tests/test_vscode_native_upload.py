@@ -39,281 +39,9 @@ ota_manifest = {
     },
 }
 assert module.normalize_manifest(ota_manifest)["ota"] == ota_manifest["ota"]
-assert module.native_rp_upload_uses_serial_bootsel(
-    {"target": "rp2040"}, "serial"
-)
-assert module.native_rp_upload_uses_serial_bootsel(
-    {"target": "rp2350-arm"}, "uf2"
-)
-assert module.native_rp_upload_uses_serial_bootsel(
-    {"target": "rp2350-riscv"}, None
-)
-assert not module.native_rp_upload_uses_serial_bootsel(
-    {"target": "stm32g474"}, "serial"
-)
-assert not module.native_rp_upload_uses_serial_bootsel(
-    {"target": "rp2040"}, "custom"
-)
 
-serial_upload_args = SimpleNamespace(
-    allow_unverified_port=False,
-    port=None,
-)
-serial_upload_config = {
-    "toolchain": "cmake",
-    "target": "rp2040",
-    "uploadPort": "/dev/ttyACM7",
-    "upload": {"strategy": "serial"},
-}
-with patch.object(
-    module,
-    "load_config_for_action",
-    return_value=(ROOT / "examples" / "01_core_runtime", serial_upload_config, 0),
-), patch.object(
-    module, "build_preflight_diagnostics", return_value=[]
-), patch.object(
-    module, "upload_port_path_exists", return_value=True
-), patch.object(
-    module, "verify_upload_port", return_value=0
-), patch.object(
-    module, "resolve_upload_port_for_tool", side_effect=lambda port: port
-), patch.object(
-    module, "release_port_for_upload", return_value=0
-), patch.object(
-    module, "command_build", return_value=0
-), patch.object(
-    module, "upload_built_image", return_value=0
-) as uf2_mock, patch.object(
-    module, "run_cmake_upload", return_value=0
-) as cmake_target_mock, patch.object(
-    module, "end_upload_release"
-):
-    assert module.command_upload(serial_upload_args) == 0
-
-uf2_mock.assert_called_once_with(
-    serial_upload_args, ROOT / "examples" / "01_core_runtime", serial_upload_config,
-    port="/dev/ttyACM7", build_port="/dev/ttyACM7", allow_unverified_port=False,
-)
-cmake_target_mock.assert_not_called()
-
-# The adapter configures the same tree as builds. A custom serial flasher
-# receives the native device after monitor release, while OpenOCD needs no
-# port handling. A failed configure or one using a different board must
-# never reach the upload target.
-for strategy, configure_status, configured_board in (
-    ("custom", 0, "nucleo-g474re"),
-    ("openocd", 0, "nucleo-g474re"),
-    ("custom", module.EXIT_BUILD, "nucleo-g474re"),
-    ("custom", 0, "weact-stm32g474ceu6"),
-):
-    project = ROOT / "examples" / "01_core_runtime"
-    selected_port = "/dev/serial/by-id/usb-Fixture-if00"
-    native_port = "/dev/ttyACM7"
-    serial = strategy != "openocd"
-    config = {
-        "toolchain": "cmake",
-        "target": "stm32g474",
-        "board": "nucleo-g474re",
-        "upload": {"strategy": strategy, "port": selected_port},
-    }
-    if serial:
-        config["cmake"] = {"targets": {"upload": "custom_upload"}}
-    project_args = module.build_parser().parse_args(["upload", "--project", str(project)])
-    plan = {
-        "build": ["fixture-cmake", "--build", "ignored", "--target", "firmware"],
-        "artifactDir": "native artifact directory",
-        "cmakeBuildDir": "native CMake tree",
-        "buildEnvironment": {"JH_MANAGED_BUILD_ROOT": "native build root"},
-    }
-    calls = []
-
-    def configured_project():
-        calls.append("configure")
-        built = {**config, "board": configured_board}
-        if serial:
-            built["uploadPort"] = native_port
-            built["upload"] = {**config["upload"], "port": native_port}
-        return json.dumps({"config": built, "plan": plan}), None
-
-    with patch.object(
-        module, "load_config_for_action", return_value=(project, config, 0)
-    ), patch.object(
-        module, "build_preflight_diagnostics", return_value=[]
-    ), patch.object(
-        module, "verify_upload_port", return_value=0
-    ) as verify, patch.object(
-        module, "resolve_upload_port_for_tool", return_value=native_port
-    ) as resolve_port, patch.object(
-        module, "release_port_for_upload", side_effect=lambda *_: calls.append("release") or 0
-    ) as release, patch.object(
-        module.hal_script("project_config"), "jh_executable", return_value="fixture-jh"
-    ), patch.object(module.subprocess, "Popen") as native, patch.object(
-        module, "run_command_capture", side_effect=lambda *args, **kwargs: (
-            calls.append("upload") or 0, ""
-        ),
-    ) as cmake_upload, patch.object(
-        module, "end_upload_release", side_effect=lambda *_: calls.append("end")
-    ) as end_release, patch.object(module, "print_memory_map_overview"):
-        child = native.return_value.__enter__.return_value
-        child.returncode = configure_status
-        child.communicate.side_effect = configured_project
-        status = module.command_upload(project_args)
-    upload_allowed = configure_status == 0 and configured_board == config["board"]
-    assert status == (0 if upload_allowed else module.EXIT_UPLOAD)
-    assert project_args.port is None
-    command = native.call_args.args[0]
-    assert command[-2:] == ["--configure-only", "--json"]
-    assert (command[command.index("--port") + 1] if "--port" in command else None) == (
-        native_port if serial else None
-    )
-    expected = ["release"] if serial else []
-    expected.append("configure")
-    if upload_allowed:
-        cmake_upload.assert_called_once()
-        assert cmake_upload.call_args.args[0] == [
-            "fixture-cmake", "--build", "native CMake tree", "--target",
-            "custom_upload" if serial else "firmware_upload",
-        ]
-        assert cmake_upload.call_args.kwargs["environment"]["JH_MANAGED_BUILD_ROOT"] == "native build root"
-        expected.append("upload")
-    else:
-        cmake_upload.assert_not_called()
-    if serial:
-        verify.assert_called_once_with(config, selected_port, allow_unverified=False)
-        resolve_port.assert_called_once_with(selected_port)
-        release.assert_called_once_with(native_port, project)
-        end_release.assert_called_once_with(project)
-        expected.append("end")
-    else:
-        verify.assert_not_called()
-        resolve_port.assert_not_called()
-        release.assert_not_called()
-        end_release.assert_not_called()
-    assert calls == expected
-
-stale_port_config = {
-    "toolchain": "cmake",
-    "target": "rp2040",
-    "uploadPort": "/dev/serial/by-id/usb-Fixture-stale-if00",
-    "upload": {"strategy": "serial"},
-}
-boot_mount = Path("/media/test/RPI-RP2")
-with patch.object(
-    module,
-    "load_config_for_action",
-    return_value=(ROOT / "examples" / "01_core_runtime", stale_port_config, 0),
-) as stale_port_config_read, patch.object(
-    module, "build_preflight_diagnostics", return_value=[]
-), patch.object(
-    module, "upload_port_path_exists", return_value=False
-), patch.object(
-    module,
-    "bootsel_inventory",
-    return_value=([str(boot_mount)], []),
-), patch.object(
-    module, "upload_built_image", return_value=0
-) as stale_port_uf2, patch.object(
-    module, "verify_upload_port"
-) as stale_port_verify:
-    assert module.command_upload(serial_upload_args) == 0
-
-stale_port_uf2.assert_called_once_with(
-    serial_upload_args, ROOT / "examples" / "01_core_runtime", stale_port_config
-)
-stale_port_config_read.assert_called_once_with(serial_upload_args)
-stale_port_verify.assert_not_called()
-
-replacement_port_config = {
-    "toolchain": "cmake",
-    "target": "rp2040",
-    "uploadPort": "/dev/serial/by-id/usb-Fixture-old-if00",
-    "upload": {"strategy": "serial"},
-    "identity": {
-        "enabled": True,
-        "usbManufacturer": "Fixture",
-        "usbProduct": "Named module",
-    },
-}
+# General upload and BOOTSEL selection run in jh_cli_failures and jh_compile.
 replacement_port = "/dev/ttyACM9"
-with patch.object(
-    module,
-    "load_config_for_action",
-    return_value=(
-        ROOT / "examples" / "01_core_runtime",
-        replacement_port_config,
-        0,
-    ),
-), patch.object(
-    module, "build_preflight_diagnostics", return_value=[]
-), patch.object(
-    module, "upload_port_path_exists", return_value=False
-), patch.object(
-    module, "bootsel_inventory", return_value=([], [])
-), patch.object(
-    module,
-    "select_verified_identity_port",
-    return_value=(replacement_port, 0),
-) as replacement_select, patch.object(
-    module, "verify_upload_port", return_value=0
-) as replacement_verify, patch.object(
-    module, "resolve_upload_port_for_tool", side_effect=lambda port: port
-), patch.object(
-    module, "release_port_for_upload", return_value=0
-) as replacement_release, patch.object(
-    module, "command_build", return_value=0
-), patch.object(
-    module, "upload_built_image", return_value=0
-) as replacement_uf2, patch.object(
-    module, "end_upload_release"
-):
-    assert module.command_upload(serial_upload_args) == 0
-
-replacement_select.assert_called_once_with(replacement_port_config)
-replacement_verify.assert_called_once_with(
-    replacement_port_config,
-    replacement_port,
-    allow_unverified=False,
-)
-replacement_release.assert_called_once_with(
-    replacement_port,
-    ROOT / "examples" / "01_core_runtime",
-)
-replacement_uf2.assert_called_once_with(
-    serial_upload_args, ROOT / "examples" / "01_core_runtime", replacement_port_config,
-    port=replacement_port, build_port=replacement_port, allow_unverified_port=False,
-)
-
-
-explicit_port_args = SimpleNamespace(
-    allow_unverified_port=False,
-    port="/dev/serial/by-id/usb-Fixture-explicit-if00",
-)
-with patch.object(
-    module,
-    "load_config_for_action",
-    return_value=(ROOT / "examples" / "01_core_runtime", stale_port_config, 0),
-), patch.object(
-    module, "build_preflight_diagnostics", return_value=[]
-), patch.object(
-    module, "upload_port_path_exists"
-) as explicit_exists, patch.object(
-    module, "select_verified_identity_port"
-) as explicit_select, patch.object(
-    module, "verify_upload_port", return_value=module.EXIT_UNSAFE_DEVICE
-) as explicit_verify:
-    assert (
-        module.command_upload(explicit_port_args)
-        == module.EXIT_UNSAFE_DEVICE
-    )
-
-explicit_exists.assert_not_called()
-explicit_select.assert_not_called()
-explicit_verify.assert_called_once_with(
-    stale_port_config,
-    explicit_port_args.port,
-    allow_unverified=False,
-)
-
 monitor_config = {
     "uploadPort": "/dev/serial/by-id/usb-Fixture-old-if00",
     "identity": {
@@ -423,53 +151,9 @@ assert not module.managed_build_dir_allowed(
     ROOT / "examples" / "01_core_runtime",
 )
 
-serial_style_config = {
-    "toolchain": "cmake",
-    "target": "rp2040",
-    "uploadPort": "/dev/serial/by-id/usb-Fixture-if00",
-    "upload": {"strategy": "serial"},
-}
-upload_args = SimpleNamespace(port=None, allow_unverified_port=False)
-with patch.object(
-    module,
-    "load_config_for_action",
-    return_value=(ROOT / "examples" / "01_core_runtime", serial_style_config, 0),
-), patch.object(
-    module, "build_preflight_diagnostics", return_value=[]
-), patch.object(
-    module, "upload_port_path_exists", return_value=True
-), patch.object(
-    module, "verify_upload_port", return_value=0
-), patch.object(
-    module,
-    "resolve_upload_port_for_tool",
-    return_value="/dev/ttyACM7",
-), patch.object(
-    module, "release_port_for_upload", return_value=0
-), patch.object(
-    module, "command_build", return_value=0
-) as build, patch.object(
-    module, "upload_built_image", return_value=0
-) as upload_uf2, patch.object(
-    module, "run_cmake_upload"
-) as cmake_upload, patch.object(
-    module, "end_upload_release"
-):
-    status = module.command_upload(upload_args)
-
-assert status == 0
-build.assert_not_called()
-upload_uf2.assert_called_once_with(
-    upload_args, ROOT / "examples" / "01_core_runtime", serial_style_config,
-    port="/dev/serial/by-id/usb-Fixture-if00", build_port="/dev/ttyACM7",
-    allow_unverified_port=False,
-)
-cmake_upload.assert_not_called()
-
-
 # The original selection, the native plan (possibly made after taking the
 # build lock), and the current project must agree before the adapter sends
-# an image. The neutral firmware has its own identity in the native plan.
+# an image. The native CLI tests cover the neutral firmware separately.
 with TemporaryDirectory(prefix="jh-upload-guard-") as work:
     project = Path(work)
     selected = {
@@ -483,7 +167,6 @@ with TemporaryDirectory(prefix="jh-upload-guard-") as work:
         ("upload-ota", {"ota": {"hostname": "A", "host": "192.0.2.11"}}, True),
         ("upload-ota", {"artifacts": {"ota": "B.ota", "uf2": "A.uf2"}}, False),
         ("upload-uf2", {"artifacts": {"ota": "A.ota", "uf2": "B.uf2"}}, False),
-        ("clear-identity", {"identity": {"enabled": True, "usbSerialNumber": "B"}}, True),
         ("upload-uf2", {"board": "pico2"}, True),
     ):
         args = module.build_parser().parse_args([action, "--project", str(project)])
@@ -492,8 +175,6 @@ with TemporaryDirectory(prefix="jh-upload-guard-") as work:
         # plan, or a late edit after an otherwise matching plan.
         current = updated if during_build else selected
         configured = dict(selected if during_build else updated)
-        if action == "clear-identity":
-            configured["identity"] = {"enabled": False}
         def finish_build(command, _env, **_kwargs):
             image = "ota" if action == "upload-ota" else "uf2"
             directory = Path(command[command.index(f"--{image}-copy") + 1])
@@ -516,9 +197,9 @@ with TemporaryDirectory(prefix="jh-upload-guard-") as work:
     args = module.build_parser().parse_args(["upload-ota", "--project", str(project), "--host", "192.0.2.20"])
     changed_host = {**selected, "ota": {"hostname": "A", "host": "192.0.2.11"}}
     with patch.object(module, "load_config_for_action", return_value=(project, changed_host, 0)):
-        assert module.recheck_upload_config(args, project, selected, changed_host, "ota", None) == 0
+        assert module.recheck_upload_config(args, project, selected, changed_host, "ota") == 0
 
-    for action in ("upload-uf2", "clear-identity", "upload-ota"):
+    for action in ("upload-uf2", "upload-ota"):
         args = module.build_parser().parse_args([action, "--project", str(project)])
         with patch.object(module, "load_config_for_action", return_value=(project, selected, 0)), patch.object(
             module, "bootsel_inventory", return_value=(["fixture"], [])

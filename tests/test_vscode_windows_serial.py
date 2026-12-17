@@ -236,8 +236,9 @@ with TemporaryDirectory(prefix="jh ownership ") as temporary:
 
     set_platform_adapter(ownership_adapter)
     try:
-        ownership_adapter.processes[202] = "foreign-start"
-        ownership_adapter.owners = [202]
+        foreign_pid = os.getpid() + 1
+        ownership_adapter.processes[foreign_pid] = "foreign-start"
+        ownership_adapter.owners = [foreign_pid]
         foreign_error = io.StringIO()
         with redirect_stderr(foreign_error):
             assert (

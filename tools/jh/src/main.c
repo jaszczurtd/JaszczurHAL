@@ -171,6 +171,8 @@ static const option_spec_t options[] = {
     {"password-env", "<name>", "Environment variable holding the OTA password"},
     {"allow-empty-password", NULL,
      "Authorize an OTA upload with an empty password"},
+    {"allow-unverified-port", NULL,
+     "Allow a selected upload port without a matching project USB identity"},
     {"slot-size", "<bytes>",
      "OTA payload capacity advertised by the device (excluding the RP header)"},
     {"sha256", "<hex>",
@@ -543,6 +545,10 @@ static const jh_command_spec_t commands[] = {
       opt_assembly, opt_target, opt_board_option, opt_name, opt_usb_product,
       opt_count}},
     {"ide",
+     "sync-board-picker",
+     "ide.sync-board-picker",
+     {opt_root, opt_project, opt_verbose, opt_count}},
+    {"ide",
      "extensions",
      "ide.extensions",
      {opt_root, opt_code, opt_install, opt_yes, opt_count}},
@@ -624,6 +630,18 @@ static const jh_command_spec_t commands[] = {
      "change-port",
      "ide.change-port",
      {opt_root, opt_project, opt_port, opt_count}},
+    {"ide",
+     "upload",
+     "ide.upload",
+     {opt_root, opt_project, opt_target, opt_board_option, opt_assembly,
+      opt_variant_option, opt_port, opt_bootsel_volume, opt_python, opt_verbose,
+      opt_allow_unverified_port, opt_count}},
+    {"ide",
+     "clear-identity",
+     "ide.clear-identity",
+     {opt_root, opt_project, opt_target, opt_board_option, opt_assembly,
+      opt_variant_option, opt_port, opt_bootsel_volume, opt_python, opt_verbose,
+      opt_allow_unverified_port, opt_count}},
     {"ide",
      "upload-uf2",
      "ide.upload-uf2",
@@ -751,6 +769,8 @@ static const char workflow_usage[] =
     "<address>] [--json]\n"
     "       jh ide resolve-selection --root <path> --project <path>"
     " (--target <id> [--board <id>] | --assembly <name>) --json\n"
+    "       jh ide sync-board-picker --root <path> --project <path> "
+    "[--verbose] [--json]\n"
     "       jh ide select-board --root <path> --project <path>"
     " [--selection <choice> | --interactive]\n"
     "       jh ide monitor|monitor-probe|monitor-any --root <path> --project "
@@ -758,6 +778,9 @@ static const char workflow_usage[] =
     " [--port <port>] [--baud <count>] [--lock-policy <policy>]\n"
     "       jh ide list-ports --root <path> [--project <path>] [--json]\n"
     "       jh ide change-port --project <path> [--port <port>]\n"
+    "       jh ide upload|clear-identity --root <path> --project <path>"
+    " [--assembly <name>] [--variant <id>] [--port <port>]\n"
+    "          [--bootsel-volume <id>] [--allow-unverified-port]\n"
     "       jh ide upload-uf2|upload-ota --root <path> --project <path>"
     " [--assembly <name>] [--variant <id>]\n"
     "       jh example build --root <path> --target <id> [--example <name>]..."
@@ -1145,6 +1168,8 @@ static int dispatch(jh_cli_t *ctx, size_t argc, const char *const *argv) {
   case cmd_ide_monitor_probe:
   case cmd_ide_monitor_any:
   case cmd_ide_list_ports:
+  case cmd_ide_upload:
+  case cmd_ide_clear_identity:
   case cmd_ide_upload_uf2:
   case cmd_ide_upload_ota:
     return jh_cli_compile(ctx);
@@ -1180,6 +1205,7 @@ static int dispatch(jh_cli_t *ctx, size_t argc, const char *const *argv) {
   case cmd_repository_check_message:
     return jh_cli_hook_text(ctx);
   case cmd_ide_vscode:
+  case cmd_ide_sync_board_picker:
     return jh_cli_ide_vscode(ctx);
   case cmd_ide_extensions:
     return jh_cli_ide_extensions(ctx);

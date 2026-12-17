@@ -1326,6 +1326,10 @@ def run_native_editor_action(args: argparse.Namespace, action: str) -> int:
         command = [executable, "ide", action, "--root", str(jaszczurhal_root()),
                    "--project", str(project)]
         keys = ("target", "board", "assembly", "variant", "port", "bootsel_volume")
+        if action == "sync-board-picker":
+            keys = ()
+        if action in {"upload", "clear-identity"} and args.allow_unverified_port:
+            command.append("--allow-unverified-port")
         if action == "ota-discover":
             keys += ("host",)
         if action in {"monitor-probe", "monitor-any"}:
@@ -1773,41 +1777,6 @@ def interactive_board_selection(
     return target, board, 0
 
 
-def stored_assembly(project_dir: Path, manifest: dict[str, Any]) -> tuple[str | None, str]:
-    """The assembly the manifest selects (or the only one), without local
-    state: what generated files and matrices use. None when several
-    assemblies need a choice."""
-    try:
-        chosen, origin = hal_script("device_tree_project").choose(
-            project_dir, None, None,
-            [(manifest.get("assembly"), ".vscode/jaszczurhal.project.json")],
-        )
-    except ValueError:
-        if manifest.get("assembly"):
-            raise
-        return None, ""
-    return chosen["name"], origin
-
-
-def drop_board_path_selection(project_dir: Path) -> None:
-    """Remove 'target' and 'board' from the local state of a project with
-    device_tree.json. They come from the board path, which such a project
-    refuses (JH-HW-BOARD); without them the stored assembly, the manifest's
-    or the only one applies. Other local keys, such as the port, stay."""
-    path = project_dir / ".vscode" / LOCAL_STATE_FILENAME
-    state = load_json_file(path)
-    stale = {key: state[key] for key in ("target", "board") if key in state}
-    if not stale:
-        return
-    kept = {key: value for key, value in state.items() if key not in stale}
-    if kept:
-        write_text_atomic(path, json.dumps(kept, ensure_ascii=False, indent=2) + "\n")
-    else:
-        path.unlink()
-    removed = " ".join(f"{key}={value}" for key, value in stale.items())
-    print(f"Removed the board path selection ({removed}) from .vscode/{LOCAL_STATE_FILENAME}")
-
-
 def resolve_board_change(
     project_dir: Path,
     target: str | None,
@@ -2022,41 +1991,8 @@ def command_select_board(args: argparse.Namespace) -> int:
     )
 
 
-def json_indent_width(text: str) -> int:
-    for line in text.splitlines()[1:]:
-        stripped = line.lstrip()
-        if stripped.startswith('"'):
-            width = len(line) - len(stripped)
-            if width > 0:
-                return width
-    return 4
-
-
 def temporary_directory() -> Path:
     return get_platform_adapter().temporary_directory()
-
-
-def write_text_atomic(path: Path, content: str) -> None:
-    mode = path.stat().st_mode & 0o777 if path.exists() else 0o644
-    temp_path: Path | None = None
-    try:
-        with tempfile.NamedTemporaryFile(
-            mode="w",
-            encoding="utf-8",
-            dir=path.parent,
-            prefix=f".{path.name}.",
-            suffix=".tmp",
-            delete=False,
-        ) as handle:
-            temp_path = Path(handle.name)
-            handle.write(content)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.chmod(temp_path, mode)
-        os.replace(temp_path, path)
-    finally:
-        if temp_path is not None and temp_path.exists():
-            temp_path.unlink()
 
 
 CHECK_HARDWARE_POLL_SECONDS = 0.5
@@ -2111,133 +2047,6 @@ def command_check_hardware(args: argparse.Namespace) -> int:
         while (current := device_tree_file_states(project_dir)) == state:
             time.sleep(CHECK_HARDWARE_POLL_SECONDS)
         state = current
-
-
-def command_sync_board_picker(args: argparse.Namespace) -> int:
-    project_dir = resolve_project(args)
-    if project_dir is None:
-        print("error: sync-board-picker requires --project <path>", file=sys.stderr)
-        return EXIT_USAGE
-    if not project_dir.is_dir():
-        print(f"error: project directory does not exist: {project_dir}", file=sys.stderr)
-        return EXIT_CONFIG
-
-    tasks_path = project_dir / ".vscode" / "tasks.json"
-    launch_path = project_dir / ".vscode" / "launch.json"
-    manifest_path = project_dir / ".vscode" / "jaszczurhal.project.json"
-    if not tasks_path.is_file():
-        print(f"error: VS Code tasks file does not exist: {tasks_path}", file=sys.stderr)
-        return EXIT_CONFIG
-
-    try:
-        tasks_text = tasks_path.read_text(encoding="utf-8")
-        tasks_document = load_json_file(tasks_path)
-        launch_exists = launch_path.is_file()
-        launch_text = launch_path.read_text(encoding="utf-8") if launch_exists else ""
-        launch_document = load_json_file(launch_path)
-        manifest = load_json_file(manifest_path)
-        registry = load_target_registry()
-        selected_assembly = None
-        debug_builds = None
-        if hal_script("device_tree_project").device_tree_path(project_dir) is not None:
-            # This task runs on folder open, so a selection left from the
-            # board path goes before any action can refuse it.
-            drop_board_path_selection(project_dir)
-            # The picker lists the assemblies with the manifest's choice (never
-            # the local one) as default; each debugged assembly and variant
-            # gets its own profile and pre-launch build.
-            selected_assembly, _ = stored_assembly(project_dir, manifest)
-            debug_builds = hal_script("vscode_task_config").assembly_debug_builds(project_dir)
-            selected_target, selected_board = "", ""
-        else:
-            selected_target, selected_board, _ = current_board_selection(
-                registry,
-                {},
-                manifest,
-            )
-            if selected_board is None:
-                raise ValueError(
-                    f"target '{selected_target}' does not define a selectable board"
-                )
-
-        from vscode_task_config import (
-            assembly_launch_document,
-            assembly_tasks,
-            cortex_debug_launch_document,
-            sync_board_picker_document,
-            sync_cortex_debug_launch_document,
-            vscode_launch_executable,
-        )
-
-        tasks_changed = sync_board_picker_document(
-            tasks_document,
-            registry,
-            selected_target,
-            selected_board,
-            project_dir,
-            selected_assembly,
-            assembly_tasks(debug_builds) if debug_builds is not None else None,
-        )
-        if debug_builds is not None:
-            desired_launch = assembly_launch_document(
-                manifest,
-                debug_builds,
-                workspace_dir=project_dir,
-                jh_root=jaszczurhal_root(),
-                default_assembly=selected_assembly,
-            )
-        else:
-            desired_launch = cortex_debug_launch_document(
-                vscode_launch_executable(
-                    manifest,
-                    workspace_dir=project_dir,
-                    jh_root=jaszczurhal_root(),
-                )
-            )
-        launch_changed = sync_cortex_debug_launch_document(launch_document, desired_launch)
-    except (OSError, ValueError) as exc:
-        print(f"error: cannot synchronize VS Code project files: {exc}", file=sys.stderr)
-        return EXIT_CONFIG
-
-    if not tasks_changed and not launch_changed:
-        print(f"VS Code target picker and debug profiles are current: {project_dir}")
-        return 0
-
-    try:
-        if tasks_changed:
-            tasks_content = (
-                json.dumps(
-                    tasks_document,
-                    indent=json_indent_width(tasks_text),
-                    ensure_ascii=False,
-                )
-                + "\n"
-            )
-            write_text_atomic(tasks_path, tasks_content)
-        if launch_changed:
-            launch_content = (
-                json.dumps(
-                    launch_document,
-                    indent=json_indent_width(launch_text) if launch_exists else 4,
-                    ensure_ascii=False,
-                )
-                + "\n"
-            )
-            write_text_atomic(launch_path, launch_content)
-    except OSError as exc:
-        print(f"error: cannot update VS Code project files: {exc}", file=sys.stderr)
-        return EXIT_CONFIG
-
-    updated = []
-    if tasks_changed:
-        updated.append(str(tasks_path))
-    if launch_changed:
-        updated.append(str(launch_path))
-    print(
-        "Updated VS Code target picker and debug profiles from JaszczurHAL: "
-        + ", ".join(updated)
-    )
-    return 0
 
 
 def as_bool(value: Any) -> bool:
@@ -2566,10 +2375,6 @@ def print_identity_upload_requirements(config: dict[str, Any]) -> None:
     print("error: currently no verified serial port was selected and no usable BOOTSEL fallback was chosen", file=sys.stderr)
 
 
-def resolve_upload_port_for_tool(port: str) -> str:
-    return serial_port_check(port)["port"]
-
-
 def upload_port_path_exists(port: str) -> bool:
     return bool(port) and serial_port_check(port, require_available=True)["decision"] == "accepted"
 
@@ -2631,23 +2436,6 @@ def verify_upload_port(config: dict[str, Any], port: str, *, allow_unverified: b
         allow_unverified=allow_unverified,
     )
     return status
-
-
-def resolve_upload_port_for_flash(
-    config: dict[str, Any],
-    port: str,
-    *,
-    allow_unverified: bool = False,
-) -> tuple[str | None, int]:
-    """Recheck identity and resolve the exact device immediately before flash."""
-
-    return _resolve_checked_upload_port(
-        config,
-        port,
-        allow_unverified=allow_unverified,
-        require_available=True,
-        warn_unverified=False,
-    )
 
 
 def process_cmdline(pid: int) -> str:
@@ -2763,105 +2551,6 @@ def release_port_for_upload(port: str, project_dir: Path) -> int:
             print(f"  PID {pid}: {process_cmdline(pid) or '?'}", file=sys.stderr)
     end_upload_release(project_dir)
     return EXIT_UNSAFE_DEVICE
-
-
-def run_command(
-    cmd: list[str],
-    *,
-    verbose: bool = False,
-    environment: dict[str, str] | None = None,
-) -> int:
-    if verbose:
-        print("+ " + " ".join(cmd), flush=True)
-    if Path(cmd[0]).name.lower() in {"cmake", "cmake.exe"}:
-        try:
-            process = subprocess.Popen(
-                cmd,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
-                errors="replace",
-                bufsize=1,
-                env=environment,
-            )
-        except FileNotFoundError:
-            print(f"error: command not found: {cmd[0]}", file=sys.stderr)
-            return EXIT_CONFIG
-        except OSError as exc:
-            print(f"error: failed to run {cmd[0]}: {exc}", file=sys.stderr)
-            return EXIT_GENERIC
-
-        assert process.stdout is not None
-        for line in process.stdout:
-            echo_command_output(line)
-        return int(process.wait())
-
-    try:
-        completed = subprocess.run(cmd, check=False, env=environment)
-    except FileNotFoundError:
-        print(f"error: command not found: {cmd[0]}", file=sys.stderr)
-        return EXIT_CONFIG
-    except OSError as exc:
-        print(f"error: failed to run {cmd[0]}: {exc}", file=sys.stderr)
-        return EXIT_GENERIC
-    return int(completed.returncode)
-
-
-def run_command_capture(
-    cmd: list[str],
-    *,
-    verbose: bool = False,
-    capture_limit: int = 250_000,
-    environment: dict[str, str] | None = None,
-) -> tuple[int, str]:
-    if verbose:
-        print("+ " + " ".join(cmd), flush=True)
-    try:
-        process = subprocess.Popen(
-            cmd,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            errors="replace",
-            bufsize=1,
-            env=environment,
-        )
-    except FileNotFoundError:
-        print(f"error: command not found: {cmd[0]}", file=sys.stderr)
-        return EXIT_CONFIG, ""
-    except OSError as exc:
-        print(f"error: failed to run {cmd[0]}: {exc}", file=sys.stderr)
-        return EXIT_GENERIC, ""
-
-    captured: list[str] = []
-    captured_size = 0
-    assert process.stdout is not None
-    for line in process.stdout:
-        echo_command_output(line)
-        captured.append(line)
-        captured_size += len(line)
-        while captured_size > capture_limit and captured:
-            captured_size -= len(captured.pop(0))
-    return int(process.wait()), "".join(captured)
-
-
-def flash_esp_build(
-    plan: dict[str, Any], port: str, identity: dict[str, Any] | None,
-) -> int:
-    """Flash the manifest bound to this compile result, with its SDK environment."""
-    command = [
-        *plan["flash"], f"--port={port}", "--require-available",
-        "--sha256", plan["espFlashManifestSha256"],
-    ]
-    if identity is not None:
-        command.extend(["--identity-json", identity_json(identity)])
-    environment = {**(cmake_process_environment() or os.environ), **plan.get("buildEnvironment", {})}
-    try:
-        status, _ = run_cancellable_jh(command, environment)
-    except OSError as exc:
-        print(f"error: failed to start ESP-IDF flash: {exc}", file=sys.stderr)
-        return EXIT_UPLOAD
-    return status if status in {0, EXIT_UNSAFE_DEVICE, 130} else EXIT_UPLOAD
 
 
 def memory_overview_enabled() -> bool:
@@ -3278,8 +2967,6 @@ def upload_config_fields(
         "toolchain", "target", "board", "assembly", "variant", "identity",
         "upload", "uploadPort", "cmake", "cmakeBuildDir", "buildDir", "featureResolution",
     )}
-    if image == "flash":
-        fields["espIdf"] = config.get("espIdf")
     if image == "ota":
         ota = resolved_ota_config(config)
         if host:
@@ -3296,7 +2983,7 @@ def upload_config_fields(
 
 def recheck_upload_config(
     args: argparse.Namespace, project_dir: Path, config: dict[str, Any],
-    configured: dict[str, Any], image: str | None, build_port: str | None,
+    configured: dict[str, Any], image: str | None,
 ) -> int:
     host = getattr(args, "host", None)
     selected = upload_config_fields(config, image, host)
@@ -3312,15 +2999,8 @@ def recheck_upload_config(
         return EXIT_UNSAFE_DEVICE
     current_fields = upload_config_fields(current, image, host)
     changed = {key for key in selected if selected[key] != current_fields.get(key)}
-    # jh may have replanned after waiting for the build lock. Its
-    # neutral plan intentionally replaces the project identity and tree.
+    # jh may have replanned after waiting for the build lock.
     built = upload_config_fields(configured, image, host)
-    if image == "neutral":
-        for key in ("identity", "cmake", "cmakeBuildDir", "buildDir"):
-            built.pop(key)
-    if build_port:
-        selected["uploadPort"] = build_port
-        selected["upload"] = {**(config.get("upload") or {}), "port": build_port}
     changed.update(key for key in built if built[key] != selected.get(key))
     if changed:
         print(
@@ -3340,8 +3020,6 @@ def compile_firmware(
     show_memory_overview: bool = True,
     read_plan: bool = False,
     check_upload_config: bool = False,
-    esp_flash: bool = False,
-    build_port: str | None = None,
     uf2_copy: Path | None = None,
     ota_copy: Path | None = None,
 ) -> tuple[int, dict[str, Any]]:
@@ -3364,7 +3042,7 @@ def compile_firmware(
         "--project", str(project_dir), "--python", sys.executable,
     ]
     for key in ("target", "board", "assembly", "variant", "port", "bootsel_volume"):
-        value = build_port if key == "port" and build_port else getattr(args, key, None)
+        value = getattr(args, key, None)
         if value:
             command.extend(["--" + key.replace("_", "-"), str(value)])
     if getattr(args, "verbose", False):
@@ -3415,33 +3093,13 @@ def compile_firmware(
             if not isinstance(configured, dict):
                 raise ValueError("build result must include the configured project")
             image = None
-            if esp_flash:
-                image = "flash"
-            elif mode == "--neutral-identity":
-                image = "neutral"
-            elif ota_copy is not None:
+            if ota_copy is not None:
                 image = "ota"
             elif uf2_copy is not None:
                 image = "uf2"
-            status = recheck_upload_config(args, project_dir, config, configured, image, build_port)
+            status = recheck_upload_config(args, project_dir, config, configured, image)
             if status:
                 return status, {}
-        if esp_flash:
-            command = plan.get("flash")
-            if (
-                not isinstance(command, list)
-                or len(command) < 6
-                or command[:4] != [executable, "esp", "flash", "--root"]
-                or not all(isinstance(arg, str) for arg in command)
-            ):
-                raise ValueError("ESP-IDF build plan must include the native flash command")
-            digest = result.get("espFlashManifestSha256")
-            if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
-                raise ValueError("ESP-IDF build result must include the flash manifest SHA-256")
-            variables = plan.get("buildEnvironment", {})
-            if not isinstance(variables, dict) or not all(isinstance(value, str) for value in variables.values()):
-                raise ValueError("invalid ESP-IDF flash environment")
-            plan["espFlashManifestSha256"] = digest
         for directory, field, key in ((uf2_copy, "uf2", "uf2Copy"), (ota_copy, "ota", "otaCopy")):
             if directory is None:
                 continue
@@ -3463,47 +3121,6 @@ def compile_firmware(
         return EXIT_BUILD, {}
 
 
-def run_cmake_upload(
-    args: argparse.Namespace,
-    project_dir: Path,
-    config: dict[str, Any],
-    *,
-    port: str | None = None,
-) -> int:
-    status, plan = compile_firmware(
-        args, project_dir, config, mode="--configure-only", read_plan=True,
-        check_upload_config=True, build_port=port,
-    )
-    if status != 0:
-        return status
-    build = plan.get("build")
-    environment = plan.get("buildEnvironment")
-    if not (
-        isinstance(build, list)
-        and build
-        and isinstance(build[0], str)
-        and build[0]
-        and isinstance(environment, dict)
-        and all(isinstance(value, str) for value in environment.values())
-    ):
-        print("error: invalid CMake upload build plan", file=sys.stderr)
-        return EXIT_BUILD
-    cmake = config.get("cmake")
-    targets = cmake.get("targets") if isinstance(cmake, dict) else None
-    target = (
-        str(targets.get("upload", "firmware_upload"))
-        if isinstance(targets, dict) else "firmware_upload"
-    )
-    rc, output = run_command_capture(
-        [build[0], "--build", plan["cmakeBuildDir"], "--target", target],
-        verbose=as_bool(config.get("verbose")),
-        environment={**os.environ, **environment},
-    )
-    if rc != 0:
-        print_build_diagnostics(diagnose_build_output(output, config))
-    return rc
-
-
 def command_build(args: argparse.Namespace, *, debug: bool = False, show_memory_overview: bool = True) -> int:
     project_dir, config, status = load_config_for_action(args)
     if status != 0:
@@ -3515,199 +3132,12 @@ def command_build(args: argparse.Namespace, *, debug: bool = False, show_memory_
     return status
 
 
-def native_rp_upload_uses_serial_bootsel(
-    config: dict[str, Any], upload_strategy: str | None
-) -> bool:
-    return (
-        config.get("target") in NATIVE_RP_TARGETS
-        and upload_strategy in {None, "serial", "uf2"}
-    )
-
-
 def configured_bootsel_volume(config: dict[str, Any]) -> str | None:
     upload = config.get("upload")
     if not isinstance(upload, dict):
         return None
     value = str(upload.get("bootselVolume") or "").strip()
     return value or None
-
-
-def command_upload(args: argparse.Namespace) -> int:
-    project_dir, config, status = load_config_for_action(args)
-    if status != 0:
-        return status
-    if config.get("toolchain") == "esp-idf":
-        diagnostics = build_preflight_diagnostics(config, project_dir)
-        if diagnostics:
-            print_build_diagnostics(diagnostics)
-            return EXIT_UPLOAD
-        port = (
-            args.port
-            or config.get("uploadPort")
-            or (config.get("upload") or {}).get("port")
-        )
-        if not port and identity_enabled(config):
-            port, detect_status = select_verified_identity_port(config)
-            if detect_status != 0:
-                return detect_status
-        if not port:
-            print(
-                "error: ESP-IDF upload requires --port or a port selected "
-                "with change-port",
-                file=sys.stderr,
-            )
-            return EXIT_USAGE
-        verify_status = verify_upload_port(
-            config,
-            str(port),
-            allow_unverified=args.allow_unverified_port,
-        )
-        if verify_status != 0:
-            return verify_status
-        requested_port = str(port)
-        build_status, plan = compile_firmware(
-            args, project_dir, config, show_memory_overview=False,
-            read_plan=True, check_upload_config=True, esp_flash=True,
-        )
-        if build_status != 0:
-            return build_status
-        upload_port, recheck_status = resolve_upload_port_for_flash(
-            config,
-            requested_port,
-            allow_unverified=args.allow_unverified_port,
-        )
-        if recheck_status != 0:
-            return recheck_status
-        if upload_port is None:
-            print(
-                "error: ESP-IDF upload port disappeared after the build",
-                file=sys.stderr,
-            )
-            return EXIT_UNSAFE_DEVICE
-        release_status = release_port_for_upload(upload_port, project_dir)
-        if release_status != 0:
-            return release_status
-        try:
-            status = recheck_upload_config(args, project_dir, config, config, "flash", None)
-            if status:
-                return status
-            upload_port, final_status = resolve_upload_port_for_flash(
-                config,
-                requested_port,
-                allow_unverified=args.allow_unverified_port,
-            )
-            if final_status != 0:
-                return final_status
-            if upload_port is None:
-                print(
-                    "error: ESP-IDF upload port disappeared during monitor release",
-                    file=sys.stderr,
-                )
-                return EXIT_UNSAFE_DEVICE
-            tooling = config.get("espIdf") or {}
-            if "runner" in tooling:
-                # A project may supply its own flash extension. Older generated
-                # profiles explicitly name our compatibility entry.
-                runner = tooling["runner"]
-                if not isinstance(runner, str) or not runner.strip():
-                    print("error: ESP-IDF target is missing its runner path", file=sys.stderr)
-                    return EXIT_CONFIG
-                path = (project_dir / Path(runner).expanduser()).resolve()
-                if path != (jaszczurhal_root() / "scripts/build_esp_idf.py").resolve():
-                    # Project runners use the old CLI, without jh esp flash --root.
-                    rc = run_command(
-                        [sys.executable, str(path), "flash", *plan["flash"][5:], "--port", upload_port],
-                        verbose=as_bool(config.get("verbose")), environment=cmake_process_environment(),
-                    )
-                    return 0 if rc == 0 else EXIT_UPLOAD
-            identity = config["identity"] if identity_enabled(config) and not args.allow_unverified_port else None
-            return flash_esp_build(plan, requested_port, identity)
-        finally:
-            end_upload_release(project_dir)
-    if config.get("toolchain") != "cmake":
-        print(f"error: upload for toolchain '{config.get('toolchain')}' is not implemented yet", file=sys.stderr)
-        return EXIT_UNSUPPORTED
-    diagnostics = build_preflight_diagnostics(config, project_dir)
-    if diagnostics:
-        print_build_diagnostics(diagnostics)
-        return EXIT_UPLOAD
-    port = args.port or config.get("uploadPort") or (config.get("upload") or {}).get("port")
-    upload_config = config.get("upload") or {}
-    upload_strategy = upload_config.get("strategy") if isinstance(upload_config, dict) else None
-    native_rp_serial_upload = native_rp_upload_uses_serial_bootsel(
-        config, upload_strategy
-    )
-    bootsel_volume = configured_bootsel_volume(config)
-    if upload_strategy == "openocd":
-        # SWD/JTAG flashers (e.g. STM32 via OpenOCD): no serial port, BOOTSEL,
-        # by-id identity guard, port release, or monitor handoff applies. Delegate
-        # to the CMake firmware_upload target after native configuration.
-        rc = run_cmake_upload(args, project_dir, config)
-        if rc == 0:
-            print_memory_map_overview(config, project_dir)
-            return 0
-        return EXIT_UPLOAD
-    if native_rp_serial_upload and bootsel_volume:
-        selected_candidates, _ = bootsel_inventory(bootsel_volume)
-        if selected_candidates:
-            print(
-                "Explicit BOOTSEL volume detected, using UF2 upload: "
-                f"{bootsel_volume}"
-            )
-            return upload_built_image(args, project_dir, config)
-    if native_rp_serial_upload and not args.port and port:
-        if not upload_port_path_exists(str(port)):
-            bootsel_candidates, _ = bootsel_inventory(bootsel_volume)
-            if bootsel_candidates:
-                print(
-                    "Configured serial upload port is unavailable; "
-                    "BOOTSEL device detected, using UF2 upload."
-                )
-                return upload_built_image(args, project_dir, config)
-            if identity_enabled(config):
-                detected_port, detect_status = select_verified_identity_port(config)
-                if detect_status != 0:
-                    return detect_status
-                if detected_port:
-                    print(
-                        "Configured serial upload port is unavailable; "
-                        "using the single verified CDC device."
-                    )
-                    port = detected_port
-    if not port:
-        bootsel_candidates, _ = bootsel_inventory(bootsel_volume)
-        if bootsel_candidates:
-            print("No serial upload port configured; BOOTSEL device detected, using UF2 upload.")
-            return upload_built_image(args, project_dir, config)
-        if identity_enabled(config):
-            port, detect_status = select_verified_identity_port(config)
-            if detect_status != 0:
-                return detect_status
-        if native_rp_serial_upload and not port:
-            return upload_built_image(args, project_dir, config)
-
-    verify_status = verify_upload_port(config, str(port or ""), allow_unverified=args.allow_unverified_port)
-    if verify_status != 0:
-        return verify_status
-    upload_port = None
-    if port:
-        upload_port = resolve_upload_port_for_tool(str(port))
-        release_status = release_port_for_upload(upload_port, project_dir)
-        if release_status != 0:
-            return release_status
-    try:
-        if native_rp_serial_upload:
-            return upload_built_image(
-                args, project_dir, config, port=str(port), build_port=upload_port,
-                allow_unverified_port=args.allow_unverified_port,
-            )
-        rc = run_cmake_upload(args, project_dir, config, port=upload_port)
-    finally:
-        end_upload_release(project_dir)
-    if rc == 0:
-        print_memory_map_overview(config, project_dir)
-        return 0
-    return EXIT_UPLOAD
 
 
 def command_upload_uf2(args: argparse.Namespace) -> int:
@@ -3747,7 +3177,7 @@ def temporary_upload_directory(prefix: str) -> Iterator[Path]:
 
 def upload_built_image(
     args: argparse.Namespace, project_dir: Path, config: dict[str, Any], *,
-    image: str = "uf2", port: str | None = None, build_port: str | None = None,
+    image: str = "uf2", port: str | None = None,
     allow_unverified_port: bool = False,
 ) -> int:
     """Send the image jh copied before releasing the build lock."""
@@ -3764,16 +3194,15 @@ def upload_built_image(
         return EXIT_UNSUPPORTED
 
     ota = image == "ota"
-    neutral = image == "neutral"
     if not ota and isinstance(get_platform_adapter(), UnsupportedPlatformAdapter):
         print(f"error: BOOTSEL upload is unavailable on {sys.platform}", file=sys.stderr)
         return EXIT_UNSUPPORTED
     try:
         with temporary_upload_directory("jh-ota-" if ota else "jh-uf2-") as directory:
             status, plan = compile_firmware(
-                args, project_dir, config, mode="--neutral-identity" if neutral else None,
+                args, project_dir, config,
                 show_memory_overview=False, read_plan=True, check_upload_config=True,
-                build_port=build_port, uf2_copy=None if ota else directory,
+                uf2_copy=None if ota else directory,
                 ota_copy=directory if ota else None,
             )
             if status:
@@ -3785,7 +3214,6 @@ def upload_built_image(
             return upload_uf2_artifact(
                 Path(plan["uf2Copy"]), config, project_dir, port=port,
                 allow_unverified_port=allow_unverified_port,
-                memory_overview_elf=Path(plan["cmakeBuildDir"]) / "firmware.elf" if neutral else None,
             )
     except KeyboardInterrupt:
         return 130
@@ -3797,7 +3225,6 @@ def upload_built_image(
 def upload_uf2_artifact(
     uf2: Path, config: dict[str, Any], project_dir: Path, *,
     port: str | None = None, allow_unverified_port: bool = False,
-    memory_overview_elf: Path | None = None,
 ) -> int:
     try:
         environment = cmake_process_environment()
@@ -3815,7 +3242,7 @@ def upload_uf2_artifact(
         print(f"error: BOOTSEL upload failed: {exc}", file=sys.stderr)
         return EXIT_UPLOAD
     if status == 0:
-        print_memory_map_overview(config, project_dir, elf=memory_overview_elf)
+        print_memory_map_overview(config, project_dir)
     return status if status in {0, EXIT_UNSAFE_DEVICE, EXIT_UNSUPPORTED, 130} else EXIT_UPLOAD
 
 
@@ -4005,64 +3432,6 @@ def command_upload_ota(args: argparse.Namespace) -> int:
         return status
     print_memory_map_overview(config, project_dir)
     return 0
-
-
-def command_clear_identity(args: argparse.Namespace) -> int:
-    project_dir, config, status = load_config_for_action(args)
-    if status != 0:
-        return status
-    upload = config.get("upload") or {}
-    if (
-        config.get("toolchain") != "cmake"
-        or config.get("target") not in NATIVE_RP_TARGETS
-        or upload.get("strategy") != "uf2"
-    ):
-        print(
-            "error: clear-identity requires a native RP target with UF2 upload",
-            file=sys.stderr,
-        )
-        return EXIT_UNSUPPORTED
-
-    port = args.port or config.get("uploadPort") or upload.get("port")
-    bootsel_volume = configured_bootsel_volume(config)
-    bootsel_candidates: list[str] = []
-    if bootsel_volume:
-        bootsel_candidates, _ = bootsel_inventory(bootsel_volume)
-        if bootsel_candidates:
-            port = None
-    if not port and not bootsel_candidates:
-        bootsel_candidates, _ = bootsel_inventory()
-        if not bootsel_candidates and identity_enabled(config):
-            port, detect_status = select_verified_identity_port(config)
-            if detect_status != 0:
-                return detect_status
-
-    if port or not bootsel_candidates:
-        verify_status = verify_upload_port(
-            config,
-            str(port or ""),
-            allow_unverified=args.allow_unverified_port,
-        )
-        if verify_status != 0:
-            return verify_status
-
-    upload_port = ""
-    port_released = False
-    if port:
-        upload_port = resolve_upload_port_for_tool(str(port))
-        release_status = release_port_for_upload(upload_port, project_dir)
-        if release_status != 0:
-            return release_status
-        port_released = True
-
-    try:
-        return upload_built_image(
-            args, project_dir, config, image="neutral", port=str(port) if port else None,
-            allow_unverified_port=args.allow_unverified_port,
-        )
-    finally:
-        if port_released:
-            end_upload_release(project_dir)
 
 
 def command_monitor(args: argparse.Namespace, mode: str) -> int:
@@ -4280,8 +3649,8 @@ def dispatch(args: argparse.Namespace) -> int:
         return command_build(args, debug=False)
     if args.action in {"build-debug", "debug"}:
         return command_build(args, debug=True)
-    if args.action == "upload":
-        return command_upload(args)
+    if args.action in {"upload", "clear-identity"}:
+        return run_native_editor_action(args, args.action)
     if args.action == "upload-uf2":
         return command_upload_uf2(args)
     if args.action == "upload-ota":
@@ -4302,12 +3671,10 @@ def dispatch(args: argparse.Namespace) -> int:
         return command_refresh_intellisense(args)
     if args.action == "clean":
         return command_clean(args)
-    if args.action == "clear-identity":
-        return command_clear_identity(args)
     if args.action == "select-board":
         return command_select_board(args)
     if args.action == "sync-board-picker":
-        return command_sync_board_picker(args)
+        return run_native_editor_action(args, args.action)
     if args.action == "check-hardware":
         return command_check_hardware(args)
     return command_stub(args)

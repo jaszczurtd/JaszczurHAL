@@ -12,9 +12,14 @@
 #include <windows.h>
 static volatile LONG interrupted = 0;
 static BOOL WINAPI cancel_console(DWORD event) {
-  if (event != CTRL_C_EVENT && event != CTRL_BREAK_EVENT)
+  if (event != CTRL_C_EVENT && event != CTRL_BREAK_EVENT &&
+      event != CTRL_CLOSE_EVENT)
     return FALSE;
   InterlockedExchange(&interrupted, 1);
+  /* Returning from a close handler terminates the process. Give the main
+   * thread a bounded opportunity to cancel the child and clean up first. */
+  if (event == CTRL_CLOSE_EVENT)
+    Sleep(3000);
   return TRUE;
 }
 bool jh_cli_canceled(void *user) {

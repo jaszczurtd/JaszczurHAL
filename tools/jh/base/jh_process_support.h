@@ -147,6 +147,10 @@ uint32_t jh_process_id(void);
  * that cannot be queried, also when its stat is not valid UTF-8.
  * @return HAL_OK or the status of the string. */
 hal_status_t jh_process_start_identity(uint32_t pid, jb_string_t *out);
+/** Also distinguish a confirmed exit from a process we cannot inspect.
+ * An empty identity alone does not establish that the PID is free. */
+hal_status_t jh_process_probe_identity(uint32_t pid, jb_string_t *out,
+                                       bool *exited);
 /** process_cmdline() of the Python adapters: Linux /proc/<pid>/cmdline with
  * NUL bytes as spaces, stripped and decoded with replacement; Windows the
  * full image name. out (initialized) is empty when unavailable.

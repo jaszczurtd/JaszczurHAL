@@ -30,10 +30,11 @@ native RP and ESP32-S3 OTA requirements, including firewall and recovery, see
 ## Host Launchers
 
 The host launchers send `build`, `build-debug` (also `debug`),
-`refresh-intellisense`, `clean`, `config-dump`, `ota-discover`, `upload-uf2`,
-`upload-ota`, `monitor`, `monitor-probe`, `monitor-any`, `list-ports`,
-`change-port` and `select-board` directly to `jh ide` when the action is
-the first argument. The SDK can still require an interpreter for build steps.
+`refresh-intellisense`, `clean`, `config-dump`, `ota-discover`, `upload`,
+`upload-uf2`, `upload-ota`, `clear-identity`, `monitor`, `monitor-probe`,
+`monitor-any`, `list-ports`, `change-port`, `select-board` and
+`sync-board-picker` directly to `jh ide` when the action is the first
+argument. The SDK can still require an interpreter for build steps.
 `select-board` validates the choice before saving it in the local settings.
 For native builds on Windows, the CMD launcher sets `JH_COMPONENT_PYTHON`
 from `JH_VSCODE_PYTHON` or uses the managed environment if neither variable
@@ -114,7 +115,8 @@ Cortex-Debug user settings. The command output remains available for diagnosis.
 Windows volume GUID, label, and filesystem when the platform exposes them.
 
 `sync-board-picker` refreshes the `boardSelection` input and its automatic
-folder-open task from the current `boards/` registry; in a project with
+folder-open task from the current `boards/` registry. It preserves custom
+fields on both entries and leaves `settings.json` alone. In a project with
 `device_tree.json` the input lists its assemblies, with the manifest's
 `assembly` as default, and a target or board left in local state by the board
 path is removed. It also creates or repairs
@@ -132,6 +134,11 @@ changes tracked files. Every profile name starts with `Project: Debug ` and
 every managed task name with `Project: Build (Debug) ` or is
 `Project: Check device tree`; the synchronization replaces them and keeps the
 others.
+
+`sync-board-picker --verbose` lists the files written. Add `--json` to get
+the synchronized `tasks.json` and `launch.json` documents on stdout under
+`files`, with the number of updated documents in `changed`. In this mode
+the launcher sends text messages to stderr.
 
 `check-hardware --project <path>` resolves every assembly of `device_tree.json`
 as a build does and prints the first error of each one as
@@ -293,10 +300,10 @@ and FreeRTOS firmware variants, and uploads through OpenOCD.
 
 ESP32-S3 projects use `toolchain: "esp-idf"`. The target registry provides the
 output manifest path, upload strategy, FreeRTOS requirement and programming USB
-VID/PID. The `upload` action rebuilds with `jh compile`, releases the project
-monitor and rechecks the serial port. It passes the manifest SHA-256 from that
-build to `jh esp flash`. If another build replaces the manifest or an image
-changes, the upload stops before programming the device.
+VID/PID. `jh ide upload` rebuilds the project with ESP-IDF and checks the port
+before and after asking the project monitor to release it. The native flash
+operation holds the build lock and checks the manifest SHA-256 from this
+build. A changed manifest or image stops the upload before programming.
 A project can name its own flash script in `espIdf.runner` of the project
 manifest, relative to the project directory. `upload` then runs it with Python
 as `<runner> flash`, with the build options and `--port`, instead of
@@ -575,8 +582,9 @@ neutral firmware from `neutral_fw/rp_pico/` through the selected native Pico
 SDK target and board, omits custom USB identity cache entries, and flashes a
 verified serial target or one unambiguous BOOTSEL device. The neutral build
 shares the project's build lock and publishes into `neutral_identity/`. When
-the build finishes, the adapter rechecks the board, assembly, variant, upload
-settings and port. A mismatch stops the action with exit code 4 before reset.
+the build finishes, `jh ide clear-identity` rechecks the board, assembly,
+variant, USB identity, upload settings and port. A mismatch stops the action
+with exit code 4 before reset.
 
 `upload-uf2` is RP-family/UF2-only and intentionally keeps manual BOOTSEL simple:
 it builds the project and calls `jh bootsel upload`. Like native RP `upload`, it

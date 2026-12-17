@@ -15,6 +15,7 @@
  * jh-vscode build runs. C11.
  */
 #include "jh_failure.h"
+#include "jh_serial.h"
 #include <jb/cancel.h>
 #include <jb/json_tree.h>
 #include <jb/string.h>
@@ -23,6 +24,18 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+/** Recheck the selection after configure (CMake) or build (ESP-IDF).
+ * Native transfers hold the build lock. External project scripts acquire
+ * their own locks. Return the resolved port, an empty string for a portless
+ * transport, or NULL to abort. Native ESP flash rechecks the original port
+ * and identity immediately before writing. */
+typedef struct {
+  const char *(*prepare)(void *context, jb_json_tree_view_t built);
+  void *context;
+  const char *port;
+  const jh_serial_expectation_t *identity;
+} jh_compile_upload_t;
 
 /** One invocation. Paths are UTF-8; an empty string marks an option the
  * caller did not give. */
@@ -41,6 +54,7 @@ typedef struct {
   bool manifest_only;    /**< Ignore the project's local IDE selection. */
   bool compile_db;       /**< Select the compile database target. */
   bool neutral_identity; /**< Build the neutral RP image of this selection. */
+  const jh_compile_upload_t *upload; /**< CMake upload target or ESP flash. */
   /** Existing directory that receives a copy of the UF2 image of a finished
    * CMake build (jh_compile_build); NULL or empty for none. */
   const char *uf2_copy;

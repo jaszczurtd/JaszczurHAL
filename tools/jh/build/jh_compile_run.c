@@ -291,7 +291,8 @@ static bool step_code(jh_compile_ctx_t *c, const char *what, int code) {
 }
 
 static bool run_esp(jh_compile_ctx_t *c, jb_json_tree_view_t config,
-                    jb_json_tree_view_t plan, char manifest_sha256[65]) {
+                    jb_json_tree_view_t plan, char manifest_sha256[65],
+                    const jh_compile_upload_t *flash) {
   jb_vector_t includes = {0}, libraries = {0};
   static const jb_vector_t empty = {0};
   const jb_json_tree_view_t inputs = cc_get(plan, "espInputs");
@@ -300,7 +301,7 @@ static bool run_esp(jh_compile_ctx_t *c, jb_json_tree_view_t config,
   const jh_esp_options_t options = {
       .root = c->options->root,
       .base = c->base,
-      .action = JH_ESP_ACTION_BUILD,
+      .action = flash ? JH_ESP_ACTION_FLASH : JH_ESP_ACTION_BUILD,
       .build_lock_held = true,
       .project = plan_text(c, config, "_projectDir"),
       .target = plan_text(c, config, "target"),
@@ -310,7 +311,10 @@ static bool run_esp(jh_compile_ctx_t *c, jb_json_tree_view_t config,
       .output = plan_text(c, plan, "artifactDir"),
       .variant = plan_text(c, config, "variant"),
       .idf_dir = "",
-      .port = "",
+      .port = flash ? flash->port : "",
+      .identity = flash ? flash->identity : NULL,
+      .require_available = flash != NULL,
+      .manifest_sha256 = flash ? manifest_sha256 : NULL,
       .project_config = "",
       .sources = &empty,
       .include_dirs = &includes,
@@ -337,7 +341,7 @@ static bool run_esp(jh_compile_ctx_t *c, jb_json_tree_view_t config,
   if (cc_ok(c) && jh_esp_run(&options, &result, c->e.failure) != HAL_OK &&
       c->e.failure->exit_code != 130 && c->e.failure->exit_code != 4)
     c->e.failure->exit_code = BUILD_FAILED;
-  if (cc_ok(c))
+  if (cc_ok(c) && !flash)
     memcpy(manifest_sha256, result.manifest_sha256,
            sizeof result.manifest_sha256);
   jh_esp_result_destroy(&result);
@@ -894,6 +898,8 @@ static bool check_preflight(jh_compile_ctx_t *c, jb_json_tree_view_t plan) {
     if (cc_ok(c) && jb_vector_size(&messages) != 0) {
       print_diagnostics(c, &messages);
       (void)STEP_FAIL(c, jh_span("the build preflight stopped the build"));
+      if (c->options->upload)
+        c->e.failure->exit_code = 6;
     }
   }
   jh_list_destroy(&messages);
@@ -1590,14 +1596,66 @@ static bool keep_images(jh_compile_ctx_t *c, jb_json_tree_view_t config,
 
 /* ---- Entry ---- */
 
-/* The steps of one run under the build lock: configure only, or the whole
- * build of command_build. */
+/* A project runner takes the arguments after "jh esp flash --root <root>".
+ * The native backend checks the manifest digest and the USB identity again. */
+static void flash_esp(jh_compile_ctx_t *c, jb_json_tree_view_t config,
+                      jb_json_tree_view_t plan, char sha256[65],
+                      const char *port) {
+  const char *runner = plan_text(c, plan, "flashRunner");
+  if (!*runner) {
+    (void)run_esp(c, config, plan, sha256, c->options->upload);
+    return;
+  }
+  const jb_json_tree_view_t flash = cc_get(plan, "flash");
+  jb_json_tree_t *argv = cc_array(c), *extension = cc_object(c);
+  cc_append_text(c, argv, plan_text(c, plan, "flashPython"));
+  cc_append_text(c, argv, runner);
+  cc_append_text(c, argv, "flash");
+  for (size_t i = 5; i < jh_json_count(flash) && cc_ok(c); ++i)
+    cc_append(c, argv, jh_json_item(flash, i));
+  cc_append_text(c, argv, "--port");
+  cc_append_text(c, argv, port);
+  cc_set(c, extension, "flash", cc_root(argv));
+  cc_set(c, extension, "verbose", cc_get(plan, "verbose"));
+  int code = -1;
+  if (cc_ok(c) &&
+      run_step(c, cc_root(extension), "flash", "buildEnvironment", NULL,
+               &code) &&
+      code != 0)
+    (void)STEP_FAIL(c, jh_span("project flash runner failed"));
+  jb_json_tree_destroy(extension);
+  jb_json_tree_destroy(argv);
+}
+
+static void transfer(jh_compile_ctx_t *c, jb_json_tree_view_t config,
+                     jb_json_tree_view_t plan, char *sha256) {
+  const jh_compile_upload_t *upload = c->options->upload;
+  const char *port = upload->prepare(upload->context, config);
+  if (!port || !cc_ok(c)) {
+    if (cc_ok(c))
+      (void)jh_fail_text(c->e.failure, HAL_ECONFIG, 4,
+                         "upload canceled by project check");
+    return;
+  }
+  if (sha256)
+    flash_esp(c, config, plan, sha256, port);
+  else if (run_build(c, config, plan))
+    (void)cc_memory_overview(c, plan_text(c, plan, "cmakeBuildDir"),
+                             cc_str(c, cc_get(plan, "objdump")));
+  if (!cc_ok(c) && c->e.failure->exit_code != 130 &&
+      c->e.failure->exit_code != 4)
+    c->e.failure->exit_code = 6;
+}
+
 static hal_status_t run(const jh_compile_options_t *options,
                         jh_compile_t *compile, jh_failure_t *failure,
                         bool build) {
   if (options == NULL || compile == NULL || failure == NULL ||
       options->root == NULL || options->base == NULL ||
-      compile->config == NULL || compile->plan == NULL)
+      compile->config == NULL || compile->plan == NULL ||
+      (options->upload &&
+       (!build || !options->upload->prepare || options->compile_db ||
+        wanted(options->uf2_copy) || wanted(options->ota_copy))))
     return jh_fail_arguments(failure);
   jh_compile_ctx_t c = {0};
   static const jb_vector_t empty_list = {0};
@@ -1623,6 +1681,7 @@ static hal_status_t run(const jh_compile_options_t *options,
   held_image_t held[3] = {0};
   held_image_t previous_database = {0};
   bool direct_database = false, database_published = false;
+  bool project_runner = false;
   bool published = false;
   bool waited = false;
   bool waited_project = false;
@@ -1675,11 +1734,16 @@ static hal_status_t run(const jh_compile_options_t *options,
         const char *database = NULL;
         esp_ota_image_t application = {0};
         if (check_preflight(&c, plan) &&
-            run_esp(&c, config, plan, compile->esp_flash_manifest_sha256) &&
+            run_esp(&c, config, plan, compile->esp_flash_manifest_sha256,
+                    NULL) &&
             validate_esp_manifest(&c, config, plan,
                                   compile->esp_flash_manifest_sha256, &database,
                                   &application)) {
-          if (options->compile_db)
+          if (options->upload) {
+            project_runner = cc_has(plan, "flashRunner");
+            if (!project_runner)
+              transfer(&c, config, plan, compile->esp_flash_manifest_sha256);
+          } else if (options->compile_db)
             (void)publish_compile_database(&c, plan, database, false);
           else if (wanted(options->ota_copy) &&
                    keep_esp_application(&c, plan, application.path,
@@ -1689,10 +1753,10 @@ static hal_status_t run(const jh_compile_options_t *options,
                    sizeof compile->ota_sha256);
         }
       } else if ((!build || options->compile_db ||
-                  (invalidate(&c, plan, &saved) &&
+                  ((options->upload || invalidate(&c, plan, &saved)) &&
                    check_preflight(&c, plan))) &&
                  reset_cache(&c, plan, tree) &&
-                 (!build || options->compile_db ||
+                 (!build || options->compile_db || options->upload ||
                   hold_custom_images(&c, config, plan, held)) &&
                  (!build || !options->compile_db ||
                   hold_direct_database(&c, plan, tree, &previous_database,
@@ -1701,7 +1765,9 @@ static hal_status_t run(const jh_compile_options_t *options,
                           &code) &&
                  step_code(&c, "configure", code) &&
                  record_keys(&c, plan, tree) && build) {
-        if (options->compile_db) {
+        if (options->upload)
+          transfer(&c, config, plan, NULL);
+        else if (options->compile_db) {
           if (run_build(&c, config, plan))
             database_published =
                 publish_compile_database(&c, plan, NULL, direct_database);
@@ -1738,6 +1804,9 @@ static hal_status_t run(const jh_compile_options_t *options,
                     jh_span(hal_status_to_string(released)));
   if (jh_process_unlock_directory(&project_lock) != HAL_OK)
     (void)jh_fail_text(failure, HAL_EIO, 5, "cannot release project lock");
+  /* A project script may acquire these locks itself, e.g. via jh esp flash. */
+  if (project_runner && cc_ok(&c))
+    transfer(&c, config, plan, compile->esp_flash_manifest_sha256);
   jh_list_destroy(&c.e.strings);
   jh_hardware_registry_destroy(&c.e.hardware);
   jh_feature_registry_destroy(&c.e.features);

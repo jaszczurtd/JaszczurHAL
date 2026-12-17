@@ -58,8 +58,15 @@ static const char *build_dir(jh_vscode_t *ide, const char *target,
   jh_esp_t *e = &ide->env;
   const jb_json_tree_view_t profiles =
       jh_json_field(ide->manifest, "targetProfiles");
-  const char *value =
-      jh_ide_field(e, jh_json_field(profiles, target), "buildDir");
+  const jb_json_tree_view_t profile = jh_json_field(profiles, target);
+  const char *value = ide->picker_only && !*assembly
+                          ? ""
+                          : jh_ide_field(e, profile, "buildDir");
+  if (ide->picker_only && *assembly &&
+      jh_json_field(profile, "buildDir").tree &&
+      jh_json_type(jh_json_field(profile, "buildDir")) != JB_JSON_NULL &&
+      jh_json_type(jh_json_field(profile, "buildDir")) != JB_JSON_STRING)
+    (void)ESP_FAIL(e, jh_span("manifest buildDir must be a string"));
   if (*value == '\0')
     value = jh_ide_field(e, ide->manifest, "buildDir");
   const char *base =
@@ -80,7 +87,7 @@ static const char *artifact(jh_vscode_t *ide, const char *name,
   const jb_json_tree_view_t profile = jh_json_field(profiles, target);
   jb_json_tree_view_t value =
       jh_json_field(jh_json_field(profile, "artifacts"), name);
-  if (value.tree == NULL)
+  if (ide->picker_only || value.tree == NULL)
     value = jh_json_field(jh_json_field(ide->manifest, "artifacts"), name);
   jb_json_span_t path = {0};
   const char *resolved = jh_json_string(value, &path) && path.length != 0
@@ -169,6 +176,22 @@ static bool managed_profile(jh_vscode_t *ide, jb_json_tree_view_t profile) {
 
 void jh_ide_launch(jh_vscode_t *ide, esp_json_t *json,
                    jb_json_tree_view_t current) {
+  if (ide->picker_only) {
+    const jb_json_tree_view_t artifacts =
+        jh_json_field(ide->manifest, "artifacts");
+    const jb_json_tree_view_t build = jh_json_field(ide->manifest, "buildDir");
+    const jb_json_tree_view_t elf = jh_json_field(artifacts, "elf");
+    if ((jh_json_type(artifacts) != JB_JSON_NULL &&
+         jh_json_type(artifacts) != JB_JSON_OBJECT) ||
+        (jh_json_type(build) != JB_JSON_NULL &&
+         jh_json_type(build) != JB_JSON_STRING) ||
+        (jh_json_type(elf) != JB_JSON_NULL &&
+         jh_json_type(elf) != JB_JSON_STRING)) {
+      (void)ESP_FAIL(&ide->env,
+                     jh_span("invalid manifest buildDir or artifacts.elf"));
+      return;
+    }
+  }
   esp_json_string(json, "version", jh_span("0.2.0"));
   esp_json_array(json, "configurations");
   if (ide->assemblies.tree == NULL) {
@@ -193,6 +216,8 @@ void jh_ide_launch(jh_vscode_t *ide, esp_json_t *json,
       jh_ide_copy_task_references(ide, json, jh_json_item(configurations, i),
                                   true);
   esp_json_array_end(json);
+  if (ide->picker_only)
+    return;
   for (size_t i = 0; i < jh_json_count(current); ++i) {
     const jb_json_tree_view_t item = jh_json_item(current, i);
     jb_json_span_t key = {0};

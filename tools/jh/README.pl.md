@@ -278,9 +278,11 @@ Gdy port jest otwarty, monitor utrzymuje znacznik właściciela z PID
 i identyfikatorem uruchomienia procesu w katalogu `jaszczurhal-monitor`
 katalogu tymczasowego, w formacie `vscode/runtime/monitor/ownership.py`.
 `jh-vscode upload` korzysta z tego znacznika, aby poprosić monitor
-o zwolnienie portu; w Linuksie ten sam skutek ma SIGUSR1. Monitor czeka
-wtedy, aż zniknie znacznik `.vscode/.jh-upload-in-progress` projektu,
-i łączy się ponownie.
+o zwolnienie portu. W Linuksie ten sam skutek ma SIGUSR1. Monitor łączy się
+ponownie, gdy proces wgrywania usunie `.vscode/.jh-upload-in-progress`.
+Jeśli proces zakończy się nieoczekiwanie, monitor lub następny proces
+wgrywania usunie nieaktualny znacznik po sprawdzeniu PID i identyfikatora
+uruchomienia procesu. Starsze znaczniki zawierają tylko PID.
 
 Monitor blokuje port na wyłączność, ustawia DTR, zeruje RTS, a w Linuksie
 także HUPCL, aby zamknięcie portu nie resetowało płytki. Czeka 0,2 s
@@ -1219,9 +1221,9 @@ w manifeście i wymaga przebudowy w razie rozbieżności.
 `--require-available` odrzuca port, którego nie ma, a `--identity-json <json>`
 odrzuca też port o niepasującej tożsamości USB, tak jak `jh serial check`.
 Oba sprawdzenia działają tuż przed otwarciem portu przez `esptool`.
-`jh-vscode upload` przekazuje `espFlashManifestSha256` z `jh compile --json`
-i żąda sprawdzenia dostępności, a gdy projekt określa tożsamość USB, także
-sprawdzenia tożsamości. Port w postaci URL, np. `rfc2217://` lub `socket://`,
+`jh-vscode upload` korzysta z sumy SHA-256 manifestu z tej samej kompilacji
+ESP-IDF i sprawdza dostępność portu. Sprawdza też tożsamość USB, jeśli projekt
+ją włączył. Port w postaci URL, np. `rfc2217://` lub `socket://`,
 trafia do `esptool` bez zmian i otwiera go pyserial; żadne ze sprawdzeń nie
 przyjmuje takiego portu.
 
@@ -1385,6 +1387,23 @@ urządzeń, domyślnie wyświetla dostępne opcje i pyta o wybór
 z `--interactive`. Oba polecenia wyboru zapisują ustawienia w pliku
 `.vscode/jaszczurhal.local.json` projektu.
 
+`jh ide upload --root <ścieżka> --project <ścieżka>` korzysta ze strategii
+wgrywania projektu. Dla płytek RP z wgrywaniem przez UF2 lub port szeregowy
+używa prywatnej kopii UF2. Jeśli brakuje woluminu `upload.bootselVolume`
+i nie wybrano portu, `jh` szuka portu CDC zgodnego z tożsamością płytki,
+nawet gdy zamontowano inny napęd BOOTSEL. Dla OpenOCD uruchamia cel CMake z
+`cmake.targets.upload` (domyślnie `firmware_upload`) bez sprawdzania portu
+szeregowego. W ESP-IDF jedna blokada obejmuje kompilację i wgrywanie.
+Własny skrypt `espIdf.runner` działa po zwolnieniu blokady.
+
+`jh ide clear-identity --root <ścieżka> --project <ścieżka>` wymaga projektu
+RP z wgrywaniem przez UF2. Buduje neutralny firmware dla wybranej płytki
+i przed wgraniem ponownie sprawdza pierwotną tożsamość projektu.
+`--port <port>` wskazuje port do resetu przez CDC, a `--bootsel-volume <id>`
+wybiera zamontowany wolumin BOOTSEL. Obie akcje mogą wstrzymać monitor
+projektu. Opcja `--allow-unverified-port` pomija sprawdzanie tożsamości USB
+portu. Nie zwalnia portu zajętego przez inny proces.
+
 `jh ide upload-uf2` buduje obraz RP dla dostępnego woluminu BOOTSEL.
 `jh ide upload-ota` buduje skonfigurowany obraz OTA dla RP albo ESP-IDF.
 Polecenia kopiują artefakt do prywatnego katalogu pod blokadą buildu
@@ -1413,6 +1432,19 @@ do indeksu tylko częściowo hook normalizuje w wersji z indeksu, więc zmiany
 spoza indeksu pozostają nietknięte.
 
 ## VS Code i narzędzia jakości
+
+`jh ide sync-board-picker --root <ścieżka> --project <ścieżka>` odświeża
+selektor i zadanie uruchamiane po otwarciu katalogu w istniejącym pliku
+`.vscode/tasks.json`. Aktualizuje zarządzane zadania i profile debugowania.
+W razie potrzeby tworzy `launch.json`. Zachowuje własne zadania i profile
+użytkownika oraz `settings.json`. Domyślny wybór pobiera z manifestu.
+W projekcie z drzewem urządzeń usuwa z ustawień lokalnych przestarzałe
+klucze `target` i `board`, pozostawiając montaż i port. Powielony wpis
+selektora zatrzymuje synchronizację przed zapisem plików.
+Opcja `--verbose` wypisuje ścieżki zapisanych plików. Z opcją `--json`
+na stdout trafia jeden wynik `ide.sync-board-picker`. Obiekt `files` zawiera
+`tasks.json` i `launch.json`, a pole `changed` podaje, ile z tych dwóch
+plików się zmieniło. Podsumowanie i komunikaty `--verbose` trafiają na stderr.
 
 `jh ide vscode sync --project <ścieżka> [--root <ścieżka>]` aktualizuje
 taski, ustawienia i profile Cortex-Debug. Zachowuje własne taski, wejścia,

@@ -13,6 +13,7 @@
 #include "jh_bootsel.h"
 #include "jh_esp_build.h"
 #include "jh_json_digest.h"
+#include "jh_monitor.h"
 #include "jh_process_support.h"
 #include "jh_project_config.h"
 #include <jb/filesystem.h>
@@ -35,6 +36,22 @@ static const char *race_cache;
 static bool esp_stub;
 static unsigned esp_builds;
 static char esp_manifest_sha256[65];
+static unsigned esp_flashes, uf2_uploads;
+static bool neutral_image, no_drives, bypass, duplicate_esp;
+static bool no_scratch, selected_drive, stale_drive, other_drive;
+static unsigned alias_checks, releases;
+static enum { stable, disappear, swap_at_build, swap_at_release } usb_change;
+static bool port_lost, swapped;
+static const char volume_guid[] =
+    "\\\\?\\Volume{12345678-0000-0000-0000-000000000001}\\";
+static const char *esp_output;
+
+hal_status_t jh_test_process_scratch(jb_temp_dir_t **out,
+                                     jh_failure_t *failure) {
+  return no_scratch
+             ? jh_fail_text(failure, HAL_EIO, 1, "no temporary directory")
+             : jh_process_scratch(out, failure);
+}
 
 /* The real CLI and serial selection run with two deterministic COM records.
  * The tests can check the public JSON decisions on hosts without boards. */
@@ -42,9 +59,9 @@ static hal_status_t visit_serial_ports(jb_serial_port_fn visit, void *context) {
   const jb_serial_port_info_t board = {.device = "COM8",
                                        .manufacturer = "Fixture",
                                        .has_vid = true,
-                                       .vid = 0x2e8a,
+                                       .vid = esp_stub ? 0x303a : 0x2e8a,
                                        .has_pid = true,
-                                       .pid = 10,
+                                       .pid = esp_stub ? 0x1001 : 10,
                                        .serial_number = "fixture-A"};
   const jb_serial_port_info_t other = {.device = "COM9",
                                        .manufacturer = "Fixture",
@@ -54,14 +71,59 @@ static hal_status_t visit_serial_ports(jb_serial_port_fn visit, void *context) {
                                        .pid = 10,
                                        .serial_number = "fixture-B"};
   hal_status_t status = visit(context, &board);
+  if (status == HAL_OK && duplicate_esp) {
+    jb_serial_port_info_t second = board;
+    second.device = "COM11";
+    status = visit(context, &second);
+  }
   return status == HAL_OK ? visit(context, &other) : status;
 }
 
 hal_status_t jh_test_bootsel_scan(const jh_bootsel_control_t *control,
                                   jb_vector_t *records) {
   (void)control;
-  (void)records;
-  return HAL_EUNSUPPORTED;
+  if (stale_drive)
+    return jh_bootsel_add(records, volume_guid, "E:\\", volume_guid, "RP2350",
+                          "FAT");
+  if (selected_drive || other_drive)
+    return jh_bootsel_add(records, NULL, "/fixture/RPI-RP2", NULL, "RPI-RP2",
+                          "vfat");
+  return no_drives ? HAL_OK : HAL_EUNSUPPORTED;
+}
+
+hal_status_t jh_test_bootsel_upload(const jh_bootsel_host_t *host,
+                                    const jh_bootsel_options_t *request,
+                                    jb_string_t *destination, size_t *bytes,
+                                    jh_failure_t *failure) {
+  (void)host;
+  (void)destination;
+  (void)bytes;
+  jb_file_data_t image = {0};
+  const char *content = neutral_image ? "neutral" : "project";
+  const bool route =
+      stale_drive ? !request->port && !request->expected &&
+                        (!request->selected_id ||
+                         !strcmp(request->selected_id, volume_guid))
+      : selected_drive
+          ? !request->port && !request->expected && request->selected_id &&
+                !strcmp(request->selected_id, "/fixture/RPI-RP2")
+          : (!other_drive ||
+             (request->selected_id &&
+              !strcmp(request->selected_id, "/fixture/OTHER"))) &&
+                request->port &&
+                (!strcmp(request->port, "COM8") ||
+                 !strcmp(request->port, "rp-alias")) &&
+                request->timeout_ms && request->expected;
+  const bool valid = route &&
+                     jb_file_read(request->file, 128, &image) == HAL_OK &&
+                     image.length == strlen(content) &&
+                     !memcmp(image.data, content, image.length);
+  jb_file_release(&image);
+  if (!valid)
+    return jh_fail_text(failure, HAL_ECONFIG, 4,
+                        "wrong RP image, port or identity");
+  ++uf2_uploads;
+  return HAL_OK;
 }
 
 static const jh_serial_source_t serial_source = {.platform = JH_SERIAL_WINDOWS,
@@ -77,14 +139,45 @@ jh_test_serial_check(const jh_serial_source_t *source, const char *port,
                      const jh_serial_expectation_t *expected, bool available,
                      jb_string_t *resolved, jb_vector_t *records, size_t *index,
                      jh_serial_match_t *match, jh_serial_decision_t *decision) {
-  return jh_serial_check(source ? source : &serial_source, port, expected,
-                         available, resolved, records, index, match, decision);
+  const bool alias = !strcmp(port, "stable-alias");
+  const bool rp_alias = !strcmp(port, "rp-alias");
+  const hal_status_t status = jh_serial_check(source ? source : &serial_source,
+                                              port_lost           ? "COM10"
+                                              : swapped           ? "COM9"
+                                              : alias || rp_alias ? "COM8"
+                                                                  : port,
+                                              expected, available, resolved,
+                                              records, index, match, decision);
+  if (alias && status == HAL_OK && *decision == JH_PORT_ACCEPTED) {
+    ++alias_checks;
+    return jb_string_assign(resolved,
+                            alias_checks == 1   ? "COM8"
+                            : alias_checks == 2 ? "COM11"
+                                                : "COM12",
+                            alias_checks == 1 ? 4 : 5);
+  }
+  return status;
 }
 
 hal_status_t jh_test_esp_run(const jh_esp_options_t *request,
                              jh_esp_result_t *result, jh_failure_t *failure) {
   if (!esp_stub)
     return jh_esp_run(request, result, failure);
+  if (request->action == JH_ESP_ACTION_FLASH) {
+    if (!request->require_available || (!!request->identity == bypass) ||
+        !request->build_lock_held ||
+        strcmp(request->port, bypass         ? "COM9"
+                              : alias_checks ? "stable-alias"
+                                             : "COM8") ||
+        !request->output || !esp_output ||
+        strcmp(request->output, esp_output) || !request->manifest_sha256 ||
+        strcmp(request->manifest_sha256, esp_manifest_sha256))
+      return jh_fail_arguments(failure);
+    ++esp_flashes;
+    return HAL_OK;
+  }
+  port_lost = usb_change == disappear;
+  swapped = usb_change == swap_at_build;
   ++esp_builds;
   memcpy(result->manifest_sha256, esp_manifest_sha256,
          sizeof esp_manifest_sha256);
@@ -247,9 +340,31 @@ static bool write_text(const char *path, const char *text) {
   return fclose(file) == 0 && written;
 }
 
+/* A released monitor may be followed by a different USB device on the same
+ * port. Use a real marker so a refusal must also clean it up. */
+hal_status_t jh_test_monitor_release_upload(
+    const jh_monitor_host_t *host, const char *project, const char *port,
+    jb_string_t *marker, jb_string_t *report, bool *released) {
+  (void)host;
+  (void)report;
+  ++releases;
+  expect(!strcmp(port, alias_checks ? "COM11"
+                       : bypass     ? "COM9"
+                                    : "COM8"),
+         "release the current native port, not the alias");
+  if (usb_change == swap_at_release)
+    swapped = true;
+  char pid[16];
+  (void)snprintf(pid, sizeof pid, "%lu", (unsigned long)jh_process_id());
+  *released = jh_monitor_upload_marker(project, marker) == HAL_OK &&
+              write_text(jb_string_data(marker), pid);
+  return *released ? HAL_OK : HAL_EIO;
+}
+
 /* Simulate a competing editor changing the local target while the build
  * waits. The real replan then fails before either backend can run. */
 static const char *change_on_lock;
+static const char *replacement;
 
 hal_status_t jh_test_lock_directory_mode(const char *directory, bool shared,
                                          jb_cancel_fn canceled, void *context,
@@ -258,7 +373,9 @@ hal_status_t jh_test_lock_directory_mode(const char *directory, bool shared,
   const hal_status_t status = jh_process_lock_directory_mode(
       directory, shared, canceled, context, waited, progress, out);
   if (status == HAL_OK && shared && waited && change_on_lock) {
-    *waited = write_text(change_on_lock, "{\"target\":\"removed-target\"}");
+    *waited = write_text(change_on_lock,
+                         replacement ? replacement
+                                     : "{\"target\":\"removed-target\"}");
     change_on_lock = NULL;
   }
   return status;
@@ -332,6 +449,17 @@ static void check_editor_serial(const char *root, const char *project) {
   jb_json_tree_destroy(tree);
   tree = NULL;
   cli_destroy(&inventory);
+
+  no_drives = true;
+  const char *const upload[] = {"jh", "ide",       "upload", "--root",
+                                root, "--project", project};
+  jh_cli_t refused = {0};
+  (void)cli_dispatch(&refused, COUNTOF(upload), upload);
+  expect(refused.failure.exit_code == 4 &&
+             strstr(jb_string_data(&refused.failure.message), "--port"),
+         "upload refuses ambiguous USB identity");
+  cli_destroy(&refused);
+  no_drives = false;
 
   const char *const monitor[] = {"jh", "ide",       "monitor", "--root",
                                  root, "--project", project};
@@ -478,10 +606,48 @@ static void check_esp_refresh(const char *root, const char *project,
   cli_destroy(&ctx);
 }
 
-/* jh compile of an ESP-IDF project in build_root/cli-failures esp, whose
- * stubbed build leaves each manifest of esp_cases in the artifact directory:
- * the real checks of the manifest, then the compile database publication. */
-static void check_esp_manifests(const char *root, const char *build_root) {
+static void check_upload(const char *root, const char *project,
+                         const char *self, const char *action, const char *port,
+                         int expected) {
+  const char *args[16] = {"jh", "ide",       action, "--root",
+                          root, "--project", project};
+  size_t argc = 7;
+  if (bypass)
+    args[argc++] = "--allow-unverified-port";
+  if (stale_drive && port) {
+    args[argc++] = "--target";
+    args[argc++] = "rp2350-arm";
+    args[argc++] = "--bootsel-volume";
+    args[argc++] = volume_guid;
+  }
+  if (port) {
+    args[argc++] = "--port";
+    args[argc++] = port;
+  }
+  if (self) {
+    args[argc++] = "--python";
+    args[argc++] = self;
+  }
+  jh_cli_t ctx = {0};
+  const int rc = cli_dispatch(&ctx, argc, args);
+  int actual = ctx.failure.status == HAL_OK ? rc : ctx.failure.exit_code;
+  if (actual != expected)
+    fprintf(stderr, "%s on %s: expected %d, got %d: %s\n", action,
+            port ? port : "automatic", expected, actual,
+            jb_string_data(&ctx.failure.message));
+  expect(actual == expected, "IDE upload result");
+  jb_string_t marker = {0};
+  jb_fs_info_t info = {0};
+  expect(jb_string_init(&marker, jb_heap_allocator()) == HAL_OK &&
+             jh_monitor_upload_marker(project, &marker) == HAL_OK &&
+             jb_fs_status(jb_string_data(&marker), false, &info) == HAL_ENOENT,
+         "monitor can reconnect after every upload result");
+  jb_string_destroy(&marker);
+  cli_destroy(&ctx);
+}
+
+static void check_esp_manifests(const char *root, const char *build_root,
+                                const char *self) {
   jb_string_t project = {0}, vscode = {0}, build = {0}, artifacts = {0};
   jb_string_t manifest = {0}, database = {0}, file = {0};
   jb_string_t *const owned[] = {&project,  &vscode,   &build, &artifacts,
@@ -507,6 +673,7 @@ static void check_esp_manifests(const char *root, const char *build_root) {
        "{\"project\": \"ESP fixture\", \"module\": \"app\", "
        "\"target\": \"esp32s3\", \"board\": \"waveshare-esp32-s3-zero\", "
        "\"toolchain\": \"esp-idf\", "
+       "\"identity\":{\"enabled\":true,\"usbSerialNumber\":\"fixture-A\"},"
        "\"buildDir\": \"${project}/.build/firmware\"}\n"},
       {&project, "app.c", "void app_main(void) {}\n"},
       {&project, "hal_project_config.h", "\n"},
@@ -578,6 +745,61 @@ static void check_esp_manifests(const char *root, const char *build_root) {
                       jb_string_data(&database));
     check_upload_replan(root, jb_string_data(&project), jb_string_data(&vscode),
                         NULL, "upload-ota", 5);
+    check_upload(root, jb_string_data(&project), NULL, "clear-identity", "COM8",
+                 8);
+    esp_output = jb_string_data(&artifacts);
+    unsigned builds_before = esp_builds, releases_before = releases;
+    check_upload(root, jb_string_data(&project), NULL, "upload", "COM9", 4);
+    check_upload(root, jb_string_data(&project), NULL, "upload", "COM10", 4);
+    duplicate_esp = true;
+    check_upload(root, jb_string_data(&project), NULL, "upload", NULL, 4);
+    duplicate_esp = false;
+    expect(esp_builds == builds_before && releases == releases_before,
+           "wrong, stale and ambiguous ESP ports stop before build or release");
+    check_upload(root, jb_string_data(&project), NULL, "upload", NULL, 0);
+    usb_change = disappear;
+    check_upload(root, jb_string_data(&project), NULL, "upload", "COM8", 4);
+    expect(port_lost, "ESP port disappeared after a successful build");
+    port_lost = false;
+    usb_change = swap_at_build;
+    check_upload(root, jb_string_data(&project), NULL, "upload", "COM8", 4);
+    expect(swapped && releases == releases_before + 1,
+           "an ESP swap during build stops before monitor release");
+    swapped = false;
+    usb_change = swap_at_release;
+    check_upload(root, jb_string_data(&project), NULL, "upload", "COM8", 4);
+    expect(swapped && releases == releases_before + 2,
+           "an ESP swap during release stops flash");
+    swapped = false;
+    usb_change = stable;
+    expect(esp_flashes == 1,
+           "flash only the verified ESP port with the build digest");
+    check_upload(root, jb_string_data(&project), NULL, "upload", "stable-alias",
+                 0);
+    expect(esp_flashes == 2 && alias_checks == 3,
+           "ESP rechecks the verified alias after build and monitor release");
+    alias_checks = 0;
+    bypass = true;
+    check_upload(root, jb_string_data(&project), NULL, "upload", "COM9", 0);
+    check_upload(root, jb_string_data(&project), NULL, "upload", "COM10", 4);
+    expect(esp_flashes == 3,
+           "explicit override still requires an available port");
+    bypass = false;
+    char custom[1024];
+    const int size = snprintf(custom, sizeof custom,
+                              "{\"espIdf\":{\"runner\":\"custom-flash.py\"},%s",
+                              files[0].text + 1);
+    if (size > 0 && (size_t)size < sizeof custom &&
+        join_path(jb_string_data(&vscode), files[0].name, &file) &&
+        write_text(jb_string_data(&file), custom)) {
+      check_upload(root, jb_string_data(&project), self, "upload", "COM8", 0);
+      expect(esp_flashes == 3,
+             "project flash runner replaces native ESP flash");
+      expect(write_text(jb_string_data(&file), files[0].text),
+             "restore ESP fixture");
+    } else
+      expect(false, "prepare a project flash runner");
+    esp_output = NULL;
   }
   /* The application and its expected hash travel together, even after a
    * second build replaces the manifest. Reject bad bytes before publication. */
@@ -681,11 +903,15 @@ static void check_cache_race(const char *root, const char *build_root,
               JH_PARTS(jh_span("{\"project\": \"Cache fixture\", \"module\": "
                                "\"app\", \"toolchain\": \"cmake\", "
                                "\"target\": \"rp2040\", \"board\": \"pico\", "
+                               "\"upload\":{\"strategy\":\"serial\"},"
+                               "\"identity\":{\"enabled\":true,"
+                               "\"usbSerialNumber\":\"fixture-A\"},"
                                "\"buildDir\": \"${project}/.build\", "
                                "\"cmakeBuildDir\": \"${buildDir}/cmake\", "
                                "\"cmake\": {\"executable\": \""),
                        jh_string_span(&program),
                        jh_span("\", \"generator\": \"Ninja\", "
+                               "\"targets\":{\"upload\":\"custom_upload\"},"
                                "\"sourceDir\": \"${project}\"}}\n"))) ==
           HAL_OK &&
       join_path(jb_string_data(&vscode), "jaszczurhal.project.json", &file) &&
@@ -742,7 +968,95 @@ static void check_cache_race(const char *root, const char *build_root,
                         self, "upload-uf2", 3);
     check_upload_replan(root, jb_string_data(&project), jb_string_data(&vscode),
                         self, "upload-ota", 3);
+    const char *path = jb_string_data(&project);
+    check_upload(root, path, self, "upload", "COM9", 4);
+    check_upload(root, path, self, "upload", "rp-alias", 0);
+    if (join_path(jb_string_data(&vscode), "jaszczurhal.local.json", &file)) {
+      no_drives = true;
+      expect(write_text(jb_string_data(&file), "{\"uploadPort\":\"COM10\"}"),
+             "select a disconnected port");
+      check_upload(root, path, self, "upload", "COM10", 4);
+      check_upload(root, path, self, "upload", NULL, 0);
+      expect(uf2_uploads == 2,
+             "only an implicit stale port can fall back to verified CDC");
+      const unsigned before = releases;
+      stale_drive = true;
+      check_upload(root, path, self, "upload", NULL, 0);
+      check_upload(root, path, self, "upload", "COM9", 0);
+      expect(
+          uf2_uploads == 4 && releases == before,
+          "stale CDC and a selected Windows BOOTSEL GUID skip serial release");
+      stale_drive = false;
+      (void)jb_fs_remove(jb_string_data(&file), false);
+      no_drives = false;
+    }
+    check_upload(root, path, self, "clear-identity", "COM8", 8);
+    char *strategy = strstr(jb_string_mutable_data(&text), "\"serial\"");
+    if (!strategy || !join_path(jb_string_data(&vscode),
+                                "jaszczurhal.project.json", &file)) {
+      expect(false, "serial upload strategy in fixture");
+      goto cleanup;
+    }
+    memcpy(strategy, "\"uf2\"   ", 8);
+    expect(write_text(jb_string_data(&file), jb_string_data(&text)),
+           "select UF2 before clearing identity");
+    neutral_image = true;
+    no_scratch = true;
+    check_upload(root, path, self, "clear-identity", "COM8", 6);
+    no_scratch = false;
+    check_upload(root, path, self, "clear-identity", "COM8", 0);
+    expect(uf2_uploads == 5,
+           "RP and neutral firmware use their own verified UF2 copy");
+    if (join_path(jb_string_data(&vscode), "jaszczurhal.local.json", &file)) {
+      selected_drive = true;
+      expect(write_text(jb_string_data(&file),
+                        "{\"bootselVolume\":\"/fixture/RPI-RP2\"}"),
+             "select a specific BOOTSEL volume");
+      check_upload(root, path, self, "clear-identity", "COM9", 0);
+      expect(uf2_uploads == 6,
+             "an explicit BOOTSEL drive takes precedence over CDC");
+      selected_drive = false;
+      neutral_image = false;
+      other_drive = true;
+      const unsigned before = releases;
+      expect(write_text(jb_string_data(&file),
+                        "{\"bootselVolume\":\"/fixture/OTHER\"}"),
+             "select a missing BOOTSEL volume with another board mounted");
+      check_upload(root, path, self, "upload", NULL, 0);
+      expect(uf2_uploads == 7 && releases == before + 1,
+             "an unrelated BOOTSEL drive does not hide verified CDC");
+      other_drive = false;
+      neutral_image = true;
+      (void)jb_fs_remove(jb_string_data(&file), false);
+    }
+    char *serial = strstr(jb_string_mutable_data(&text), "fixture-A");
+    const bool can_change =
+        serial &&
+        join_path(jb_string_data(&vscode), "jaszczurhal.project.json", &file);
+    expect(can_change, "prepare a different USB identity");
+    if (can_change) {
+      serial[8] = 'B';
+      replacement = jb_string_data(&text);
+      change_on_lock = jb_string_data(&file);
+      check_upload(root, path, self, "clear-identity", "COM8", 4);
+      expect(!change_on_lock && uf2_uploads == 7,
+             "a changed project identity stops a neutral upload");
+      change_on_lock = replacement = NULL;
+      serial[8] = 'A';
+      memcpy(strategy, "\"custom\"", 8);
+      expect(write_text(jb_string_data(&file), jb_string_data(&text)),
+             "switch to a project-defined serial flasher");
+      const unsigned before = releases;
+      check_upload(root, path, self, "upload", "rp-alias", 0);
+      expect(
+          uf2_uploads == 7 && releases == before + 1 &&
+              join_path(jb_string_data(&tree), "custom_upload.ran", &file) &&
+              jb_fs_status(jb_string_data(&file), false, &info) == HAL_OK,
+          "a custom target gets the released port and runs in the configured "
+          "tree");
+    }
   }
+cleanup:
   (void)jb_fs_remove(jb_string_data(&project), true);
   for (size_t i = 0; i < COUNTOF(owned); ++i)
     jb_string_destroy(owned[i]);
@@ -758,9 +1072,39 @@ static hal_status_t count_file(void *user, const char *path,
 }
 
 int main(int argc, char **argv) {
+  if (argc > 1 && strstr(argv[1], "custom-flash.py"))
+    return argc >= 7 && !strcmp(argv[2], "flash") &&
+                   !strcmp(argv[3], "--project") &&
+                   !strcmp(argv[argc - 2], "--port") &&
+                   !strcmp(argv[argc - 1], "COM8")
+               ? 0
+               : 1;
   /* The CMake of check_cache_race: its configure succeeds at once. */
   if (argc > 1 && strcmp(argv[1], "-S") == 0)
     return 0;
+  if (argc == 5 && !strcmp(argv[1], "--build") &&
+      !strcmp(argv[3], "--target") && !strcmp(argv[4], "custom_upload")) {
+    jb_string_t file = {0};
+    const bool ok = jb_string_init(&file, jb_heap_allocator()) == HAL_OK &&
+                    join_path(argv[2], "custom_upload.ran", &file) &&
+                    write_text(jb_string_data(&file), "ok");
+    jb_string_destroy(&file);
+    return ok ? 0 : 1;
+  }
+  if (argc == 5 && !strcmp(argv[1], "--build") &&
+      !strcmp(argv[4], "firmware")) {
+    const char *const names[] = {"firmware.elf", "firmware.hex", "firmware.bin",
+                                 "firmware.map", "firmware.uf2"};
+    jb_string_t file = {0};
+    bool ok = jb_string_init(&file, jb_heap_allocator()) == HAL_OK;
+    for (size_t i = 0; ok && i < COUNTOF(names); ++i)
+      ok = join_path(argv[2], names[i], &file) &&
+           write_text(jb_string_data(&file), strstr(argv[2], "neutral_identity")
+                                                 ? "neutral"
+                                                 : "project");
+    jb_string_destroy(&file);
+    return ok ? 0 : 1;
+  }
   if (argc != 3)
     return 64;
   jb_string_t directory = {0}, header = {0}, output = {0}, dependency = {0};
@@ -887,7 +1231,7 @@ int main(int argc, char **argv) {
              report_failure(&context) == 3,
          "an unadorned helper error is not an allocation failure");
   jh_failure_destroy(&context.failure);
-  check_esp_manifests(argv[1], argv[2]);
+  check_esp_manifests(argv[1], argv[2], argv[0]);
   check_cache_race(argv[1], argv[2], argv[0]);
   check_serial_commands();
   jb_string_t editor = {0};

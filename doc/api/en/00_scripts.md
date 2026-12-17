@@ -1003,12 +1003,11 @@ rules are defined in [Tooling interfaces](#tooling-interfaces).
 
 ### `scripts/vscode_task_config.py`
 
-Import-only source of truth for generated VS Code extensions, keybinding
-references, task definitions, board-picker input, and managed Cortex-Debug
-profiles. It also provides the migration and synchronization helpers used by
-`sync-board-picker`. Generated projects, the standalone project generator, and
-the drift tests import these functions instead of maintaining separate JSON
-templates. The user-facing behavior of every generated task is documented in
+The project generators and drift tests import this module for VS Code
+extensions, keybindings, tasks, board choices and Cortex-Debug profiles.
+When a trusted folder opens, `jh ide sync-board-picker` refreshes the picker,
+its automatic task and the managed debug entries directly in C.
+The user-facing behavior of every generated task is documented in
 [Generated VS Code Tasks](../../../vscode/README.md#generated-vs-code-tasks).
 
 When renaming a managed task, change its label here, record the old label in

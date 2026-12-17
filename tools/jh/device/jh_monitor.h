@@ -96,6 +96,12 @@ hal_status_t jh_monitor_preferred_port(const char *port, const char *project,
 /** upload_marker(): <project>/.vscode/.jh-upload-in-progress, replacing out.
  */
 hal_status_t jh_monitor_upload_marker(const char *project, jb_string_t *out);
+/** Check the uploader's PID and start identity. Remove its marker if the
+ * process has exited or the PID now belongs to a different process. */
+hal_status_t jh_monitor_upload_active(const jh_monitor_host_t *host,
+                                      const char *path, bool *active);
+/** Remove only the calling uploader's marker, even after cancellation. */
+hal_status_t jh_monitor_upload_finish(const char *path);
 
 /** port_owner_pids(): the sorted distinct IDs of the processes that hold
  * port open, replacing pids (uint32_t). On Linux fuser and lsof -b -w -t
@@ -123,6 +129,13 @@ hal_status_t jh_monitor_lock_policy(const jh_monitor_host_t *host,
                                     const char *project, const char *port,
                                     jh_monitor_policy_t policy,
                                     jb_string_t *report, bool *free);
+/** Ask only this project's verified monitor to pause for an upload. A
+ * nonempty marker belongs to this request. Remove it on every exit, even
+ * after cancellation or failure, so the monitor can reconnect. */
+hal_status_t jh_monitor_release_upload(const jh_monitor_host_t *host,
+                                       const char *project, const char *port,
+                                       jb_string_t *marker, jb_string_t *report,
+                                       bool *free);
 
 /** Read up to size bytes within timeout_ms, as jb_serial_read: HAL_OK with a
  * positive count, HAL_ETIMEOUT or HAL_EAGAIN without data, another status for

@@ -1,4 +1,6 @@
+#include "jh_ide_state.h"
 #include "jh_ide_vscode.h"
+#include "jh_json_check.h"
 #include <jb/filesystem.h>
 #include <string.h>
 
@@ -73,6 +75,24 @@ static const char *relative_hal(jh_vscode_t *ide) {
   return result;
 }
 
+/* The picker always reflects the tracked manifest, including overrides for
+ * other targets. Local options affect builds, never the default in Git. */
+static bool manifest_board(jh_vscode_t *ide, jb_json_tree_view_t layer,
+                           const char *target) {
+  const jb_json_tree_view_t selected = jh_json_field(layer, "board");
+  if (!selected.tree || jh_json_type(selected) == JB_JSON_NULL)
+    return true;
+  const char *name = jh_ide_field(&ide->env, layer, "board");
+  const jh_board_descriptor_t *board =
+      jh_board_registry_find(&ide->registry.boards.boards, jh_span(name));
+  if (!board || !jh_ide_applicable_board(board->root, target))
+    return ESP_FAIL(&ide->env, jh_span("invalid manifest board '"),
+                    jh_span(name), jh_span("' for target "), jh_span(target));
+  if (!strcmp(target, ide->target))
+    ide->board = name;
+  return true;
+}
+
 static bool select_board(jh_cli_t *ctx, jh_vscode_t *ide) {
   jh_esp_t *e = &ide->env;
   if (ide->assemblies.tree != NULL) {
@@ -108,6 +128,20 @@ static bool select_board(jh_cli_t *ctx, jh_vscode_t *ide) {
   ide->board = ctx->args.present[opt_board_option]
                    ? ctx->args.values[opt_board_option]
                    : jh_ide_field(e, ide->manifest, "board");
+  if (ide->picker_only) {
+    if (!*ide->target)
+      ide->target = "rp2040";
+    if (!manifest_board(ide, ide->manifest, ide->target))
+      return false;
+    const jb_json_tree_view_t profiles =
+        jh_json_field(ide->manifest, "targetProfiles");
+    if (jh_json_type(profiles) == JB_JSON_OBJECT)
+      for (size_t i = 0; i < jh_json_count(profiles); ++i) {
+        const jb_json_tree_view_t profile = jh_json_item(profiles, i);
+        if (!manifest_board(ide, profile, ESP_TEXT(e, jh_json_key(profile))))
+          return false;
+      }
+  }
   if (*ide->target != '\0' && *ide->board == '\0') {
     const jh_board_descriptor_t *descriptor = jh_board_registry_find(
         &ide->registry.boards.targets, jh_span(ide->target));
@@ -240,6 +274,26 @@ static bool array_fields(jh_esp_t *e, jb_json_tree_view_t document,
   return true;
 }
 
+/* Folder-open output contains just the managed members. Preserve the order
+ * and contents of every other top-level field in the original document. */
+static bool apply_picker(jh_esp_t *e, jb_json_tree_t *current,
+                         jb_json_tree_view_t patch) {
+  bool unchanged = true;
+  for (size_t i = 0; i < jh_json_count(patch) && esp_ok(e); ++i) {
+    const jb_json_tree_view_t item = jh_json_item(patch, i);
+    const jb_json_span_t key = jh_json_key(item);
+    jb_json_tree_view_t root = {0}, old = {0};
+    if (!esp_storage(e, jb_json_tree_root(current, &root)))
+      break;
+    (void)jb_json_tree_find(root, key, &old);
+    if (!esp_tree_equal(e, old, item)) {
+      (void)esp_storage(e, jb_json_tree_set(current, key, item));
+      unchanged = false;
+    }
+  }
+  return unchanged;
+}
+
 static void write_outputs(jh_cli_t *ctx, jh_vscode_t *ide, const char *vscode,
                           bool check, bool dry_run, bool templates_only) {
   jh_esp_t *e = &ide->env;
@@ -251,27 +305,52 @@ static void write_outputs(jh_cli_t *ctx, jh_vscode_t *ide, const char *vscode,
   bool different[COUNTOF(outputs)] = {false};
   size_t changed = 0, bytes = 1024;
   for (size_t i = 0; i < COUNTOF(outputs) && esp_ok(e); ++i) {
+    if (ide->picker_only && i == 1) {
+      unchanged[i] = true;
+      continue;
+    }
     paths[i] = esp_join(e, vscode, outputs[i].name);
     jb_json_tree_view_t view = {0};
     jb_file_data_t source = {0};
     jb_json_tree_t *current =
-        templates_only ? NULL
-                       : load_optional(ctx, e, paths[i], false, &view, &source);
+        templates_only
+            ? NULL
+            : load_optional(ctx, e, paths[i], ide->picker_only && i == 0, &view,
+                            &source);
     const char *const task_fields[] = {"inputs", "tasks"},
                       *const launch_fields[] = {"configurations"};
-    if ((i != 0 || array_fields(e, view, task_fields, COUNTOF(task_fields))) &&
+    if (esp_ok(e) && ide->picker_only && i == 0 &&
+        jh_json_type(jh_json_field(view, "tasks")) != JB_JSON_ARRAY)
+      (void)ESP_FAIL(e, jh_span("tasks.json field 'tasks' must be an array"));
+    if (esp_ok(e) &&
+        (i != 0 || array_fields(e, view, task_fields, COUNTOF(task_fields))) &&
         (i != 2 ||
          array_fields(e, view, launch_fields, COUNTOF(launch_fields))))
       trees[i] = render(ide, &outputs[i], view, &values[i]);
-    const uint32_t indent =
-        file_indent(&source, i == 0 && ide->example ? 4u : outputs[i].indent);
+    /* No probe profiles and no previous list: leave configurations absent
+     * even when creating launch.json for the first time. */
+    if (ide->picker_only && i == 2 && trees[i] &&
+        jh_json_type(jh_json_field(view, "configurations")) == JB_JSON_NULL &&
+        !jh_json_count(jh_json_field(values[i], "configurations")) &&
+        esp_storage(e, jb_json_tree_erase(trees[i], jh_span("configurations"))))
+      (void)esp_storage(e, jb_json_tree_root(trees[i], &values[i]));
+    if (ide->picker_only && current && trees[i]) {
+      unchanged[i] = apply_picker(e, current, values[i]);
+      jb_json_tree_destroy(trees[i]);
+      trees[i] = current;
+      current = NULL;
+      (void)esp_storage(e, jb_json_tree_root(trees[i], &values[i]));
+    } else
+      unchanged[i] = !templates_only && current != NULL && trees[i] != NULL &&
+                     esp_tree_equal(e, view, values[i]);
+    const uint32_t indent = file_indent(
+        &source,
+        ide->picker_only || (i == 0 && ide->example) ? 4u : outputs[i].indent);
     if (trees[i] != NULL &&
         (i == 1 && source.data != NULL
              ? jh_ide_edit_settings(e, &source, view, values[i], &formatted[i])
              : format(e, values[i], indent, &formatted[i])))
       bytes += 2 * jb_string_size(&formatted[i]);
-    unchanged[i] = !templates_only && current != NULL && trees[i] != NULL &&
-                   esp_tree_equal(e, view, values[i]);
     jb_json_tree_destroy(current);
     jb_file_release(&source);
   }
@@ -294,14 +373,17 @@ static void write_outputs(jh_cli_t *ctx, jh_vscode_t *ide, const char *vscode,
   if (esp_ok(e) && ctx->json) {
     /* Every key of the files takes at least 4 bytes of their text. */
     jh_result_begin(ctx, bytes, bytes / 4);
-    jh_result_text(ctx, "command", "ide.vscode");
+    jh_result_text(ctx, "command", ctx->command->name);
     jh_result_text(ctx, "status", "HAL_OK");
     jh_result_number(ctx, "changed", changed);
     jh_result_object(ctx, "files");
     for (size_t i = 0; i < COUNTOF(outputs); ++i)
-      jh_result_tree(ctx, outputs[i].name, values[i]);
+      if (trees[i])
+        jh_result_tree(ctx, outputs[i].name, values[i]);
     jh_result_object_end(ctx);
   }
+  if (esp_ok(e) && ide->picker_only && ide->assemblies.tree)
+    (void)jh_ide_state_drop_board(ctx, ide->project);
   if (esp_ok(e) && changed != 0 && !check)
     (void)esp_storage(e, jb_fs_mkdir(vscode, true));
   for (size_t i = 0; i < COUNTOF(outputs) && esp_ok(e) && !check; ++i) {
@@ -310,8 +392,21 @@ static void write_outputs(jh_cli_t *ctx, jh_vscode_t *ide, const char *vscode,
         esp_storage(e, jb_file_write_atomic(
                            paths[i], jb_string_data(&formatted[i]),
                            jb_string_size(&formatted[i]), false, &written)) &&
-        written)
+        written && (!ide->picker_only || ctx->args.present[opt_verbose]))
       fprintf(stderr, "updated: %s\n", paths[i]);
+  }
+  if (esp_ok(e) && ide->picker_only) {
+    FILE *summary = ctx->json ? stderr : stdout;
+    if (!changed)
+      fprintf(summary,
+              "VS Code target picker and debug profiles are current: %s\n",
+              ide->project);
+    else
+      fprintf(summary,
+              "Updated VS Code target picker and debug profiles from "
+              "JaszczurHAL: %s%s%s\n",
+              different[0] ? paths[0] : "", changed == 2 ? ", " : "",
+              different[2] ? paths[2] : "");
   }
   if (esp_ok(e) && ctx->json)
     (void)jh_result_finish(ctx);
@@ -322,6 +417,7 @@ static void write_outputs(jh_cli_t *ctx, jh_vscode_t *ide, const char *vscode,
 }
 
 int jh_cli_ide_vscode(jh_cli_t *ctx) {
+  const bool picker = !strcmp(ctx->command->second, "sync-board-picker");
   const jb_vector_t *command = &ctx->args.command;
   const char *verb = jb_vector_size(command) == 3
                          ? jb_string_data(jh_list_at(command, 2))
@@ -329,7 +425,9 @@ int jh_cli_ide_vscode(jh_cli_t *ctx) {
   const bool check = ctx->args.present[opt_check] || strcmp(verb, "check") == 0;
   const bool dry_run = ctx->args.present[opt_dry_run];
   const bool templates_only = ctx->args.present[opt_template_only];
-  if (!jh_cli_value(ctx, opt_project, "ide vscode requires --project") ||
+  if (!jh_cli_value(ctx, opt_project,
+                    picker ? "sync-board-picker requires --project"
+                           : "ide vscode requires --project") ||
       !jh_cli_require(
           ctx,
           (strcmp(verb, "sync") == 0 || strcmp(verb, "check") == 0) &&
@@ -341,6 +439,7 @@ int jh_cli_ide_vscode(jh_cli_t *ctx) {
     return 0;
   const jh_esp_options_t options = {.base = ctx->base};
   jh_vscode_t ide = {.env = {.options = &options, .failure = &ctx->failure},
+                     .picker_only = picker,
                      .project = jh_cli_path(ctx, ctx->args.values[opt_project],
                                             ctx->base, true)};
   jh_esp_t *e = &ide.env;
@@ -352,7 +451,7 @@ int jh_cli_ide_vscode(jh_cli_t *ctx) {
   if (!esp_list_init(e, &e->strings))
     goto done;
   const char *vscode = esp_join(e, ide.project, ".vscode");
-  if (ctx->args.present[opt_root])
+  if (picker || ctx->args.present[opt_root])
     e->repo_root = jh_cli_checkout(ctx);
   else {
     jb_json_tree_view_t view = {0};
@@ -371,15 +470,16 @@ int jh_cli_ide_vscode(jh_cli_t *ctx) {
     goto done;
   manifest =
       load_optional(ctx, e, esp_join(e, vscode, "jaszczurhal.project.json"),
-                    !templates_only, &ide.manifest, NULL);
+                    !templates_only && !picker, &ide.manifest, NULL);
   const char *templates = esp_join(e, e->repo_root, "vscode/examples");
   jb_json_tree_view_t task_root = {0}, launch_root = {0};
   tasks = load_optional(ctx, e, esp_join(e, templates, "tasks.json"), true,
                         &task_root, NULL);
-  task_aliases = load_optional(
-      ctx, e,
-      esp_join(e, e->repo_root, "config/tooling/vscode_task_aliases.json"),
-      false, &ide.task_aliases, NULL);
+  if (!picker)
+    task_aliases = load_optional(
+        ctx, e,
+        esp_join(e, e->repo_root, "config/tooling/vscode_task_aliases.json"),
+        false, &ide.task_aliases, NULL);
   launch = load_optional(ctx, e, esp_join(e, templates, "launch.json"), true,
                          &launch_root, NULL);
   tree_check = load_optional(
@@ -409,7 +509,7 @@ int jh_cli_ide_vscode(jh_cli_t *ctx) {
                          "usbProduct");
   const char *header = esp_join(e, ide.project, "hal_project_config.h");
   jb_vector_t empty = {0};
-  if (esp_list_init(e, &empty))
+  if (!picker && esp_list_init(e, &empty))
     (void)jh_project_config_read(header, &empty, "", NULL, &ide.declarations,
                                  e->failure);
   jh_list_destroy(&empty);
@@ -420,6 +520,9 @@ int jh_cli_ide_vscode(jh_cli_t *ctx) {
   if (esp_ok(e))
     write_outputs(ctx, &ide, vscode, check, dry_run, templates_only);
 done:
+  if (picker && ctx->failure.status != HAL_OK &&
+      ctx->failure.exit_code != 130 && ctx->failure.status != HAL_EINVAL)
+    ctx->failure.exit_code = 3;
   jb_vector_destroy(&ide.builds);
   jh_project_config_destroy(&ide.declarations);
   jh_hardware_registry_destroy(&ide.registry);

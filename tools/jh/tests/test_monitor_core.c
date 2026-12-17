@@ -558,6 +558,7 @@ typedef struct {
   unsigned notified, terminated, sleeps;
   uint32_t notified_pid;
   jh_monitor_owner_t *registered;
+  jh_monitor_release_t requested;
   unsigned restart_after, cancel_after; /* sleeps; 0 never */
   bool canceled;
 } fake_t;
@@ -604,6 +605,7 @@ static hal_status_t fake_notify(void *context, uint32_t pid) {
   if (fake->notify == NOTIFY_FAIL)
     return HAL_EPERM;
   if (fake->notify == NOTIFY_RELEASE) {
+    (void)jh_monitor_release_action(fake->registered, &fake->requested);
     (void)jh_monitor_owner_unregister(fake->registered);
     fake_drop_owner(fake, pid);
   }
@@ -802,6 +804,127 @@ static void run_policy(const char *temporary, const policy_case_t *c) {
   jh_monitor_owner_destroy(&owner);
   jb_string_destroy(&report);
   jb_string_destroy(&error);
+}
+
+static void test_upload_release(const char *temporary) {
+  fake_t fake = {.notify = NOTIFY_RELEASE, .owners = {7, 5}, .owner_count = 2};
+  fake_spawn(&fake, 1000, "upload");
+  fake_spawn(&fake, 1234, "live");
+  fake_spawn(&fake, 5, "other");
+  fake_spawn(&fake, 7, "monitor");
+  const jh_monitor_host_t host = fake_host(&fake, &windows, temporary);
+  jh_monitor_owner_t owner = {0};
+  jb_string_t marker = {0}, report = {0};
+  bool released = false;
+  fake.registered = &owner;
+  if (!expect(jh_monitor_owner_init(&owner) == HAL_OK &&
+                  jb_string_init(&marker, jb_heap_allocator()) == HAL_OK &&
+                  jb_string_init(&report, jb_heap_allocator()) == HAL_OK &&
+                  jh_monitor_owner_register(&host, temporary, "COM7", 7, &owner,
+                                            &report) == HAL_OK,
+              "upload monitor registered"))
+    goto done;
+  (void)expect(jh_monitor_release_upload(&host, temporary, "COM7", &marker,
+                                         &report, &released) == HAL_OK &&
+                   !released && !fake.notified && !fake.terminated &&
+                   !marker.length,
+               "foreign owner prevents upload and signaling");
+  fake_drop_owner(&fake, 5);
+  jb_fs_info_t info = {0};
+  if (expect(write_text(".vscode/.jh-upload-in-progress", "1234"),
+             "another upload already has a marker")) {
+    char path[2304];
+    at(".vscode/.jh-upload-in-progress", path, sizeof path);
+    (void)expect(jh_monitor_release_upload(&host, temporary, "COM7", &marker,
+                                           &report, &released) == HAL_EBUSY &&
+                     !released && !fake.notified && !marker.length &&
+                     jb_fs_status(path, false, &info) == HAL_OK &&
+                     info.size == 4,
+                 "leave the original upload marker and monitor alone");
+    (void)expect(write_text(".vscode/.jh-upload-in-progress", "1235"),
+                 "retain a dead uploader's PID after forced termination");
+  }
+  (void)expect(
+      jh_monitor_release_upload(&host, temporary, "COM7", &marker, &report,
+                                &released) == HAL_OK &&
+          released && fake.notified == 1 && fake.notified_pid == 7 &&
+          fake.requested == JH_MONITOR_RELEASE_UPLOAD && !fake.terminated &&
+          jb_fs_status(jb_string_data(&marker), false, &info) == HAL_OK &&
+          info.kind == JB_FS_REGULAR,
+      "reclaim a dead uploader's marker and pause our monitor");
+  if (marker.length) {
+    bool active = false;
+    const char *path = jb_string_data(&marker);
+    (void)expect(jh_monitor_upload_active(&host, path, &active) == HAL_OK &&
+                     active && jb_fs_status(path, false, &info) == HAL_OK,
+                 "wait while the uploader is running");
+    fake_spawn(&fake, 1000, "reused");
+    (void)expect(jh_monitor_upload_active(&host, path, &active) == HAL_OK &&
+                     !active && jb_fs_status(path, false, &info) == HAL_ENOENT,
+                 "PID reuse does not keep the monitor waiting");
+    (void)expect(jh_monitor_upload_active(&host, path, &active) == HAL_OK &&
+                     !active,
+                 "an absent marker lets the monitor reconnect");
+    (void)jb_fs_remove(jb_string_data(&marker), false);
+  }
+done:
+  (void)jh_monitor_owner_unregister(&owner);
+  jh_monitor_owner_destroy(&owner);
+  jb_string_destroy(&marker);
+  jb_string_destroy(&report);
+}
+
+static bool write_upload_pid(const char *name, uint32_t owner) {
+  char pid[16];
+  (void)snprintf(pid, sizeof pid, "%lu", (unsigned long)owner);
+  return write_text(name, pid);
+}
+
+static void test_upload_owner(void) {
+  const char *name = ".vscode/.jh-upload-in-progress";
+  char path[2304];
+  at(name, path, sizeof path);
+  bool active = false;
+  jb_fs_info_t info = {0};
+  (void)expect(write_upload_pid(name, jh_process_id()) &&
+                   jh_monitor_upload_active(NULL, path, &active) == HAL_OK &&
+                   active && jh_monitor_upload_finish(path) == HAL_OK &&
+                   jb_fs_status(path, false, &info) == HAL_ENOENT,
+               "a live legacy PID blocks reconnect until its owner finishes");
+#ifndef _WIN32
+  /* After waitpid there is no /proc entry. The PID is in range for
+   * kill(pid, 0), so only ESRCH confirms that the uploader is gone. */
+  const pid_t child = fork();
+  if (child == 0) {
+    pause();
+    _exit(1);
+  }
+  if (expect(child > 0, "start an uploader to reap")) {
+    (void)kill(child, SIGKILL);
+    int status = 0;
+    pid_t waited;
+    do {
+      waited = waitpid(child, &status, 0);
+    } while (waited < 0 && errno == EINTR);
+    (void)expect(waited == child && WIFSIGNALED(status) &&
+                     WTERMSIG(status) == SIGKILL &&
+                     write_upload_pid(name, (uint32_t)child) &&
+                     jh_monitor_upload_active(NULL, path, &active) == HAL_OK &&
+                     !active && jb_fs_status(path, false, &info) == HAL_ENOENT,
+                 "remove the marker of a reaped uploader");
+  }
+#endif
+  (void)expect(write_text(name, "4294967295") &&
+                   jh_monitor_upload_finish(path) == HAL_EBUSY &&
+                   jb_fs_status(path, false, &info) == HAL_OK &&
+                   jh_monitor_upload_active(NULL, path, &active) == HAL_OK &&
+                   !active && jb_fs_status(path, false, &info) == HAL_ENOENT,
+               "only stale recovery may remove another process's marker");
+  (void)expect(write_text(name, "12x") &&
+                   jh_monitor_upload_active(NULL, path, &active) == HAL_EBUSY &&
+                   jb_fs_status(path, false, &info) == HAL_OK,
+               "never guess the owner of an invalid marker");
+  (void)jb_fs_remove(path, false);
 }
 
 static void test_policies(const char *temporary) {
@@ -1389,6 +1512,36 @@ static void test_monitor_canceled(const char *jh, const char *port, int slave) {
       "interrupted scan leaves the holder's terminal settings intact");
 }
 
+static void test_upload_reconnect(const jh_monitor_host_t *host,
+                                  jh_monitor_owner_t *owner) {
+  const char *name = "editor project/.vscode/.jh-upload-in-progress";
+  const char *monitor = jb_string_data(&owner->marker_path);
+  char marker[2304];
+  at(name, marker, sizeof marker);
+  const pid_t uploader = fork();
+  if (uploader == 0) {
+    pause();
+    _exit(1);
+  }
+  if (!expect(uploader > 0, "start a temporary uploader"))
+    return;
+  if (expect(write_upload_pid(name, (uint32_t)uploader) &&
+                 jh_monitor_release_request(
+                     host, owner, JH_MONITOR_RELEASE_UPLOAD) == HAL_OK,
+             "request a pause for an upload")) {
+    for (unsigned attempt = 0; attempt < 400 && access(monitor, F_OK) == 0;
+         ++attempt)
+      jh_monitor_pause(NULL, 10);
+    jh_monitor_pause(NULL, 650);
+    (void)expect(access(monitor, F_OK) != 0 && access(marker, F_OK) == 0,
+                 "monitor stays paused while the uploader is alive");
+  }
+  (void)kill(uploader, SIGKILL);
+  (void)expect(wait_for_path(monitor) && access(marker, F_OK) != 0,
+               "monitor reconnects even before the dead uploader is reaped");
+  (void)waitpid(uploader, NULL, 0);
+}
+
 static void test_monitor_replaced(const char *jh, const char *port,
                                   const char *hal, const char *mode) {
   char log[4096];
@@ -1429,10 +1582,13 @@ static void test_monitor_replaced(const char *jh, const char *port,
                  jh_monitor_owner_load(&host, ide ? project : "", port, false,
                                        &owner, &found) == HAL_OK &&
                  found && owner.pid == (uint32_t)child,
-             "monitor publishes its ownership marker"))
+             "monitor publishes its ownership marker")) {
+    if (ide && !strcmp(mode, "probe"))
+      test_upload_reconnect(&host, &owner);
     (void)expect(jh_monitor_release_request(
                      &host, &owner, JH_MONITOR_RELEASE_REPLACE) == HAL_OK,
                  "request that the running monitor yield its port");
+  }
   (void)expect(monitor_exited_ok(child), "replaced monitor exits normally");
   const bool logged = read_monitor_log("replaced.log", log, sizeof log);
   (void)expect(logged && strstr(log, "Monitor replaced by another JaszczurHAL "
@@ -1486,6 +1642,8 @@ int main(int argc, char **argv) {
   test_find_listing();
   test_owners(root);
   test_policies(root);
+  test_upload_release(root);
+  test_upload_owner();
   test_readline();
 #ifndef _WIN32
   test_owner_tools();

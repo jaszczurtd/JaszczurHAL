@@ -37,9 +37,10 @@ odzyskiwania, znajduje się w
 
 Launchery przekazują bezpośrednio do `jh ide` akcje `build`,
 `build-debug` (także `debug`), `refresh-intellisense`, `clean`,
-`config-dump`, `ota-discover`, `upload-uf2`, `upload-ota`, `monitor`,
-`monitor-probe`, `monitor-any`, `list-ports`, `change-port` i `select-board`,
-gdy akcja jest pierwszym argumentem. SDK może wciąż potrzebować interpretera
+`config-dump`, `ota-discover`, `upload`, `upload-uf2`, `upload-ota`,
+`clear-identity`, `monitor`, `monitor-probe`, `monitor-any`, `list-ports`,
+`change-port`, `select-board` i `sync-board-picker`, gdy akcja jest pierwszym
+argumentem. SDK może wciąż potrzebować interpretera
 podczas kompilacji. `select-board` sprawdza wybór przed zapisaniem go
 w ustawieniach lokalnych.
 Przy natywnych buildach na Windows launcher CMD ustawia `JH_COMPONENT_PYTHON`
@@ -129,9 +130,10 @@ system plików, o ile platforma udostępnia te dane.
 
 Akcja `sync-board-picker` odświeża dane wejściowe `boardSelection` oraz
 powiązane zadanie uruchamiane automatycznie po otwarciu katalogu, korzystając z
-bieżącego rejestru `boards/`. W projekcie z `device_tree.json` lista zawiera
-jego montaże, a domyślny jest montaż z pola `assembly` manifestu; platforma
-i płytka pozostawione w stanie lokalnym przez ścieżkę płytek są usuwane.
+bieżącego rejestru `boards/`. Zachowuje własne pola obu wpisów i pozostawia
+`settings.json` bez zmian. W projekcie z `device_tree.json` lista zawiera
+montaże, a domyślny montaż pochodzi z pola `assembly` manifestu. Polecenie
+usuwa z ustawień lokalnych wcześniejszy wybór platformy i płytki.
 Tworzy też lub naprawia zarządzane profile
 Cortex-Debug w `launch.json` dla RP2040, RP2350 ARM oraz STM32G474/ST-Link.
 Ścieżka pliku ELF pochodzi ze śledzonego manifestu projektu. Starsze profile
@@ -149,6 +151,11 @@ z lokalnego wyboru, więc `select-board` nie zmienia śledzonych plików. Nazwa
 każdego profilu zaczyna się od `Project: Debug `, a nazwa zarządzanego zadania
 od `Project: Build (Debug) ` albo brzmi `Project: Check device tree`;
 synchronizacja zastępuje je i zostawia pozostałe.
+
+`sync-board-picker --verbose` wypisuje ścieżki zapisanych plików.
+Po dodaniu `--json` na stdout trafia wynik z dokumentami `tasks.json`
+i `launch.json` w obiekcie `files` oraz liczbą zmienionych dokumentów
+w polu `changed`. W tym trybie komunikaty tekstowe trafiają na stderr.
 
 Akcja `check-hardware --project <path>` rozwiązuje każdy montaż
 z `device_tree.json` tak jak build i wypisuje pierwszy błąd każdego z nich jako
@@ -315,10 +322,11 @@ oraz wgrywanie przez OpenOCD.
 
 Projekty ESP32-S3 używają `toolchain: "esp-idf"`. Rejestr targetów podaje
 ścieżkę manifestu, strategię wgrywania, wymaganie FreeRTOS oraz VID/PID
-interfejsu programującego. Akcja `upload` buduje projekt przez `jh compile`,
-zwalnia monitor projektu i ponownie sprawdza port szeregowy. Przekazuje
-`jh esp flash` sumę SHA-256 manifestu z tego buildu. Jeśli kolejna kompilacja
-podmieni manifest lub zmieni się obraz, wgrywanie kończy się przed zapisem.
+interfejsu programującego. Polecenie `jh ide upload` buduje projekt w ESP-IDF
+i sprawdza port przed zwolnieniem go przez monitor projektu oraz po zwolnieniu.
+Podczas natywnego wgrywania `jh` utrzymuje blokadę buildu i sprawdza sumę
+SHA-256 manifestu z tej kompilacji. Zmiana manifestu lub obrazu zatrzymuje
+wgrywanie przed zapisem.
 Projekt może wskazać własny skrypt wgrywania w polu `espIdf.runner` manifestu
 projektu, ze ścieżką względną wobec katalogu projektu. `upload` uruchamia go
 wtedy w Pythonie jako `<runner> flash`, z opcjami buildu i `--port`, zamiast
@@ -629,8 +637,9 @@ płytki, nie przekazuje zmiennych niestandardowej tożsamości USB do cache, po 
 wgrywa obraz na zweryfikowane urządzenie dostępne przez port szeregowy albo na
 jednoznacznie wybrane urządzenie BOOTSEL. Build obrazu neutralnego korzysta
 z blokady projektu i zapisuje artefakty w `neutral_identity/`. Po kompilacji
-adapter ponownie sprawdza płytkę, montaż, wariant, ustawienia wgrywania
-i port. Przy rozbieżności kończy akcję kodem 4 przed resetem.
+`jh ide clear-identity` ponownie sprawdza płytkę, montaż, wariant, tożsamość
+USB, ustawienia wgrywania i port. Przy rozbieżności kończy akcję kodem 4
+przed resetem.
 
 Akcja `upload-uf2` dla rodziny RP buduje projekt i uruchamia
 `jh bootsel upload`. Podobnie jak uniwersalna akcja `upload` dla natywnych

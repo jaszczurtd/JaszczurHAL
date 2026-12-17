@@ -965,20 +965,31 @@ static bool ascii_space(char c) { return c == ' ' || (c >= '\t' && c <= '\r'); }
 #endif
 
 hal_status_t jh_process_start_identity(uint32_t pid, jb_string_t *out) {
-  if (out == NULL)
+  bool exited;
+  return jh_process_probe_identity(pid, out, &exited);
+}
+
+hal_status_t jh_process_probe_identity(uint32_t pid, jb_string_t *out,
+                                       bool *exited) {
+  if (out == NULL || exited == NULL)
     return HAL_EINVAL;
   jb_string_clear(out);
+  *exited = false;
 #ifdef _WIN32
   HANDLE process =
       pid != 0 ? OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid)
                : NULL;
-  if (process == NULL)
+  if (process == NULL) {
+    *exited = pid == 0 || GetLastError() == ERROR_INVALID_PARAMETER;
     return HAL_OK;
-  FILETIME creation, exited, kernel, user;
+  }
+  FILETIME creation, exit_time, kernel, user;
   const BOOL timed =
-      GetProcessTimes(process, &creation, &exited, &kernel, &user);
+      GetProcessTimes(process, &creation, &exit_time, &kernel, &user);
+  DWORD code;
+  *exited = GetExitCodeProcess(process, &code) && code != STILL_ACTIVE;
   CloseHandle(process);
-  if (!timed)
+  if (!timed || *exited)
     return HAL_OK;
   char text[48];
   (void)snprintf(text, sizeof text, "windows:%llu",
@@ -987,8 +998,11 @@ hal_status_t jh_process_start_identity(uint32_t pid, jb_string_t *out) {
   return jb_string_assign(out, text, strlen(text));
 #else
   jb_file_data_t stat = {0};
-  if (!proc_read(pid, "stat", 1024u * 1024u, &stat))
+  if (!proc_read(pid, "stat", 1024u * 1024u, &stat)) {
+    *exited = pid == 0 || pid > INT32_MAX ||
+              (kill((pid_t)pid, 0) < 0 && errno == ESRCH);
     return HAL_OK;
+  }
   const char *text = (const char *)stat.data;
   size_t length = stat.length, close = length, error = 0;
   /* read_text() fails on bytes that are not UTF-8: no identity. */
@@ -1012,7 +1026,10 @@ hal_status_t jh_process_start_identity(uint32_t pid, jb_string_t *out) {
       field = (jb_json_span_t){text + start, i - start};
   }
   hal_status_t status = HAL_OK;
-  if (field.data != NULL) {
+  /* A zombie still has a stat file until its parent reaps it. */
+  *exited =
+      close + 2 < length && (text[close + 2] == 'Z' || text[close + 2] == 'X');
+  if (field.data != NULL && !*exited) {
     jb_file_data_t boot = {0};
     jb_string_t decoded = {0};
     jb_json_span_t boot_id = {"", 0};
