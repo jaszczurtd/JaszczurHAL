@@ -214,7 +214,7 @@ jb_json_span_t jh_cli_lines(jh_cli_t *ctx, const jb_vector_t *list,
   return result;
 }
 
-void jh_result_begin(jh_cli_t *ctx, size_t bytes, size_t keys) {
+void jh_result_writer(jh_cli_t *ctx, size_t bytes, size_t keys) {
   if (ctx->failure.status != HAL_OK)
     return;
   if (bytes > (SIZE_MAX - 1024 * 1024) / 32 || keys > SIZE_MAX - 32) {
@@ -230,13 +230,18 @@ void jh_result_begin(jh_cli_t *ctx, size_t bytes, size_t keys) {
       !jh_cli_ok(ctx, jb_vector_resize(&ctx->workspace, needed)))
     return;
   jb_string_clear(&ctx->result);
-  if (!jh_cli_require(
-          ctx,
-          jb_json_writer_init(
-              &ctx->writer, &limits,
-              (jb_json_workspace_t){jb_vector_data(&ctx->workspace), needed},
-              jh_string_sink, &ctx->result),
-          4, "cannot initialize result writer"))
+  (void)jh_cli_require(
+      ctx,
+      jb_json_writer_init(
+          &ctx->writer, &limits,
+          (jb_json_workspace_t){jb_vector_data(&ctx->workspace), needed},
+          jh_string_sink, &ctx->result),
+      4, "cannot initialize result writer");
+}
+
+void jh_result_begin(jh_cli_t *ctx, size_t bytes, size_t keys) {
+  jh_result_writer(ctx, bytes, keys);
+  if (ctx->failure.status != HAL_OK)
     return;
   if (!jh_cli_require(ctx, jb_json_writer_object_begin(&ctx->writer), 4,
                       "cannot start result"))
@@ -339,14 +344,17 @@ void jh_result_process(jh_cli_t *ctx) {
   jh_result_number(ctx, "nativeError", ctx->process.native_error);
 }
 
-bool jh_result_finish(jh_cli_t *ctx) {
+bool jh_result_emit(jh_cli_t *ctx) {
   if (ctx->failure.status != HAL_OK)
     return false;
   size_t count = 0;
-  return jh_cli_require(ctx, jb_json_writer_object_end(&ctx->writer), 4,
-                        "cannot close result") &&
-         jh_cli_require(ctx, jb_json_writer_finish(&ctx->writer, &count), 4,
+  return jh_cli_require(ctx, jb_json_writer_finish(&ctx->writer, &count), 4,
                         "cannot finish result") &&
          jh_cli_ok(ctx, jh_append(&ctx->result, "\n")) &&
          jh_cli_stdout(ctx, jh_string_span(&ctx->result));
+}
+
+bool jh_result_finish(jh_cli_t *ctx) {
+  jh_result_object_end(ctx);
+  return jh_result_emit(ctx);
 }

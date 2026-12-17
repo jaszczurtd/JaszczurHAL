@@ -12,8 +12,8 @@ It deliberately does not treat the repository root as a firmware project.
 The stable public surface is `entry/`. Project `.vscode/tasks.json` files should
 call `entry/jh-vscode` on Unix and `entry/jh-vscode.cmd` on Windows, and keep
 project-specific behavior in configuration.
-Portable CLI, configuration, CMake, artifact, and OTA logic lives under
-`runtime/`; the persistent serial monitor is `jh monitor` of the
+The compatibility commands and device workflow adapters live under
+`runtime/`. The persistent serial monitor is `jh monitor` of the
 [jh host CLI](../tools/jh/README.md#serial-ports-and-monitor).
 Host operations use a lazy platform adapter; the Linux
 implementation and compatibility entrypoints live under `linux/runtime/`.
@@ -29,9 +29,20 @@ native RP and ESP32-S3 OTA requirements, including firewall and recovery, see
 
 ## Host Launchers
 
-Both host launchers execute `entry/jh_vscode.py`, which imports the shared
-runtime. The Unix launcher uses `python3`. The Windows launcher checks the
-following Python 3 interpreters in order.
+The host launchers send `build`, `build-debug` (also `debug`),
+`refresh-intellisense`, `clean`, `config-dump`, `ota-discover`, `upload-uf2`,
+`upload-ota`, `monitor`, `monitor-probe`, `monitor-any`, `list-ports`,
+`change-port` and `select-board` directly to `jh ide` when the action is
+the first argument. The SDK can still require an interpreter for build steps.
+`select-board` validates the choice before saving it in the local settings.
+For native builds on Windows, the CMD launcher sets `JH_COMPONENT_PYTHON`
+from `JH_VSCODE_PYTHON` or uses the managed environment if neither variable
+is set. When no interpreter is configured, `jh ide` tries `py -3` before
+`python` on `PATH`.
+
+The other actions start the shared runtime through `entry/jh_vscode.py`.
+For those actions, Unix uses `python3` and Windows checks these interpreters
+in order.
 
 1. `JH_VSCODE_PYTHON`, when explicitly configured;
 2. `.build/windows/venv/Scripts/python.exe` under the JaszczurHAL root;
@@ -293,8 +304,8 @@ as `<runner> flash`, with the build options and `--port`, instead of
 do not apply to that script.
 With no explicit port, `monitor` follows one matching USB Serial/JTAG device.
 
-`refresh-intellisense` uses `jh compile --compile-db` to build and check the
-ESP-IDF artifacts and publish the compile database for cpptools with its
+`jh ide refresh-intellisense` builds and checks the ESP-IDF artifacts and
+publishes the compile database for cpptools with its
 Xtensa compiler and flags. ESP32-S3 does not provide `build-debug` or managed Cortex-Debug
 launch profiles.
 

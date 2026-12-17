@@ -1,9 +1,19 @@
+#include "jh_cli_ide_upload.h"
 #include "jh_cli_internal.h"
+#include "jh_cli_serial.h"
+#include "jh_ide_state.h"
 #include "jh_ota_discovery.h"
 #include "jh_ota_upload.h"
 #include "jh_process_support.h"
+#include "jh_python_repr.h"
+#include <string.h>
+#ifdef _WIN32
+#include <io.h>
+#else
+#include <unistd.h>
+#endif
 
-static void print_devices(jh_cli_t *ctx, const jb_vector_t *devices) {
+static void print_devices(jh_cli_t *ctx, const jb_vector_t *devices, bool ide) {
   const size_t count = jb_vector_size(devices);
   if (!ctx->json) {
     if (!jh_cli_stdout(ctx,
@@ -31,10 +41,15 @@ static void print_devices(jh_cli_t *ctx, const jb_vector_t *devices) {
                        "OTA discovery result overflow");
     return;
   }
-  jh_result_begin(ctx, count * 1280u + 256u, 16u);
-  jh_result_text(ctx, "command", "ota.discover");
-  jh_result_text(ctx, "status", "HAL_OK");
-  jh_result_array(ctx, "devices");
+  if (ide) {
+    jh_result_writer(ctx, count * 1280u + 256u, 16u);
+    jh_result_array(ctx, NULL);
+  } else {
+    jh_result_begin(ctx, count * 1280u + 256u, 16u);
+    jh_result_text(ctx, "command", "ota.discover");
+    jh_result_text(ctx, "status", "HAL_OK");
+    jh_result_array(ctx, "devices");
+  }
   for (size_t i = 0; i < count; ++i) {
     const jh_ota_discovered_device_t *device = jb_vector_const_at(devices, i);
     jh_result_object(ctx, NULL);
@@ -48,7 +63,90 @@ static void print_devices(jh_cli_t *ctx, const jb_vector_t *devices) {
     jh_result_object_end(ctx);
   }
   jh_result_array_end(ctx);
-  (void)jh_result_finish(ctx);
+  if (ide)
+    (void)jh_result_emit(ctx);
+  else
+    (void)jh_result_finish(ctx);
+}
+
+static void discover(jh_cli_t *ctx, const jh_ota_discovery_options_t *options,
+                     bool ide) {
+  if (ctx->failure.status != HAL_OK || !jh_cli_install_cancellation(ctx))
+    return;
+  jb_vector_t devices = {0};
+  if (!jh_cli_ok(ctx,
+                 jb_vector_init(&devices, sizeof(jh_ota_discovered_device_t),
+                                jb_heap_allocator())))
+    return;
+  const char *operation = "OTA discovery failed";
+  const hal_status_t status = jh_ota_discover(options, &devices, &operation);
+  if (status == HAL_OK)
+    print_devices(ctx, &devices, ide);
+  else
+    (void)jh_fail_text(&ctx->failure, status,
+                       status == HAL_ECANCELED ? 130 : (ide ? 6 : 4),
+                       operation);
+  jb_vector_destroy(&devices);
+}
+
+static uint16_t configured_port(jh_cli_t *ctx, jb_json_tree_view_t value,
+                                bool listen) {
+  const jb_json_type_t type = jh_json_type(value);
+  if (type == JB_JSON_NULL)
+    return JH_OTA_DISCOVERY_PORT;
+  jb_json_span_t token = {0};
+  uint64_t port = 0;
+  bool valid = false;
+  if (type == JB_JSON_NUMBER && jb_json_tree_text(value, &token) == HAL_OK) {
+    double number = 0.0;
+    valid = jh_python_float(token, &number) == HAL_OK && number > -1.0 &&
+            number < (double)UINT16_MAX + 1.0;
+    if (valid) {
+      if (!listen && number == 0.0)
+        return JH_OTA_DISCOVERY_PORT;
+      port = (uint16_t)number;
+    }
+  } else if (type == JB_JSON_STRING && jh_json_string(value, &token)) {
+    if (!listen && token.length == 0)
+      return JH_OTA_DISCOVERY_PORT;
+    bool negative = false;
+    valid = jh_python_int(token, 10, UINT16_MAX + 1u, &negative, &port) &&
+            (!negative || port == 0) && port <= UINT16_MAX;
+  } else if (type == JB_JSON_BOOL) {
+    bool enabled = false;
+    (void)jb_json_tree_get_bool(value, &enabled);
+    return enabled ? 1u : (listen ? 0u : JH_OTA_DISCOVERY_PORT);
+  }
+  (void)jh_cli_require(ctx, valid && (listen || port) ? HAL_OK : HAL_ECONFIG, 6,
+                       listen ? "invalid OTA listenPort" : "invalid OTA port");
+  return (uint16_t)port;
+}
+
+void jh_cli_ide_ota_discover(jh_cli_t *ctx, jb_json_tree_view_t config) {
+  const jb_json_tree_view_t ota = jh_json_field(config, "ota");
+  const char *host = ctx->args.values[opt_host];
+  if (!*host) {
+    const jb_json_tree_view_t direct = jh_json_field(ota, "host");
+    const jb_json_tree_view_t broadcast = jh_json_field(ota, "broadcast");
+    jb_json_span_t destination = {0};
+    if ((!jh_json_string(direct, &destination) &&
+         jh_json_type(direct) != JB_JSON_NULL) ||
+        (!destination.length && !jh_json_string(broadcast, &destination) &&
+         jh_json_type(broadcast) != JB_JSON_NULL)) {
+      (void)jh_cli_require(ctx, HAL_ECONFIG, 6, "invalid OTA destination");
+      return;
+    }
+    if (destination.length)
+      host = jh_cli_text(ctx, JH_PARTS(destination));
+  }
+  const jh_ota_discovery_options_t options = {
+      .host = *host ? host : NULL,
+      .timeout_ms = 1000u,
+      .port = configured_port(ctx, jh_json_field(ota, "port"), false),
+      .listen_port =
+          configured_port(ctx, jh_json_field(ota, "listenPort"), true),
+      .canceled = jh_cli_canceled};
+  discover(ctx, &options, true);
 }
 
 int jh_cli_ota_discover(jh_cli_t *ctx) {
@@ -67,27 +165,13 @@ int jh_cli_ota_discover(jh_cli_t *ctx) {
   if (ctx->args.present[opt_host] &&
       !jh_cli_value(ctx, opt_host, "--host requires a name or IPv4 address"))
     return 0;
-  if (ctx->failure.status != HAL_OK || !jh_cli_install_cancellation(ctx))
-    return 0;
   const jh_ota_discovery_options_t options = {
       .host = ctx->args.present[opt_host] ? ctx->args.values[opt_host] : NULL,
       .timeout_ms = timeout_ms,
       .port = port,
       .listen_port = listen_port,
       .canceled = jh_cli_canceled};
-  jb_vector_t devices = {0};
-  if (!jh_cli_ok(ctx,
-                 jb_vector_init(&devices, sizeof(jh_ota_discovered_device_t),
-                                jb_heap_allocator())))
-    return 0;
-  const char *operation = "OTA discovery failed";
-  const hal_status_t status = jh_ota_discover(&options, &devices, &operation);
-  if (status == HAL_OK)
-    print_devices(ctx, &devices);
-  else
-    (void)jh_fail_text(&ctx->failure, status, status == HAL_ECANCELED ? 130 : 4,
-                       operation);
-  jb_vector_destroy(&devices);
+  discover(ctx, &options, false);
   return 0;
 }
 
@@ -109,6 +193,182 @@ static void upload_progress(void *user, size_t sent, size_t total) {
 static bool upload_canceled(void *user) {
   const ota_progress_t *progress = user;
   return progress->cli->failure.status != HAL_OK || jh_cli_canceled(NULL);
+}
+
+static const char *ota_text(jh_cli_t *ctx, jb_json_tree_view_t ota,
+                            const char *key) {
+  jb_json_span_t value = {0};
+  if (!jh_json_string(jh_json_field(ota, key), &value))
+    return "";
+  if (memchr(value.data, '\0', value.length) != NULL) {
+    (void)jh_cli_error(
+        ctx, HAL_EINVAL, 3,
+        JH_PARTS(jh_span("invalid OTA setting: "), jh_span(key)));
+    return "";
+  }
+  return jh_cli_text(ctx, JH_PARTS(value));
+}
+
+static bool ota_password(jh_cli_t *ctx, jb_json_tree_view_t ota,
+                         jb_string_t *out) {
+  const char *name = ota_text(ctx, ota, "passwordEnv");
+  if (*name) {
+    bool found = false;
+    if (!jh_cli_require(ctx, jh_process_environment(name, out, &found), 3,
+                        "cannot read the OTA password environment variable"))
+      return false;
+    if (!found)
+      return jh_cli_error(
+          ctx, HAL_ECONFIG, 3,
+          JH_PARTS(jh_span("OTA password environment variable is not set: "),
+                   jh_span(name)));
+  } else {
+    jb_json_span_t value = {0};
+    if (jh_json_string(jh_json_field(ota, "password"), &value) &&
+        !jh_cli_ok(ctx, jb_string_assign(out, value.data, value.length)))
+      return false;
+  }
+  if (out->length && memchr(jb_string_data(out), '\0', out->length) != NULL)
+    return jh_cli_require(ctx, HAL_EINVAL, 3, "OTA password contains NUL");
+  return jh_cli_require(ctx,
+                        out->length || jh_cli_config_boolean(jh_json_field(
+                                           ota, "allowEmptyPassword"))
+                            ? HAL_OK
+                            : HAL_ECONFIG,
+                        3,
+                        "OTA password is empty; configure ota.passwordEnv "
+                        "or explicitly set ota.allowEmptyPassword=true");
+}
+
+static bool choose_device(jh_cli_t *ctx, jb_json_tree_view_t ota,
+                          jh_ota_upload_options_t *upload) {
+  if (*upload->host)
+    return true;
+  jb_vector_t devices = {0}, candidates = {0};
+  jb_string_t answer = {0};
+  const char *broadcast = ota_text(ctx, ota, "broadcast");
+  const char *hostname = ota_text(ctx, ota, "hostname");
+  bool found = false;
+  if (!jh_cli_ok(ctx,
+                 jb_vector_init(&devices, sizeof(jh_ota_discovered_device_t),
+                                jb_heap_allocator())) ||
+      !jh_cli_ok(ctx,
+                 jb_vector_init(&candidates, sizeof(jh_ota_discovered_device_t),
+                                jb_heap_allocator())) ||
+      !jh_cli_ok(ctx, jb_string_init(&answer, jb_heap_allocator())))
+    goto done;
+  const jh_ota_discovery_options_t query = {.host =
+                                                *broadcast ? broadcast : NULL,
+                                            .timeout_ms = 1000u,
+                                            .port = upload->port,
+                                            .listen_port = upload->listen_port,
+                                            .canceled = jh_cli_canceled};
+  const char *operation = "OTA discovery failed";
+  const hal_status_t status = jh_ota_discover(&query, &devices, &operation);
+  if (!jh_cli_require(ctx, status, status == HAL_ECANCELED ? 130 : 6,
+                      operation))
+    goto done;
+  for (size_t i = 0;
+       i < jb_vector_size(&devices) && ctx->failure.status == HAL_OK; ++i) {
+    const jh_ota_discovered_device_t *device = jb_vector_const_at(&devices, i);
+    if (strcmp(device->names + device->target_offset, upload->target) == 0 &&
+        (!*hostname || strcmp(device->names, hostname) == 0))
+      (void)jh_cli_ok(ctx, jb_vector_append(&candidates, device, 1));
+  }
+  if (ctx->failure.status != HAL_OK)
+    goto done;
+  const size_t count = jb_vector_size(&candidates);
+  uint64_t index = 1;
+  if (count != 1) {
+    print_devices(ctx, &candidates, true);
+#ifdef _WIN32
+    const bool terminal = _isatty(_fileno(stdin)) != 0;
+#else
+    const bool terminal = isatty(STDIN_FILENO) != 0;
+#endif
+    bool negative = false;
+    if (count < 2 || !terminal || !ctx->args.present[opt_interactive] ||
+        !jh_ide_prompt(ctx, "Select OTA device: ", &answer) ||
+        !jh_python_int(jh_string_span(&answer), 10, SIZE_MAX, &negative,
+                       &index) ||
+        negative || index == 0 || index > count)
+      goto done;
+  }
+  const jh_ota_discovered_device_t *choice =
+      jb_vector_const_at(&candidates, (size_t)index - 1);
+  upload->host = jh_cli_text(ctx, JH_PARTS(jh_span(choice->address)));
+  upload->port = choice->port;
+  upload->slot_size = choice->slot_size;
+  found = ctx->failure.status == HAL_OK;
+done:
+  if (!found && ctx->failure.status == HAL_OK)
+    (void)jh_cli_require(
+        ctx, HAL_ENOENT, 4,
+        "no unique matching OTA device; use --host or --interactive");
+  jb_string_destroy(&answer);
+  jb_vector_destroy(&candidates);
+  jb_vector_destroy(&devices);
+  return found;
+}
+
+static const char *signed_output(jh_cli_t *ctx, jb_json_tree_view_t config,
+                                 const char *copy) {
+  const char *basename = copy;
+  for (const char *p = copy; *p; ++p)
+    if (*p == '/' || *p == '\\')
+      basename = p + 1;
+  const char *dot = strrchr(basename, '.');
+  const jb_json_span_t stem = {basename, dot ? (size_t)(dot - basename)
+                                             : strlen(basename)};
+  const char *name = jh_cli_text(ctx, JH_PARTS(stem, jh_span(".signed.ota")));
+  const char *directory = ota_text(ctx, config, "buildDir");
+  return jh_cli_path(ctx, name, directory, false);
+}
+
+void jh_cli_ide_ota_send(jh_cli_t *ctx, jb_json_tree_view_t config,
+                         const char *copy, const char *sha256) {
+  if (!jh_cli_require(ctx, copy && *copy ? HAL_OK : HAL_ENOENT, 6,
+                      "build did not publish an OTA image"))
+    return;
+  const jb_json_tree_view_t ota = jh_json_field(config, "ota");
+  const char *toolchain = ota_text(ctx, config, "toolchain");
+  const bool esp = strcmp(toolchain, "esp-idf") == 0;
+  const char *host = *ctx->args.values[opt_host] ? ctx->args.values[opt_host]
+                                                 : ota_text(ctx, ota, "host");
+  jb_string_t password = {0};
+  ota_progress_t progress = {.cli = ctx};
+  jh_ota_upload_options_t options = {
+      .file = copy,
+      .target = ota_text(ctx, config, "target"),
+      .host = host,
+      .port = configured_port(ctx, jh_json_field(ota, "port"), false),
+      .listen_port =
+          configured_port(ctx, jh_json_field(ota, "listenPort"), true),
+      .sha256 = esp ? sha256 : NULL,
+      .output = esp ? NULL : signed_output(ctx, config, copy),
+      .canceled = upload_canceled,
+      .progress = ctx->json ? NULL : upload_progress,
+      .user = &progress};
+  if ((!esp ||
+       jh_cli_require(ctx, sha256 && *sha256 ? HAL_OK : HAL_ECONFIG, 6,
+                      "ESP-IDF build omitted the OTA application SHA-256")) &&
+      jh_cli_ok(ctx, jb_string_init(&password, jb_heap_allocator())) &&
+      ota_password(ctx, ota, &password) && choose_device(ctx, ota, &options)) {
+    options.password = jb_string_data(&password);
+    jh_ota_upload_result_t result = {0};
+    const char *operation = "OTA upload failed";
+    const hal_status_t status = jh_ota_upload(&options, &result, &operation);
+    if (progress.reported)
+      (void)jh_cli_stdout(ctx, jh_span("\n"));
+    if (jh_cli_require(ctx, status, status == HAL_ECANCELED ? 130 : 6,
+                       operation))
+      (void)jh_cli_stdout(
+          ctx, jh_cli_join(ctx, JH_PARTS(jh_span("OTA image accepted by "),
+                                         jh_span(result.address),
+                                         jh_span("; device is rebooting.\n"))));
+  }
+  jh_ota_clear_password(password.data, password.length);
+  jb_string_destroy(&password);
 }
 
 int jh_cli_ota_upload(jh_cli_t *ctx) {

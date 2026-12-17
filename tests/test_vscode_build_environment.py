@@ -3,8 +3,6 @@
 
 from __future__ import annotations
 
-from contextlib import redirect_stdout
-import io
 import json
 import os
 from pathlib import Path
@@ -64,56 +62,6 @@ require(
     == {"enabled": True, "usbVid": 0x303A, "usbPid": 0x1001},
     "ESP32-S3 tooling did not derive USB identity from board.programming",
 )
-
-with tempfile.TemporaryDirectory(prefix="jh-esp32s3-config-dump-") as temporary_text:
-    esp32s3_project = Path(temporary_text) / "project"
-    manifest_dir = esp32s3_project / ".vscode"
-    manifest_dir.mkdir(parents=True)
-    (manifest_dir / "jaszczurhal.project.json").write_text(
-        json.dumps(
-            {
-                "schemaVersion": 1,
-                "project": "ESP32-S3 config dump test",
-                "module": "esp32s3_config_dump_test",
-                "target": "esp32s3",
-                "board": "waveshare-esp32-s3-zero",
-                "espIdf": {"runner": "tools/flash.py"},
-            }
-        ),
-        encoding="utf-8",
-    )
-
-    esp32s3_config_dump_output = io.StringIO()
-    esp32s3_config_dump_args = runtime.build_parser().parse_args(
-        ["config-dump", "--project", str(esp32s3_project), "--json"]
-    )
-    with redirect_stdout(esp32s3_config_dump_output):
-        require(
-            runtime.command_config_dump(esp32s3_config_dump_args) == 0,
-            "ESP32-S3 config-dump failed",
-        )
-    esp32s3_config_dump = json.loads(esp32s3_config_dump_output.getvalue())
-    require(
-        esp32s3_config_dump["toolchain"] == "esp-idf"
-        and esp32s3_config_dump["_sources"]["espIdf"]
-        == "registry:esp32s3.build.provider"
-        and esp32s3_config_dump["espIdf"]["builder"] == "jh"
-        and esp32s3_config_dump["espIdf"]["runner"] == "tools/flash.py"
-        and esp32s3_config_dump["identity"]
-        == {"enabled": True, "usbVid": 0x303A, "usbPid": 0x1001}
-        and esp32s3_config_dump["_sources"]["identity"]
-        == "registry:esp32s3.boards.waveshare-esp32-s3-zero.programming.usb"
-        and esp32s3_config_dump["featureResolution"]["requestedFeatures"] == []
-        and esp32s3_config_dump["featureResolution"]["resolvedFeatures"]
-        == ["HAL_ENABLE_FREERTOS"]
-        and esp32s3_config_dump["featureResolution"]["provenance"]
-        == {
-            "HAL_ENABLE_FREERTOS": [
-                "target:esp32s3:requiredFeatures[0]"
-            ]
-        },
-        "ESP32-S3 config dump differs from target-required feature resolution",
-    )
 
 with tempfile.TemporaryDirectory(prefix="jh build env spacje ") as temporary_text:
     temporary = Path(temporary_text)
@@ -722,36 +670,14 @@ with tempfile.TemporaryDirectory(prefix="jh ESP-IDF VS Code ") as temporary_text
     refresh_args = runtime.build_parser().parse_args(
         ["refresh-intellisense", "--project", str(project)]
     )
-    patched_path = build_dir / "compile_commands.json"
-    # jh publishes the database. The adapter consumes the path in its plan.
-    build_dir.mkdir(parents=True, exist_ok=True)
-    original_database = json.dumps([{
-        "directory": str(build_dir), "file": "app.cpp",
-        "command": "xtensa-esp32s3-elf-g++ -c app.cpp",
-    }]).encode("utf-8")
-    patched_path.write_bytes(original_database)
     with mock.patch.object(
-        runtime,
-        "load_config_for_action",
-        return_value=(project, esp_config, 0),
+        runtime.hal_script("project_config"), "jh_executable", return_value="fixture-jh"
     ), mock.patch.object(
-        runtime, "compile_firmware",
-        return_value=(0, {"compileDatabase": str(patched_path)}),
-    ) as refresh_compile:
-        require(
-            runtime.command_refresh_intellisense(refresh_args) == 0,
-            "ESP-IDF IntelliSense refresh failed",
-        )
-    refresh_compile.assert_called_once_with(
-        refresh_args, project, esp_config, mode="--compile-db",
-        read_plan=True, show_memory_overview=False,
-    )
-    cpp_properties = json.loads(
-        (vscode_dir / "c_cpp_properties.json").read_text(encoding="utf-8")
-    )["configurations"][0]
+        runtime, "run_cancellable_jh", return_value=(0, None)
+    ) as refresh:
+        require(runtime.command_refresh_intellisense(refresh_args) == 0,
+                "ESP-IDF IntelliSense refresh failed")
     require(
-        cpp_properties["compileCommands"] == str(patched_path)
-        and "intelliSenseMode" not in cpp_properties
-        and patched_path.read_bytes() == original_database,
-        "ESP-IDF IntelliSense replaced Xtensa compile commands with an Arm mode",
+        refresh.call_args.args[0][:3] == ["fixture-jh", "ide", "refresh-intellisense"],
+        "legacy invocation did not reach native IntelliSense refresh",
     )

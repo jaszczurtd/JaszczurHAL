@@ -149,6 +149,8 @@ typedef enum {
   opt_sources_only,
   opt_tag,
   opt_release_ref,
+  opt_selection,
+  opt_interactive,
   opt_machine,
   opt_json_version,
   opt_help,
@@ -224,6 +226,22 @@ typedef enum {
   cmd_gate_run,
   cmd_ide_vscode,
   cmd_ide_extensions,
+  cmd_ide_intellisense,
+  cmd_ide_build,
+  cmd_ide_build_debug,
+  cmd_ide_debug,
+  cmd_ide_clean,
+  cmd_ide_config_dump,
+  cmd_ide_ota_discover,
+  cmd_ide_resolve_selection,
+  cmd_ide_select_board,
+  cmd_ide_monitor,
+  cmd_ide_monitor_probe,
+  cmd_ide_monitor_any,
+  cmd_ide_list_ports,
+  cmd_ide_change_port,
+  cmd_ide_upload_uf2,
+  cmd_ide_upload_ota,
   cmd_project_clean,
   cmd_image_base64,
   cmd_ota_firewall,
@@ -292,6 +310,8 @@ jb_json_span_t jh_cli_lines(jh_cli_t *ctx, const jb_vector_t *list,
                             const char *prefix);
 
 void jh_result_begin(jh_cli_t *ctx, size_t bytes, size_t keys);
+void jh_result_writer(jh_cli_t *ctx, size_t bytes, size_t keys);
+bool jh_result_emit(jh_cli_t *ctx);
 void jh_result_key(jh_cli_t *ctx, const char *name);
 void jh_result_string(jh_cli_t *ctx, const char *name, jb_json_span_t value);
 void jh_result_text(jh_cli_t *ctx, const char *name, const char *value);
@@ -366,6 +386,7 @@ int jh_cli_windows_tools(jh_cli_t *ctx);
 int jh_cli_esp_setup(jh_cli_t *ctx);
 #endif
 int jh_cli_ota_discover(jh_cli_t *ctx);
+void jh_cli_ide_ota_discover(jh_cli_t *ctx, jb_json_tree_view_t config);
 int jh_cli_ota_upload(jh_cli_t *ctx);
 int jh_cli_serial_list(jh_cli_t *ctx);
 int jh_cli_serial_check(jh_cli_t *ctx);
@@ -373,6 +394,10 @@ int jh_cli_bootsel_list(jh_cli_t *ctx);
 int jh_cli_bootsel_validate(jh_cli_t *ctx);
 int jh_cli_bootsel_upload(jh_cli_t *ctx);
 int jh_cli_monitor(jh_cli_t *ctx);
+void jh_cli_ide_monitor(jh_cli_t *ctx, jb_json_tree_view_t config);
+void jh_cli_ide_list_ports(jh_cli_t *ctx, jb_json_tree_view_t config);
+int jh_cli_ide_change_port(jh_cli_t *ctx);
+int jh_cli_ide_select_board(jh_cli_t *ctx);
 int jh_cli_artifact(jh_cli_t *ctx, jh_command_id_t command);
 
 const char *jh_cli_load_boards(jh_cli_t *ctx, const char *command,

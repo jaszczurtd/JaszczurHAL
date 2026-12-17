@@ -15,8 +15,8 @@ Stabilny interfejs publiczny znajduje się w `entry/`. Pliki
 `.vscode/tasks.json` w projektach powinny wywoływać `entry/jh-vscode` w
 systemach Unix i `entry/jh-vscode.cmd` w Windows, natomiast zachowanie właściwe
 dla projektu należy definiować w konfiguracji.
-Przenośna logika interfejsu CLI, konfiguracji, CMake, artefaktów i OTA
-znajduje się w `runtime/`, a trwałym monitorem portu szeregowego jest
+Polecenia zgodności i adaptery obsługi urządzeń znajdują się w `runtime/`.
+Trwałym monitorem portu szeregowego jest
 `jh monitor` z [CLI hosta jh](../tools/jh/README.pl.md#porty-szeregowe-i-monitor).
 Operacje zależne od hosta korzystają z
 adaptera platformy ładowanego dopiero wtedy, gdy jest potrzebny. Implementacja
@@ -35,9 +35,21 @@ odzyskiwania, znajduje się w
 
 ## Skrypty uruchamiające na hostach
 
-Oba skrypty uruchamiające wykonują `entry/jh_vscode.py`, który importuje
-wspólny runtime. W systemach Unix działa `python3`. W Windows launcher
-sprawdza interpretery Pythona 3 w podanej kolejności.
+Launchery przekazują bezpośrednio do `jh ide` akcje `build`,
+`build-debug` (także `debug`), `refresh-intellisense`, `clean`,
+`config-dump`, `ota-discover`, `upload-uf2`, `upload-ota`, `monitor`,
+`monitor-probe`, `monitor-any`, `list-ports`, `change-port` i `select-board`,
+gdy akcja jest pierwszym argumentem. SDK może wciąż potrzebować interpretera
+podczas kompilacji. `select-board` sprawdza wybór przed zapisaniem go
+w ustawieniach lokalnych.
+Przy natywnych buildach na Windows launcher CMD ustawia `JH_COMPONENT_PYTHON`
+na podstawie `JH_VSCODE_PYTHON`. Gdy obie zmienne są puste, korzysta
+z zarządzanego środowiska, jeśli jest dostępne. W razie braku skonfigurowanego
+interpretera `jh ide` sprawdza najpierw `py -3`, a potem `python` z `PATH`.
+
+Pozostałe akcje uruchamiają wspólny runtime przez `entry/jh_vscode.py`.
+Dla tych akcji Unix korzysta z `python3`, a launcher Windows sprawdza
+interpretery w podanej kolejności.
 
 1. `JH_VSCODE_PYTHON`, jeśli ustawiono tę zmienną jawnie;
 2. `.build/windows/venv/Scripts/python.exe` w głównym katalogu JaszczurHAL;
@@ -315,8 +327,8 @@ sprawdzenia portu, które wykonuje `jh esp flash`.
 Gdy nie wskazano portu,
 `monitor` śledzi jedyne pasujące urządzenie USB Serial/JTAG.
 
-Akcja `refresh-intellisense` używa `jh compile --compile-db` do zbudowania
-i sprawdzenia artefaktów ESP-IDF oraz zapisania bazy dla cpptools z zachowaniem
+Polecenie `jh ide refresh-intellisense` buduje i sprawdza artefakty ESP-IDF
+oraz zapisuje bazę dla cpptools z zachowaniem
 kompilatora Xtensa i jego flag. ESP32-S3 nie udostępnia `build-debug` ani
 zarządzanych profili Cortex-Debug.
 

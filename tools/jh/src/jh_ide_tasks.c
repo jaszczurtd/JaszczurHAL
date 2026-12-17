@@ -8,7 +8,7 @@ static bool equals(jb_json_tree_view_t item, const char *key,
          jh_span_equal(text, jh_span(expected));
 }
 
-static bool applicable_board(jb_json_tree_view_t board, const char *target) {
+bool jh_ide_applicable_board(jb_json_tree_view_t board, const char *target) {
   const jb_json_tree_view_t ids = jh_json_field(board, "compatibleTargets");
   for (size_t i = 0; i < jh_json_count(ids); ++i) {
     jb_json_span_t id = {0};
@@ -35,7 +35,7 @@ static void board_options(jh_vscode_t *ide, esp_json_t *json,
       for (size_t k = 0; k < jb_vector_size(&registry->boards); ++k) {
         const jh_board_descriptor_t *board =
             jb_vector_const_at(&registry->boards, k);
-        if (!applicable_board(board->root, id))
+        if (!jh_ide_applicable_board(board->root, id))
           continue;
         const char *name = jb_string_data(&board->id);
         const char *display = jh_ide_field(e, board->root, "displayName");

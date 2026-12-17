@@ -170,6 +170,7 @@ add_executable(jh src/main.c src/jh_cli_result.c src/jh_cli_json.c
   src/jh_example_runner.c src/jh_cli_sbom.c src/jh_cli_cpd.c
   src/jh_cpd_report.c src/jh_cpd_gate.c src/jh_cli_gate.c src/jh_hook_text.c
   src/jh_cli_ide.c src/jh_ide_tasks.c src/jh_ide_view.c src/jh_ide_settings_edit.c
+  src/jh_ide_state.c src/jh_cli_ide_select.c src/jh_cli_ide_upload.c
   src/jh_host_tools.c src/jh_cli_extensions.c src/jh_cli_image.c
   src/jh_cli_firewall.c src/jh_firewall_linux.c src/jh_firewall_windows.c
   src/jh_cli_windows_inventory.c)
@@ -223,7 +224,9 @@ if(BUILD_TESTING)
   add_executable(jh_ota_discovery_test tests/test_ota_discovery.c)
   target_link_libraries(jh_ota_discovery_test PRIVATE jh_device jh_network)
   jh_tool_target(jh_ota_discovery_test)
-  add_test(NAME jh_ota_discovery COMMAND jh_ota_discovery_test)
+  add_test(NAME jh_ota_discovery COMMAND jh_ota_discovery_test
+    "$<TARGET_FILE:jh>" "${CMAKE_CURRENT_SOURCE_DIR}/../.."
+    "${CMAKE_CURRENT_BINARY_DIR}")
   set_tests_properties(jh_ota_discovery PROPERTIES LABELS memcheck TIMEOUT 20)
   add_executable(jh_ota_upload_test tests/test_ota_upload.c)
   target_link_libraries(jh_ota_upload_test PRIVATE jh_device jh_network jh_ota_support)
@@ -278,7 +281,8 @@ if(BUILD_TESTING)
   target_link_libraries(jh_monitor_core_test PRIVATE jh_device jh_test_support)
   jh_tool_target(jh_monitor_core_test)
   add_test(NAME jh_monitor_core COMMAND jh_monitor_core_test
-    "${CMAKE_CURRENT_BINARY_DIR}" "$<TARGET_FILE:jh>")
+    "${CMAKE_CURRENT_BINARY_DIR}" "$<TARGET_FILE:jh>"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../..")
   set_tests_properties(jh_monitor_core PROPERTIES LABELS memcheck TIMEOUT 60)
   find_package(Python3 REQUIRED COMPONENTS Interpreter)
   add_test(NAME jh_schema_compat COMMAND "${CMAKE_COMMAND}" -E env
@@ -286,9 +290,10 @@ if(BUILD_TESTING)
       "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/test_hardware_data.py")
   # The regressions of the device defaults generator run this tool; the
   # host build of tests/ has no jh, so they live here.
-  add_test(NAME jh_device_defaults COMMAND "${CMAKE_COMMAND}" -E env
-      "JH_TEST_PROGRAM=$<TARGET_FILE:jh>" "JH_SCHEMA_TOOL=${_jh_test_tool}" "${Python3_EXECUTABLE}"
-      "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/test_device_defaults.py")
+  add_test(NAME jh_device_defaults COMMAND "${CMAKE_COMMAND}" "-DJH=$<TARGET_FILE:jh>"
+    "-DJH_HAL_SOURCE=${CMAKE_CURRENT_SOURCE_DIR}/../.."
+    "-DJH_WORK=${CMAKE_CURRENT_BINARY_DIR}/device defaults check"
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_device_defaults.cmake")
   # VS Code files and manifests: jh_settings checks the reader itself,
   # jh_settings_compat compares it with load_json_file of the Python tools on
   # the files of this checkout outside tests/hardware and on edge cases.
@@ -345,6 +350,8 @@ if(BUILD_TESTING)
   target_compile_definitions(jh_failure_objects PRIVATE
     jb_fs_status=jh_test_fs_status jb_fs_mkdir=jh_test_fs_mkdir
     jh_serial_check=jh_test_serial_check jh_serial_list=jh_test_serial_list
+    jh_bootsel_scan=jh_test_bootsel_scan
+    jh_process_lock_directory_mode=jh_test_lock_directory_mode
     jh_project_config_read=jh_test_config_read jh_esp_run=jh_test_esp_run)
   jh_tool_target(jh_failure_objects)
   add_executable(jh_cli_failures_test tests/test_cli_failures.c

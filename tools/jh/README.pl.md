@@ -1365,6 +1365,32 @@ zapisu kończy polecenie kodem 1.
 SIGINT, SIGTERM lub SIGHUP anuluje konfigurację albo build z kodem 130;
 SIGTERM i SIGHUP ignorowane przez wywołującego pozostają ignorowane.
 
+`jh ide config-dump --root <ścieżka> --project <ścieżka> --json` zwraca
+efektywną konfigurację projektu bez planowania buildu. Polecenie
+`jh ide resolve-selection` sprawdza jawny `--target` z opcjonalnym
+`--board` albo `--assembly` względem manifestu projektu. Zwraca wynik
+przez `--json`, zanim edytor zapisze wybór.
+
+`jh ide ota-discover` odczytuje adres docelowy, port i port nasłuchu OTA
+z wybranego projektu. `--host` nadpisuje adres docelowy wykrywania.
+`--json` zwraca tablicę urządzeń używaną przez `jh-vscode ota-discover`.
+
+`jh ide monitor`, `jh ide monitor-probe` i `jh ide monitor-any` uruchamiają
+trwały monitor. Monitor projektu śledzi ustawioną tożsamość USB, chyba że
+podano jawny `--port`. Akcje monitora przyjmują `--baud` i `--lock-policy`.
+`jh ide list-ports --json` zwraca listę portów szeregowych i woluminów
+BOOTSEL. `jh ide change-port` przyjmuje `--port` albo pyta o wybór.
+`jh ide select-board` przyjmuje target i płytkę albo montaż z drzewa
+urządzeń, domyślnie wyświetla dostępne opcje i pyta o wybór
+z `--interactive`. Oba polecenia wyboru zapisują ustawienia w pliku
+`.vscode/jaszczurhal.local.json` projektu.
+
+`jh ide upload-uf2` buduje obraz RP dla dostępnego woluminu BOOTSEL.
+`jh ide upload-ota` buduje skonfigurowany obraz OTA dla RP albo ESP-IDF.
+Polecenia kopiują artefakt do prywatnego katalogu pod blokadą buildu
+i sprawdzają aktualną konfigurację projektu ponownie przed transferem.
+Te akcje przyjmują `--root` i `--project` tak jak `config-dump`.
+
 ## Konfiguracje przykładów i hooki Git
 
 `jh example list --root <ścieżka>` wypisuje targety, montaże i warianty
@@ -1394,6 +1420,12 @@ profile debugowania i ustawienia projektu. Bez `--root` checkout HAL
 wskazuje ustawienie `jaszczurhal.root`. `jh ide vscode check` z tymi samymi
 argumentami sprawdza aktualność plików. `--dry-run --json` zwraca trzy
 dokumenty bez zapisu.
+
+`jh ide refresh-intellisense --root <ścieżka> --project <ścieżka>`
+przygotowuje bazę kompilacji i zapisuje `.vscode/c_cpp_properties.json`.
+`--assembly <nazwa>` i `--variant <id>` pozwalają wybrać bazę danej
+konfiguracji. cpptools czyta ją bezpośrednio. Dla buildów CMake polecenie
+ustawia `gcc-arm`, a ESP-IDF korzysta z kompilatora i flag z bazy.
 
 `jh release check --root <ścieżka>` sprawdza, czy wersja projektu z
 `security/sbom.cdx.json` odpowiada jedynemu wierszowi `version=<wartość>`

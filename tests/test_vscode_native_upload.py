@@ -632,32 +632,6 @@ if os.name != "nt":
             finally:
                 signal.signal(signum, original)
 
-discover_args = SimpleNamespace(host=None, json=False)
-with patch.object(
-    module,
-    "load_config_for_action",
-    return_value=(
-        ROOT,
-        {
-            "ota": {
-                "host": "192.0.2.20",
-                "broadcast": "192.0.2.255",
-                "port": 8266,
-                "listenPort": 9100,
-            }
-        },
-        0,
-    ),
-), patch.object(
-    module.hal_script("project_config"), "run_jh", return_value=(0, {"devices": [device]})
-) as discover_mock, patch.object(module, "print_ota_devices") as print_mock:
-    assert module.command_ota_discover(discover_args) == 0
-
-discover_mock.assert_called_once_with([
-    "ota", "discover", "--port", "8266", "--listen-port", "9100", "--host", "192.0.2.20",
-])
-print_mock.assert_called_once_with([device], as_json=False)
-
 configured = module.choose_ota_device(
     [],
     {"target": "rp2350-arm"},

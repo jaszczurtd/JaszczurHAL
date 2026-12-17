@@ -25,6 +25,7 @@ const char *jh_code_call(jh_cli_t *ctx, const char *program, const char *flag,
                          const char *value, uint32_t *code);
 bool jh_code_has_extension(const char *list, const char *id);
 #ifdef _WIN32
+const char *jh_windows_py3(jh_cli_t *ctx, const char *launcher);
 const char *jh_powershell_text(jh_cli_t *ctx, const char *value);
 const char *jh_powershell(jh_cli_t *ctx, const char *script,
                           uint32_t *exit_code);

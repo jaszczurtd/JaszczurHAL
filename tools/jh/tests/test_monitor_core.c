@@ -1309,8 +1309,8 @@ static void test_owner_tools(void) {
 #endif
 
 #ifdef __linux__
-static pid_t start_monitor(const char *jh, const char *port, const char *bin,
-                           const char *log_name) {
+static pid_t start_monitor(const char *jh, const char *const *args,
+                           const char *bin, const char *log_name) {
   char path[2304], log[2304];
   (void)at(bin, path, sizeof path);
   (void)at(log_name, log, sizeof log);
@@ -1318,7 +1318,7 @@ static pid_t start_monitor(const char *jh, const char *port, const char *bin,
   if (child == 0) {
     if (chdir(root) == 0 && setenv("TMPDIR", root, 1) == 0 &&
         setenv("PATH", path, 1) == 0 && freopen(log, "w", stdout) != NULL)
-      execl(jh, jh, "monitor", "--port", port, (char *)NULL);
+      execv(jh, (char *const *)args);
     _exit(125);
   }
   return child;
@@ -1370,7 +1370,8 @@ static void test_monitor_canceled(const char *jh, const char *port, int slave) {
                   chmod(fuser, 0700) == 0 && tcgetattr(slave, &before) == 0,
               "prepare an owner scan for a held port"))
     return;
-  const pid_t child = start_monitor(jh, port, "scanner", "canceled.log");
+  const char *const args[] = {jh, "monitor", "--port", port, NULL};
+  const pid_t child = start_monitor(jh, args, "scanner", "canceled.log");
   if (!expect(child > 0, "start a monitor to interrupt"))
     return;
   if (expect(wait_for_path(ready), "wait for the owner scan to start"))
@@ -1388,33 +1389,59 @@ static void test_monitor_canceled(const char *jh, const char *port, int slave) {
       "interrupted scan leaves the holder's terminal settings intact");
 }
 
-static void test_monitor_replaced(const char *jh, const char *port) {
+static void test_monitor_replaced(const char *jh, const char *port,
+                                  const char *hal, const char *mode) {
   char log[4096];
+  char project[2304], command[64], manifest[512];
+  const bool ide = mode != NULL;
+  const char *const direct[] = {jh, "monitor", "--port", port, NULL};
+  const char *const editor[] = {jh,  "ide",       command, "--root",
+                                hal, "--project", project, NULL};
+  if (ide) {
+    (void)at("editor project", project, sizeof project);
+    (void)snprintf(command, sizeof command, "monitor-%s", mode);
+    (void)snprintf(manifest, sizeof manifest,
+                   "{\"target\":\"rp2040\",\"board\":\"pico\","
+                   "\"upload\":{\"port\":\"%s\"}}\n",
+                   port);
+    if (!expect(
+            make_dir("editor project/.vscode") &&
+                write_text("editor project/.vscode/jaszczurhal.project.json",
+                           manifest),
+            "write the IDE monitor fixture with a configured serial port"))
+      return;
+  }
   const jh_monitor_host_t host = {.temporary = root};
   jh_monitor_owner_t owner = {0};
   bool found = false;
   if (!expect(make_dir("empty-path") &&
                   jh_monitor_owner_init(&owner) == HAL_OK &&
-                  jh_monitor_paths(&host, "", port, &owner.marker_path,
+                  jh_monitor_paths(&host, ide ? project : "", port,
+                                   &owner.marker_path,
                                    &owner.release_path) == HAL_OK,
               "prepare the monitored port's ownership paths"))
     goto done;
-  const pid_t child = start_monitor(jh, port, "empty-path", "replaced.log");
+  const pid_t child =
+      start_monitor(jh, ide ? editor : direct, "empty-path", "replaced.log");
   if (!expect(child > 0, "start a monitor to replace"))
     goto done;
   if (expect(wait_for_path(jb_string_data(&owner.marker_path)) &&
-                 jh_monitor_owner_load(&host, "", port, false, &owner,
-                                       &found) == HAL_OK &&
+                 jh_monitor_owner_load(&host, ide ? project : "", port, false,
+                                       &owner, &found) == HAL_OK &&
                  found && owner.pid == (uint32_t)child,
              "monitor publishes its ownership marker"))
     (void)expect(jh_monitor_release_request(
                      &host, &owner, JH_MONITOR_RELEASE_REPLACE) == HAL_OK,
                  "request that the running monitor yield its port");
   (void)expect(monitor_exited_ok(child), "replaced monitor exits normally");
-  (void)expect(read_monitor_log("replaced.log", log, sizeof log) &&
-                   strstr(log, "Monitor replaced by another JaszczurHAL "
-                               "session.") != NULL,
+  const bool logged = read_monitor_log("replaced.log", log, sizeof log);
+  (void)expect(logged && strstr(log, "Monitor replaced by another JaszczurHAL "
+                                     "session.") != NULL,
                "replacement takes the expected terminal-loop result");
+  if (ide)
+    (void)expect(logged && strstr(log, mode) != NULL &&
+                     strstr(log, project) != NULL,
+                 "IDE monitor uses the selected mode and workspace");
   jb_fs_info_t info = {0};
   (void)expect(jb_fs_status(jb_string_data(&owner.marker_path), false, &info) ==
                        HAL_ENOENT &&
@@ -1425,7 +1452,7 @@ done:
   jh_monitor_owner_destroy(&owner);
 }
 
-static void test_monitor_cli(const char *jh) {
+static void test_monitor_cli(const char *jh, const char *hal) {
   const int master = posix_openpt(O_RDWR | O_NOCTTY | O_CLOEXEC);
   if (!expect(master >= 0, "open a pseudoterminal"))
     return;
@@ -1437,7 +1464,9 @@ static void test_monitor_cli(const char *jh) {
     if (expect(slave >= 0, "hold the port open without an exclusive lock")) {
       test_monitor_canceled(jh, port, slave);
       (void)close(slave);
-      test_monitor_replaced(jh, port);
+      test_monitor_replaced(jh, port, NULL, NULL);
+      test_monitor_replaced(jh, port, hal, "probe");
+      test_monitor_replaced(jh, port, hal, "any");
     }
   }
   (void)close(master);
@@ -1446,7 +1475,7 @@ static void test_monitor_cli(const char *jh) {
 
 int main(int argc, char **argv) {
   jb_temp_dir_t *temporary = NULL;
-  if (argc != 3 || jb_temp_dir_create(argv[1], &temporary) != HAL_OK)
+  if (argc != 4 || jb_temp_dir_create(argv[1], &temporary) != HAL_OK)
     return 2;
   (void)snprintf(root, sizeof root, "%s", jb_temp_dir_path(temporary));
   test_names();
@@ -1462,7 +1491,7 @@ int main(int argc, char **argv) {
   test_owner_tools();
 #endif
 #ifdef __linux__
-  test_monitor_cli(argv[2]);
+  test_monitor_cli(argv[2], argv[3]);
 #endif
   (void)expect(jb_temp_dir_remove(&temporary) == HAL_OK,
                "remove the work directory");

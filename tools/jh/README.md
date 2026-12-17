@@ -1336,6 +1336,32 @@ An invalid database or a write error exits with 1.
 SIGINT, SIGTERM or SIGHUP cancels the configure or the build with 130; a
 SIGTERM or SIGHUP the caller ignores stays ignored.
 
+`jh ide config-dump --root <path> --project <path> --json` returns the
+effective project configuration without planning a build. `jh ide
+resolve-selection` validates an explicit `--target` and optional `--board`,
+or an `--assembly`, against the project manifest. It returns the resolved
+choice with `--json` before the editor saves it.
+
+`jh ide ota-discover` reads the OTA destination, port and listen port from
+the selected project. `--host` overrides the discovery destination.
+`--json` returns the device array used by `jh-vscode ota-discover`.
+
+`jh ide monitor`, `jh ide monitor-probe` and `jh ide monitor-any` open the
+persistent monitor. The project monitor follows the configured USB identity
+unless given an explicit `--port`. The monitor actions accept `--baud`
+and `--lock-policy`. `jh ide list-ports --json` returns the serial and
+BOOTSEL inventory. `jh ide change-port` accepts `--port` or prompts for a
+port. `jh ide select-board` accepts a target and board or a device-tree
+assembly, lists choices by default, and prompts with `--interactive`.
+Both selection commands update `jaszczurhal.local.json` in the
+project's `.vscode` directory.
+
+`jh ide upload-uf2` builds an RP image for an existing BOOTSEL volume.
+`jh ide upload-ota` builds the configured RP or ESP-IDF OTA image.
+The commands take a private copy while holding the build lock and check
+the current configuration again before transferring it. These actions
+take the same `--root` and `--project` as `config-dump`.
+
 ## Example configurations and Git hooks
 
 `jh example list --root <path>` lists every example's targets, assemblies and
@@ -1357,6 +1383,12 @@ The HAL hooks call `repository normalize` for staged text files and
 file is normalized from its index blob, so unstaged edits stay untouched.
 
 ## VS Code and quality tools
+
+`jh ide refresh-intellisense --root <path> --project <path>` prepares the
+compile database and writes `.vscode/c_cpp_properties.json`. Use
+`--assembly <name>` or `--variant <id>` to select the database for that
+configuration. cpptools reads the database directly. CMake builds select
+`gcc-arm`, while ESP-IDF uses the compiler and flags from the database.
 
 `jh ide vscode sync --project <path> [--root <path>]` updates tasks,
 developer settings and Cortex-Debug profiles. It preserves custom tasks,

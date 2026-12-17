@@ -2,4 +2,13 @@
 set -eu
 
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+case "${1:-}" in
+    build|build-debug|debug|refresh-intellisense|clean|config-dump|ota-discover|upload-uf2|upload-ota|monitor|monitor-probe|monitor-any|list-ports|change-port|select-board)
+        HAL_ROOT=$(CDPATH= cd -- "$SCRIPT_DIR/../.." && pwd)
+        if [ -n "${JH_VSCODE_PYTHON:-}" ]; then
+            export JH_COMPONENT_PYTHON="$JH_VSCODE_PYTHON"
+        fi
+        exec "$HAL_ROOT/scripts/jh" ide --root "$HAL_ROOT" "$@"
+        ;;
+esac
 exec python3 "$SCRIPT_DIR/jh_vscode.py" "$@"

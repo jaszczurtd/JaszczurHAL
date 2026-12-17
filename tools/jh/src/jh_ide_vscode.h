@@ -26,6 +26,7 @@ typedef struct {
 const char *jh_ide_field(jh_esp_t *e, jb_json_tree_view_t object,
                          const char *key);
 void jh_ide_member(esp_json_t *json, jb_json_tree_view_t item);
+bool jh_ide_applicable_board(jb_json_tree_view_t board, const char *target);
 bool jh_ide_validate_task_aliases(jh_vscode_t *ide);
 void jh_ide_copy_task_references(jh_vscode_t *ide, esp_json_t *json,
                                  jb_json_tree_view_t object, bool launch);

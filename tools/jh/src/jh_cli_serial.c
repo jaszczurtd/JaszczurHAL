@@ -2,8 +2,10 @@
 #define _POSIX_C_SOURCE 200809L /* sigaction */
 #endif
 #include "jh_cli_serial.h"
+#include "jh_ide_state.h"
 #include "jh_monitor.h"
 #include "jh_process_support.h"
+#include "jh_python_repr.h"
 #include <jb/filesystem.h>
 #include <jb/serial.h>
 #include <stdio.h>
@@ -40,6 +42,105 @@ bool jh_cli_serial_expectation(jh_cli_t *ctx,
         JH_PARTS(jh_span("invalid --identity-json: "), jh_string_span(&error)));
   jb_string_destroy(&error);
   return status == HAL_OK;
+}
+
+bool jh_cli_config_boolean(jb_json_tree_view_t value) {
+  bool flag = false;
+  jb_json_span_t text = {0};
+  if (jb_json_tree_get_bool(value, &flag) == HAL_OK)
+    return flag;
+  if (jh_json_string(value, &text) && jh_python_strip(text, &text)) {
+    char lower[5] = {0};
+    if (text.length >= sizeof lower)
+      return false;
+    for (size_t i = 0; i < text.length; ++i)
+      lower[i] = jh_ascii_to_upper(text.data[i]);
+    return strcmp(lower, "TRUE") == 0 || strcmp(lower, "ON") == 0 ||
+           strcmp(lower, "1") == 0 || strcmp(lower, "YES") == 0;
+  }
+  if (jh_json_type(value) == JB_JSON_NUMBER &&
+      jb_json_tree_text(value, &text) == HAL_OK) {
+    double number = 0;
+    return jh_python_float(text, &number) == HAL_OK && number != 0;
+  }
+  return jh_json_count(value) != 0;
+}
+
+bool jh_cli_project_identity(jh_cli_t *ctx, jb_json_tree_view_t config,
+                             jh_serial_expectation_t *expected) {
+  if (!jh_cli_ok(ctx, jh_serial_expectation_init(expected)))
+    return false;
+  const jb_json_tree_view_t identity = jh_json_field(config, "identity");
+  if (jh_json_type(identity) != JB_JSON_OBJECT)
+    return true;
+  jb_string_t text = {0}, error = {0};
+  const jb_json_tree_format_t format = {16 * 1024 * 1024, 0, false, false};
+  size_t written = 0;
+  if (jh_cli_ok(ctx, jb_string_init(&text, jb_heap_allocator())) &&
+      jh_cli_ok(ctx, jb_string_init(&error, jb_heap_allocator())) &&
+      jh_cli_ok(ctx, jb_json_tree_format(identity, &format, jh_string_sink,
+                                         &text, &written))) {
+    const hal_status_t status = jh_serial_expectation_parse(
+        jb_string_data(&text), jb_string_size(&text), expected, &error);
+    if (status != HAL_OK)
+      (void)jh_cli_error(ctx, status, 3,
+                         JH_PARTS(jh_span("invalid project USB identity: "),
+                                  jh_string_span(&error)));
+  }
+  jb_string_destroy(&error);
+  jb_string_destroy(&text);
+  return ctx->failure.status == HAL_OK;
+}
+
+jb_json_span_t jh_cli_config_port(jb_json_tree_view_t config) {
+  jb_json_span_t value = {0};
+  if (!jh_json_string(jh_json_field(config, "uploadPort"), &value) ||
+      !value.length)
+    (void)jh_json_string(jh_json_field(jh_json_field(config, "upload"), "port"),
+                         &value);
+  return value;
+}
+
+/* Preserve the explicit ambiguity error before a monitor or uploader opens
+ * a device. Subsequent reconnects are handled by the persistent monitor. */
+bool jh_cli_verified_port(jh_cli_t *ctx,
+                          const jh_serial_expectation_t *expected,
+                          jb_string_t *port) {
+  jb_vector_t records = {0}, choices = {0};
+  if (jh_cli_ok(ctx, jh_serial_records_init(&records)) &&
+      jh_cli_require(ctx, jh_serial_list(NULL, &records), 3,
+                     "cannot list serial ports") &&
+      jh_cli_ok(ctx, jh_serial_choices(&records, expected, true, &choices))) {
+    const size_t count = jb_vector_size(&choices);
+    if (count > 1) {
+      fprintf(stderr, "error: multiple verified serial ports match this "
+                      "project identity:\n");
+      for (size_t i = 0; i < count; ++i) {
+        const jh_serial_choice_t *choice = jb_vector_const_at(&choices, i);
+        fprintf(stderr, "  %s\n", jb_string_data(&choice->record->device));
+      }
+      (void)jh_cli_require(ctx, HAL_EBUSY, 4,
+                           "pass --port explicitly to choose one");
+    } else if (count == 1) {
+      const jh_serial_choice_t *choice = jb_vector_const_at(&choices, 0);
+      const jh_serial_record_t *record = choice->record;
+      const jb_string_t *alias = jh_list_at(&record->aliases, 0);
+      jb_json_span_t selected = jh_string_span(&record->device);
+      if (alias != NULL && alias->length) {
+        const char *name = jb_string_data(alias);
+        if (*name == '/')
+          selected = jh_string_span(alias);
+        else if (record->platform == JH_SERIAL_LINUX)
+          selected = jh_cli_join(ctx, JH_PARTS(jh_span("/dev/serial/by-id/"),
+                                               jh_string_span(alias)));
+      }
+      (void)jh_cli_ok(ctx,
+                      jb_string_assign(port, selected.data, selected.length));
+    }
+  }
+  jh_serial_choices_destroy(&choices);
+  jh_serial_records_destroy(&records);
+  return ctx->failure.status == HAL_OK;
 }
 
 static void result_optional(jh_cli_t *ctx, const char *name,
@@ -210,13 +311,42 @@ done:
   return result;
 }
 
+static void print_choices(jh_cli_t *ctx, const jb_vector_t *choices,
+                          bool configured) {
+  jb_string_t reason = {0};
+  if (!jh_cli_ok(ctx, jb_string_init(&reason, jb_heap_allocator())))
+    return;
+  const size_t count = jb_vector_size(choices);
+  if (!ctx->json)
+    (void)jh_cli_stdout(
+        ctx, jh_span(count ? "Serial ports:\n" : "Serial ports: none\n"));
+  for (size_t i = 0; ctx->failure.status == HAL_OK && i < count; ++i) {
+    const jh_serial_choice_t *choice = jb_vector_const_at(choices, i);
+    if (!jh_cli_ok(ctx, jh_serial_match_reason(&choice->match, &reason)))
+      break;
+    if (ctx->json)
+      result_record(ctx, NULL, choice->record, &choice->match, &reason);
+    else
+      (void)print_record(ctx, choice->record, &choice->match, &reason,
+                         configured);
+  }
+  jb_string_destroy(&reason);
+}
+
+static size_t choices_bytes(const jb_vector_t *choices) {
+  size_t bytes = 256;
+  for (size_t i = 0; i < jb_vector_size(choices); ++i) {
+    const jh_serial_choice_t *choice = jb_vector_const_at(choices, i);
+    bytes += record_bytes(choice->record);
+  }
+  return bytes;
+}
+
 int jh_cli_serial_list(jh_cli_t *ctx) {
   jh_serial_expectation_t expected;
   jb_vector_t records = {0}, choices = {0};
-  jb_string_t reason = {0};
   if (!jh_cli_serial_expectation(ctx, &expected) ||
-      !jh_cli_ok(ctx, jh_serial_records_init(&records)) ||
-      !jh_cli_ok(ctx, jb_string_init(&reason, jb_heap_allocator()))) {
+      !jh_cli_ok(ctx, jh_serial_records_init(&records))) {
     jh_serial_expectation_destroy(&expected);
     jh_serial_records_destroy(&records);
     return 0;
@@ -229,35 +359,16 @@ int jh_cli_serial_list(jh_cli_t *ctx) {
     (void)jh_cli_ok(ctx, jh_serial_choices(&records, &expected,
                                            ctx->args.present[opt_verified],
                                            &choices));
-  const size_t count = jb_vector_size(&choices);
-  size_t bytes = 256;
-  for (size_t i = 0; i < count; ++i) {
-    const jh_serial_choice_t *choice = jb_vector_const_at(&choices, i);
-    bytes += record_bytes(choice->record);
-  }
   if (ctx->json && ctx->failure.status == HAL_OK) {
-    jh_result_begin(ctx, bytes, 32);
+    jh_result_begin(ctx, choices_bytes(&choices), 32);
     jh_result_text(ctx, "command", "serial.list");
     jh_result_text(ctx, "status", "HAL_OK");
     jh_result_text(ctx, "platform",
                    jh_serial_platform_name(jh_serial_platform(NULL)));
     jh_result_array(ctx, "ports");
-  } else if (ctx->failure.status == HAL_OK) {
-    (void)jh_cli_stdout(
-        ctx, jh_span(count ? "Serial ports:\n" : "Serial ports: none\n"));
   }
-  for (size_t i = 0; ctx->failure.status == HAL_OK && i < count; ++i) {
-    const jh_serial_choice_t *choice = jb_vector_const_at(&choices, i);
-    const jh_serial_record_t *record = choice->record;
-    if (!jh_cli_ok(ctx, jh_serial_match_reason(&choice->match, &reason)))
-      break;
-    if (!ctx->json) {
-      if (!print_record(ctx, record, &choice->match, &reason, configured))
-        break;
-      continue;
-    }
-    result_record(ctx, NULL, record, &choice->match, &reason);
-  }
+  if (ctx->failure.status == HAL_OK)
+    print_choices(ctx, &choices, configured);
   if (ctx->json && ctx->failure.status == HAL_OK) {
     jh_result_array_end(ctx);
     (void)jh_result_finish(ctx);
@@ -265,7 +376,221 @@ int jh_cli_serial_list(jh_cli_t *ctx) {
   jh_serial_expectation_destroy(&expected);
   jh_serial_choices_destroy(&choices);
   jh_serial_records_destroy(&records);
-  jb_string_destroy(&reason);
+  return 0;
+}
+
+static hal_status_t identity_display(const jh_serial_expectation_t *identity,
+                                     jb_string_t *text) {
+  hal_status_t status = HAL_OK;
+  jh_put(text, &status,
+         identity->manufacturer.length ? jb_string_data(&identity->manufacturer)
+                                       : "?");
+  jh_put(text, &status, " ");
+  jh_put(text, &status,
+         identity->product.length ? jb_string_data(&identity->product) : "?");
+  if (identity->by_id_hint.length) {
+    jh_put(text, &status,
+           jh_serial_platform(NULL) == JH_SERIAL_WINDOWS ? " (identity hint: "
+                                                         : " (by-id hint: ");
+    jh_put_span(text, &status, jh_string_span(&identity->by_id_hint));
+    jh_put(text, &status, ")");
+  }
+  if (identity->serial_number.length) {
+    jh_put(text, &status, ", serial: ");
+    jh_put_span(text, &status, jh_string_span(&identity->serial_number));
+  }
+  if (identity->has_vid || identity->has_pid) {
+    char vid[8] = "?", pid[8] = "?";
+    if (identity->has_vid)
+      (void)snprintf(vid, sizeof vid, "%u", (unsigned)identity->vid);
+    if (identity->has_pid)
+      (void)snprintf(pid, sizeof pid, "%u", (unsigned)identity->pid);
+    jh_put(text, &status, ", VID:PID ");
+    jh_put(text, &status, vid);
+    jh_put(text, &status, ":");
+    jh_put(text, &status, pid);
+  }
+  return status;
+}
+
+void jh_cli_ide_list_ports(jh_cli_t *ctx, jb_json_tree_view_t config) {
+  jh_serial_expectation_t expected = {0};
+  jb_vector_t records = {0}, choices = {0}, volumes = {0};
+  jh_bootsel_selection_t selection = {0};
+  jb_string_t identity = {0};
+  const bool show_identity = jh_cli_config_boolean(
+      jh_json_field(jh_json_field(config, "identity"), "enabled"));
+  if (!jh_cli_project_identity(ctx, config, &expected) ||
+      !jh_cli_ok(ctx, jb_string_init(&identity, jb_heap_allocator())) ||
+      (show_identity &&
+       !jh_cli_ok(ctx, identity_display(&expected, &identity))) ||
+      !jh_cli_ok(ctx, jh_serial_records_init(&records)) ||
+      !jh_cli_require(ctx, jh_serial_list(NULL, &records), 3,
+                      "cannot list serial ports") ||
+      !jh_cli_ok(ctx,
+                 jh_serial_choices(&records, &expected, false, &choices)) ||
+      !jh_cli_ok(ctx, jh_bootsel_volumes_init(&volumes)) ||
+      !jh_cli_install_cancellation(ctx))
+    goto done;
+  const jh_bootsel_control_t control = {.canceled = jh_cli_canceled};
+  const hal_status_t scanned = jh_bootsel_scan(&control, &volumes);
+  const bool supported = scanned != HAL_EUNSUPPORTED;
+  if ((supported &&
+       !jh_cli_require(ctx, scanned, scanned == HAL_ECANCELED ? 130 : 3,
+                       "cannot enumerate BOOTSEL drives")) ||
+      !jh_cli_ok(ctx, jh_bootsel_select(&volumes, NULL, NULL, &selection)))
+    goto done;
+  const jb_json_tree_view_t project = jh_json_field(config, "_projectDir");
+  jb_json_span_t path = {0};
+  (void)jh_json_string(project, &path);
+  if (ctx->json) {
+    jh_result_writer(ctx,
+                     choices_bytes(&choices) +
+                         jh_cli_bootsel_bytes(&volumes, &selection) +
+                         jb_string_size(&identity) + path.length,
+                     32);
+    jh_result_object(ctx, NULL);
+    if (path.length)
+      jh_result_string(ctx, "project", path);
+    else
+      jh_result_null(ctx, "project");
+    if (show_identity)
+      jh_result_string(ctx, "expectedIdentity", jh_string_span(&identity));
+    else
+      jh_result_null(ctx, "expectedIdentity");
+    jh_result_array(ctx, "serial");
+    print_choices(ctx, &choices, path.length != 0);
+    jh_result_array_end(ctx);
+    jh_cli_bootsel_fields(ctx, &volumes, &selection);
+    jh_result_boolean(ctx, "bootselSupported", supported);
+    jh_result_object_end(ctx);
+    (void)jh_result_emit(ctx);
+  } else {
+    if (show_identity)
+      (void)jh_cli_stdout(
+          ctx,
+          jh_cli_join(ctx, JH_PARTS(jh_span("Expected identity: "),
+                                    jh_string_span(&identity), jh_span("\n"))));
+    print_choices(ctx, &choices, path.length != 0);
+    const bool found = jb_vector_size(&selection.candidates) != 0;
+    (void)jh_cli_stdout(
+        ctx,
+        jh_span(!supported ? "BOOTSEL candidates: unavailable on this host\n"
+                : found    ? "BOOTSEL candidates:\n"
+                           : "BOOTSEL candidates: none\n"));
+    if (found)
+      (void)jh_cli_stdout(ctx, jh_cli_lines(ctx, &selection.candidates, "  "));
+  }
+done:
+  jb_string_destroy(&identity);
+  jh_serial_expectation_destroy(&expected);
+  jh_serial_choices_destroy(&choices);
+  jh_serial_records_destroy(&records);
+  jh_bootsel_selection_destroy(&selection);
+  jh_bootsel_volumes_destroy(&volumes);
+}
+
+static bool choose_port(jh_cli_t *ctx, jb_string_t *port) {
+  jb_vector_t records = {0};
+  bool ok = jh_cli_ok(ctx, jh_serial_records_init(&records)) &&
+            jh_cli_require(ctx, jh_serial_list(NULL, &records), 3,
+                           "cannot list serial ports");
+  const size_t count = jb_vector_size(&records);
+  if (ok)
+    ok = jh_cli_require(
+        ctx, count ? HAL_OK : HAL_ENOENT, 3,
+        "no serial ports found; connect a device or pass --port <path>");
+  if (ok)
+    (void)jh_cli_stdout(ctx, jh_span("Select serial port:\n"));
+  for (size_t i = 0; ok && i < count; ++i) {
+    const jh_serial_record_t *record = jb_vector_const_at(&records, i);
+    char number[32];
+    (void)snprintf(number, sizeof number, "  %2zu. ", i + 1);
+    ok = jh_cli_stdout(
+        ctx, jh_cli_join(ctx, JH_PARTS(jh_span(number),
+                                       jh_string_span(&record->device))));
+    for (size_t k = 0; ok && k < jb_vector_size(&record->aliases); ++k) {
+      ok = jh_cli_stdout(
+          ctx,
+          jh_cli_join(
+              ctx, JH_PARTS(jh_span(k == 0 ? " (" : ", "),
+                            jh_string_span(jh_list_at(&record->aliases, k)))));
+    }
+    if (ok)
+      ok = jh_cli_stdout(
+          ctx, jh_span(jb_vector_size(&record->aliases) ? ")\n" : "\n"));
+  }
+  if (ok)
+    ok = jh_cli_stdout(ctx, jh_span("  q. cancel\n")) &&
+         jh_ide_prompt(ctx, "Port selection> ", port);
+  if (ok && jh_ide_selection_canceled(jh_string_span(port))) {
+    jb_string_clear(port);
+    (void)jh_cli_stdout(ctx, jh_span("Selection cancelled.\n"));
+  } else if (ok) {
+    uint64_t index = 0;
+    bool negative = false;
+    if (jh_python_int(jh_string_span(port), 10, SIZE_MAX, &negative, &index)) {
+      if (!negative && index >= 1 && index <= count) {
+        const jh_serial_record_t *record =
+            jb_vector_const_at(&records, (size_t)index - 1);
+        ok = jh_cli_ok(ctx,
+                       jb_string_assign(port, jb_string_data(&record->device),
+                                        record->device.length));
+      } else
+        ok = jh_cli_error(ctx, HAL_EINVAL, 2,
+                          JH_PARTS(jh_span("selection out of range: "),
+                                   jh_string_span(port)));
+    }
+  }
+  jh_serial_records_destroy(&records);
+  return ok;
+}
+
+int jh_cli_ide_change_port(jh_cli_t *ctx) {
+  const char *project = jh_ide_project_directory(ctx);
+  if (project == NULL)
+    return 0;
+  const char *given = ctx->args.values[opt_port];
+  jb_string_t requested = {0}, resolved = {0};
+  jb_vector_t records = {0};
+  bool ok = jh_cli_ok(ctx, jb_string_init(&requested, jb_heap_allocator())) &&
+            jh_cli_ok(ctx, jb_string_init(&resolved, jb_heap_allocator())) &&
+            jh_cli_ok(ctx, jh_serial_records_init(&records));
+  if (ok)
+    ok = *given ? jh_cli_ok(ctx,
+                            jb_string_assign(&requested, given, strlen(given)))
+                : choose_port(ctx, &requested);
+  if (ok && requested.length) {
+    size_t index = SIZE_MAX;
+    jh_serial_match_t match = {0};
+    jh_serial_decision_t decision = JH_PORT_UNKNOWN;
+    ok = jh_cli_require(ctx,
+                        jh_serial_check(NULL, jb_string_data(&requested), NULL,
+                                        true, &resolved, &records, &index,
+                                        &match, &decision),
+                        3, "cannot inspect serial port");
+    if (ok && decision != JH_PORT_ACCEPTED)
+      ok = jh_cli_error(ctx, HAL_ENOENT, 3,
+                        JH_PARTS(jh_span("serial port does not exist: "),
+                                 jh_string_span(&resolved)));
+    if (ok) {
+      const jh_ide_state_edit_t edit = {"uploadPort",
+                                        jb_string_data(&resolved)};
+      if (jh_ide_state_save(ctx, project, &edit, 1))
+        (void)jh_cli_stdout(
+            ctx,
+            jh_cli_join(
+                ctx,
+                JH_PARTS(
+                    jh_span("Selected upload/monitor port: "),
+                    jh_string_span(&resolved),
+                    jh_span("\nPersisted to .vscode/jaszczurhal.local.json "
+                            "(user-local).\n"))));
+    }
+  }
+  jb_string_destroy(&resolved);
+  jb_string_destroy(&requested);
+  jh_serial_records_destroy(&records);
   return 0;
 }
 
@@ -702,15 +1027,28 @@ static bool print_banner(monitor_t *m, const jb_string_t *preferred,
          PRINT(m, jh_span("  " YELLOW "Ctrl+C" NC " to stop\n\n"));
 }
 
-int jh_cli_monitor(jh_cli_t *ctx) {
+static int monitor(jh_cli_t *ctx, jb_json_tree_view_t config) {
   const jh_arguments_t *a = &ctx->args;
+  const bool ide = config.tree != NULL;
   monitor_t m = {0};
   m.ctx = ctx;
   m.host.canceled = host_canceled;
   m.host.working_directory = ctx->base;
   m.selection.mode = JH_MONITOR_PICO;
+  if (ide) {
+    if (strcmp(ctx->command->name, "ide.monitor-probe") == 0)
+      m.selection.mode = JH_MONITOR_PROBE;
+    else if (strcmp(ctx->command->name, "ide.monitor-any") == 0)
+      m.selection.mode = JH_MONITOR_ANY;
+    else {
+      jb_json_span_t toolchain = {0};
+      if (jh_json_string(jh_json_field(config, "toolchain"), &toolchain) &&
+          jh_span_equal(toolchain, jh_span("esp-idf")))
+        m.selection.mode = JH_MONITOR_ESP;
+    }
+  }
   m.policy = JH_MONITOR_WAIT;
-  if (ctx->json)
+  if (ctx->json && !ide)
     (void)jh_cli_require(ctx, HAL_EINVAL, 2,
                          "monitor does not write a JSON result");
   if (a->present[opt_mode] &&
@@ -730,22 +1068,49 @@ int jh_cli_monitor(jh_cli_t *ctx) {
   if (ctx->failure.status != HAL_OK)
     return 0;
   /* Path(args.project).resolve() if args.project else None. */
-  if (a->present[opt_project] && a->values[opt_project][0] != '\0') {
+  const char *port = a->values[opt_port];
+  const bool follow = ide && !*port &&
+                      (m.selection.mode == JH_MONITOR_PICO ||
+                       m.selection.mode == JH_MONITOR_ESP) &&
+                      jh_cli_config_boolean(jh_json_field(
+                          jh_json_field(config, "identity"), "enabled"));
+  bool port_cut = false;
+  if (ide) {
+    jb_json_span_t project = {0};
+    if (jh_json_string(jh_json_field(config, "_projectDir"), &project))
+      m.project = jh_cli_text(ctx, JH_PARTS(project));
+    if (!*port) {
+      const jb_json_span_t value = jh_cli_config_port(config);
+      if (value.length) {
+        port_cut = memchr(value.data, '\0', value.length) != NULL;
+        if (port_cut && !follow) {
+          (void)jh_cli_require(
+              ctx, HAL_ECONFIG, 7,
+              "configured monitor port cannot be passed to jh");
+          return 0;
+        }
+        if (!port_cut)
+          port = jh_cli_text(ctx, JH_PARTS(value));
+      }
+    }
+  } else if (a->present[opt_project] && a->values[opt_project][0] != '\0') {
     m.project = jh_cli_path(ctx, a->values[opt_project], ctx->base, true);
     if (ctx->failure.status != HAL_OK)
       return 0;
   }
   jh_serial_expectation_t expected;
   jb_vector_t tokens = {0};
-  jb_string_t preferred = {0}, token = {0}, temporary = {0};
+  jb_string_t preferred = {0}, token = {0}, temporary = {0}, verified = {0};
   const jb_vector_t *given = &a->lists[opt_identity_token];
-  bool ok = jh_cli_serial_expectation(ctx, &expected) &&
+  bool ok = (follow ? jh_cli_project_identity(ctx, config, &expected)
+                    : jh_cli_serial_expectation(ctx, &expected)) &&
             jh_cli_ok(ctx, jh_list_init(&tokens)) &&
             jh_cli_ok(ctx, jb_string_init(&preferred, jb_heap_allocator())) &&
             jh_cli_ok(ctx, jb_string_init(&token, jb_heap_allocator())) &&
             jh_cli_ok(ctx, jb_string_init(&temporary, jb_heap_allocator())) &&
             jh_cli_ok(ctx, jb_string_init(&m.text, jb_heap_allocator())) &&
-            jh_cli_ok(ctx, jb_string_init(&m.scratch, jb_heap_allocator()));
+            jh_cli_ok(ctx, jb_string_init(&m.scratch, jb_heap_allocator())) &&
+            jh_cli_ok(ctx, jb_string_init(&verified, jb_heap_allocator()));
   /* tempfile.gettempdir() probes once and keeps the result. Without a usable
    * directory every marker operation probes again and reports the failure,
    * as each Python call raises. */
@@ -772,16 +1137,33 @@ int jh_cli_monitor(jh_cli_t *ctx) {
              : jh_cli_require(ctx, status, 2,
                               "--identity-token must be UTF-8 text");
   }
+  if (ok && follow) {
+    bool available = false;
+    if (*port)
+      ok = jh_cli_ok(ctx, jh_monitor_port_exists(NULL, port, &available));
+    if (ok && !available)
+      ok = jh_cli_verified_port(ctx, &expected, &verified);
+    if (ok && verified.length) {
+      if (*port)
+        (void)jh_cli_stdout(
+            ctx, jh_span("Configured serial monitor port is unavailable; using "
+                         "the single verified CDC device.\n"));
+      port = jb_string_data(&verified);
+      port_cut = false;
+    }
+    if (ok && port_cut && !jh_serial_expectation_configured(&expected))
+      ok = jh_cli_require(ctx, HAL_ECONFIG, 7,
+                          "configured monitor port cannot be passed to jh");
+  }
   if (ok)
-    ok = jh_cli_ok(ctx, jh_monitor_preferred_port(
-                            a->present[opt_port] ? a->values[opt_port] : "",
-                            m.project, &preferred));
+    ok = jh_cli_ok(ctx, jh_monitor_preferred_port(port, m.project, &preferred));
   m.selection.preferred = jb_string_data(&preferred);
   m.selection.preferred_cut =
-      ok && strlen(m.selection.preferred) != jb_string_size(&preferred);
+      port_cut ||
+      (ok && strlen(m.selection.preferred) != jb_string_size(&preferred));
   m.selection.tokens = &tokens;
   m.selection.expected = &expected;
-  m.selection.follow_identity = a->present[opt_follow_identity] &&
+  m.selection.follow_identity = (follow || a->present[opt_follow_identity]) &&
                                 (jb_vector_size(&tokens) != 0 ||
                                  jh_serial_expectation_configured(&expected));
   if (ok)
@@ -798,5 +1180,17 @@ int jh_cli_monitor(jh_cli_t *ctx) {
   jb_string_destroy(&temporary);
   jb_string_destroy(&m.text);
   jb_string_destroy(&m.scratch);
+  jb_string_destroy(&verified);
   return 0;
+}
+
+int jh_cli_monitor(jh_cli_t *ctx) {
+  return monitor(ctx, (jb_json_tree_view_t){0});
+}
+
+void jh_cli_ide_monitor(jh_cli_t *ctx, jb_json_tree_view_t config) {
+  (void)monitor(ctx, config);
+  if (ctx->failure.status != HAL_OK && ctx->failure.exit_code != 2 &&
+      !(ctx->failure.status == HAL_EBUSY && ctx->failure.exit_code == 4))
+    ctx->failure.exit_code = 7;
 }

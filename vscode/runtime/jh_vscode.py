@@ -1288,19 +1288,6 @@ def load_project_config(
     return config
 
 
-def print_human_config(config: dict[str, Any]) -> None:
-    sources = config.get("_sources", {})
-    for key in sorted(k for k in config if not k.startswith("_")):
-        value = config[key]
-        source = sources.get(key, "")
-        suffix = f"  ({source})" if source else ""
-        if isinstance(value, (dict, list)):
-            encoded = json.dumps(value, ensure_ascii=False, sort_keys=True)
-            print(f"{key}: {encoded}{suffix}")
-        else:
-            print(f"{key}: {value}{suffix}")
-
-
 def resolve_project(args: argparse.Namespace) -> Path | None:
     if not args.project:
         return None
@@ -1327,40 +1314,39 @@ def apply_cli_overrides(config: dict[str, Any], args: argparse.Namespace) -> Non
         sources["verbose"] = "cli"
 
 
-def command_config_dump(args: argparse.Namespace) -> int:
-    project_dir = resolve_project(args)
-    if project_dir is None:
-        print("error: config-dump requires --project <path>", file=sys.stderr)
+def run_native_editor_action(args: argparse.Namespace, action: str) -> int:
+    project = resolve_project(args)
+    if project is None:
+        print(f"error: {action} requires --project <path>", file=sys.stderr)
         return EXIT_USAGE
-    if not project_dir.exists() or not project_dir.is_dir():
-        print(f"error: project directory does not exist: {project_dir}", file=sys.stderr)
-        return EXIT_CONFIG
+    project_config = hal_script("project_config")
     try:
-        config = load_project_config(
-            project_dir,
-            target_override=getattr(args, "target", None),
-            board_override=getattr(args, "board", None),
-            assembly_override=getattr(args, "assembly", None),
-        )
-    except ValueError as exc:
-        print(f"error: {exc}", file=sys.stderr)
+        environment = cmake_process_environment()
+        executable = project_config.jh_executable(cmake_program({}), environment)
+        command = [executable, "ide", action, "--root", str(jaszczurhal_root()),
+                   "--project", str(project)]
+        keys = ("target", "board", "assembly", "variant", "port", "bootsel_volume")
+        if action == "ota-discover":
+            keys += ("host",)
+        if action in {"monitor-probe", "monitor-any"}:
+            keys += ("baud", "lock_policy")
+        for key in keys:
+            value = getattr(args, key, None)
+            if value is not None and value != "":
+                command.extend(("--" + key.replace("_", "-"), str(value)))
+        if args.verbose:
+            command.append("--verbose")
+        if args.json:
+            command.append("--json")
+        status, _ = run_cancellable_jh(command, environment, capture_stdout=False)
+        return status
+    except (OSError, project_config.ProjectConfigError) as error:
+        print(f"error: {error}", file=sys.stderr)
         return EXIT_CONFIG
-    try:
-        apply_variant(config, getattr(args, "variant", None))
-    except ValueError as exc:
-        print(f"error: {exc}", file=sys.stderr)
-        return EXIT_CONFIG
-    apply_cli_overrides(config, args)
-    try:
-        attach_hal_feature_resolution(config, project_dir)
-    except ValueError as exc:
-        print(f"error: {exc}", file=sys.stderr)
-        return EXIT_CONFIG
-    if args.json:
-        print(json.dumps(config, ensure_ascii=False, indent=2, sort_keys=True))
-    else:
-        print_human_config(config)
-    return 0
+
+
+def command_config_dump(args: argparse.Namespace) -> int:
+    return run_native_editor_action(args, "config-dump")
 
 
 def command_debug_tools(args: argparse.Namespace) -> int:
@@ -1822,6 +1808,23 @@ def drop_board_path_selection(project_dir: Path) -> None:
     print(f"Removed the board path selection ({removed}) from .vscode/{LOCAL_STATE_FILENAME}")
 
 
+def resolve_board_change(
+    project_dir: Path,
+    target: str | None,
+    board: str | None = None,
+    assembly: str | None = None,
+) -> dict[str, Any]:
+    command = ["ide", "resolve-selection", "--root", str(jaszczurhal_root()),
+               "--project", str(project_dir)]
+    for key, value in (("target", target), ("board", board), ("assembly", assembly)):
+        if value:
+            command.extend(("--" + key, str(value)))
+    status, selection = run_jh(command, ValueError)
+    if status:
+        raise ValueError(selection.get("message", f"jh exit {status}"))
+    return selection
+
+
 def command_select_assembly(args: argparse.Namespace, project_dir: Path) -> int:
     """select-board of a project with device_tree.json: list, choose or store
     one assembly in the gitignored local state."""
@@ -1897,12 +1900,7 @@ def command_select_assembly(args: argparse.Namespace, project_dir: Path) -> int:
 
     # Store only a selection the whole configuration resolves with.
     try:
-        resolved = load_project_config(
-            project_dir,
-            target_override=args.target,
-            assembly_override=assembly,
-            use_local_state=False,
-        )
+        resolved = resolve_board_change(project_dir, args.target, assembly=assembly)
     except ValueError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return EXIT_CONFIG
@@ -2015,12 +2013,7 @@ def command_select_board(args: argparse.Namespace) -> int:
     # Persist only a selection that resolves; without --board the manifest's
     # targetProfiles board or the target default stays in charge.
     try:
-        resolved = load_project_config(
-            project_dir,
-            target_override=str(target),
-            board_override=board,
-            use_local_state=False,
-        )
+        resolved = resolve_board_change(project_dir, str(target), board)
     except ValueError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return EXIT_CONFIG
@@ -3237,7 +3230,7 @@ def cancellation_signals(handler: Callable[[int, Any], None]) -> Iterator[None]:
 
 
 def run_cancellable_jh(
-    command: list[str], environment: dict[str, str], *, capture_stdout: bool = False,
+    command: list[str], environment: dict[str, str] | None, *, capture_stdout: bool = False,
     clean_monitor_interrupt: bool = False,
 ) -> tuple[int, str | None]:
     """Forward task cancellation to jh and wait for it to exit."""
@@ -3876,19 +3869,7 @@ def native_ota_devices(
 
 
 def command_ota_discover(args: argparse.Namespace) -> int:
-    _, config, status = load_config_for_action(args)
-    if status != 0:
-        return status
-    ota = resolved_ota_config(config)
-    port = int(ota.get("port") or DEFAULT_OTA_PORT)
-    destination = args.host or ota.get("host") or ota.get("broadcast")
-    try:
-        devices = native_ota_devices(port, destination, ota_listen_port(ota))
-    except (OSError, RuntimeError, ValueError) as exc:
-        print(f"error: OTA discovery failed: {exc}", file=sys.stderr)
-        return EXIT_UPLOAD
-    print_ota_devices(devices, as_json=args.json)
-    return 0
+    return run_native_editor_action(args, "ota-discover")
 
 
 def choose_ota_device(
@@ -4085,6 +4066,8 @@ def command_clear_identity(args: argparse.Namespace) -> int:
 
 
 def command_monitor(args: argparse.Namespace, mode: str) -> int:
+    if mode in {"probe", "any"}:
+        return run_native_editor_action(args, f"monitor-{mode}")
     project_dir, config, status = load_config_for_action(args)
     if status != 0:
         return status
@@ -4175,61 +4158,30 @@ def get_build_dir(config: dict[str, Any], project_dir: Path) -> Path:
     return build_dir
 
 
-def write_intellisense_configuration(
-    config: dict[str, Any],
-    project_dir: Path,
-    compile_db: Path,
-    *,
-    intellisense_mode: str | None,
-) -> int:
-    cpp_configuration: dict[str, Any] = {
-        "name": str(config.get("module") or project_dir.name),
-        "compileCommands": str(compile_db),
-        "compilerPath": "",
-        "cStandard": "c11",
-        "cppStandard": "gnu++17",
-    }
-    if intellisense_mode is not None:
-        cpp_configuration["intelliSenseMode"] = intellisense_mode
-    cpp_props = {"configurations": [cpp_configuration], "version": 4}
-    cpp_props_path = project_dir / ".vscode" / "c_cpp_properties.json"
-    try:
-        cpp_props_path.write_text(
-            json.dumps(cpp_props, indent=4) + "\n", encoding="utf-8"
-        )
-    except OSError as exc:
-        print(f"error: failed to write {cpp_props_path}: {exc}", file=sys.stderr)
-        return EXIT_GENERIC
-
-    print(f"Compile database: {compile_db}")
-    print(f"Wrote {cpp_props_path}")
-    return 0
-
-
 def command_refresh_intellisense(args: argparse.Namespace) -> int:
-    project_dir, config, status = load_config_for_action(args)
-    if status != 0:
+    project = resolve_project(args)
+    if project is None:
+        print("error: refresh-intellisense requires --project <path>", file=sys.stderr)
+        return EXIT_USAGE
+    project_config = hal_script("project_config")
+    try:
+        environment = cmake_process_environment()
+        executable = project_config.jh_executable(cmake_program({}), environment)
+        command = [
+            executable, "ide", "refresh-intellisense", "--root", str(jaszczurhal_root()),
+            "--project", str(project), "--python", sys.executable,
+        ]
+        for key in ("target", "board", "assembly", "variant", "port", "bootsel_volume"):
+            value = getattr(args, key, None)
+            if value:
+                command.extend(("--" + key.replace("_", "-"), str(value)))
+        if args.verbose:
+            command.append("--verbose")
+        status, _ = run_cancellable_jh(command, environment, capture_stdout=False)
         return status
-    toolchain = config.get("toolchain")
-    if toolchain not in {"cmake", "esp-idf"}:
-        print(
-            f"error: refresh-intellisense for toolchain '{toolchain}' is not implemented",
-            file=sys.stderr,
-        )
-        return EXIT_UNSUPPORTED
-    status, plan = compile_firmware(
-        args, project_dir, config, mode="--compile-db",
-        read_plan=True, show_memory_overview=False,
-    )
-    if status != 0:
-        return status
-    # cpptools takes the Xtensa flags directly from the ESP-IDF database.
-    return write_intellisense_configuration(
-        config,
-        project_dir,
-        Path(plan["compileDatabase"]),
-        intellisense_mode="gcc-arm" if toolchain == "cmake" else None,
-    )
+    except (OSError, project_config.ProjectConfigError) as error:
+        print(f"error: {error}", file=sys.stderr)
+        return EXIT_CONFIG
 
 
 def command_clean(args: argparse.Namespace) -> int:

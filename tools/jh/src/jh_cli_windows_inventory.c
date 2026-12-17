@@ -229,8 +229,9 @@ static void tool_inventory(inventory_t *inv) {
   const char *satisfying = "none";
   for (size_t i = 0; i < 2; ++i) {
     const char *path = jh_host_program(ctx, commands[i]);
-    const char *const args[] = {"-3", "-c", query, NULL};
-    const char *version = probe(ctx, path, args + i);
+    const char *const args[] = {"-c", query, NULL};
+    const char *python_path = i == 0 ? jh_windows_py3(ctx, path) : path;
+    const char *version = probe(ctx, python_path, args);
     const char *start = version;
     const unsigned long major = version_part(&start);
     const unsigned long minor = version_part(&start);

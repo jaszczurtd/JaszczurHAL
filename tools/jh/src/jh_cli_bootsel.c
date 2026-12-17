@@ -20,6 +20,28 @@ static void volume_result(jh_cli_t *ctx, const jh_bootsel_volume_t *row) {
   jh_result_object_end(ctx);
 }
 
+size_t jh_cli_bootsel_bytes(const jb_vector_t *records,
+                            const jh_bootsel_selection_t *selection) {
+  size_t bytes = jh_cli_list_bytes(&selection->candidates) + 256u;
+  for (size_t i = 0; i < jb_vector_size(records); ++i) {
+    const jh_bootsel_volume_t *r = jb_vector_const_at(records, i);
+    bytes += 128u + r->path.length + r->mount.length + r->volume_guid.length +
+             r->label.length + r->filesystem.length;
+  }
+  return bytes;
+}
+
+void jh_cli_bootsel_fields(jh_cli_t *ctx, const jb_vector_t *records,
+                           const jh_bootsel_selection_t *selection) {
+  jh_result_list(ctx, "bootsel", &selection->candidates);
+  jh_result_array(ctx, "bootselRecords");
+  for (size_t i = 0; i < jb_vector_size(&selection->rows); ++i) {
+    const size_t *index = jb_vector_const_at(&selection->rows, i);
+    volume_result(ctx, jb_vector_const_at(records, *index));
+  }
+  jh_result_array_end(ctx);
+}
+
 static const char *optional_value(const jh_cli_t *ctx, jh_option_id_t id) {
   return ctx->args.present[id] ? ctx->args.values[id] : NULL;
 }
@@ -44,22 +66,10 @@ int jh_cli_bootsel_list(jh_cli_t *ctx) {
   if (ctx->failure.status == HAL_OK &&
       jh_cli_ok(ctx, jh_bootsel_select(&records, id, NULL, &selection))) {
     if (ctx->json) {
-      size_t bytes = jh_cli_list_bytes(&selection.candidates) + 256u;
-      for (size_t i = 0; i < jb_vector_size(&records); ++i) {
-        const jh_bootsel_volume_t *r = jb_vector_const_at(&records, i);
-        bytes += 128u + r->path.length + r->mount.length +
-                 r->volume_guid.length + r->label.length + r->filesystem.length;
-      }
-      jh_result_begin(ctx, bytes, 16u);
+      jh_result_begin(ctx, jh_cli_bootsel_bytes(&records, &selection), 16u);
       jh_result_text(ctx, "command", "bootsel.list");
       jh_result_text(ctx, "status", "HAL_OK");
-      jh_result_list(ctx, "bootsel", &selection.candidates);
-      jh_result_array(ctx, "bootselRecords");
-      for (size_t i = 0; i < jb_vector_size(&selection.rows); ++i) {
-        const size_t *index = jb_vector_const_at(&selection.rows, i);
-        volume_result(ctx, jb_vector_const_at(&records, *index));
-      }
-      jh_result_array_end(ctx);
+      jh_cli_bootsel_fields(ctx, &records, &selection);
       (void)jh_result_finish(ctx);
     } else {
       const bool found = jb_vector_size(&selection.candidates) != 0;

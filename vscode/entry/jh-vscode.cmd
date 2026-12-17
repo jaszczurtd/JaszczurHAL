@@ -5,6 +5,22 @@ set "JH_ENTRY_DIR=%~dp0"
 set "JH_ENTRY_PY=%JH_ENTRY_DIR%jh_vscode.py"
 set "JH_MANAGED_PYTHON=%JH_ENTRY_DIR%..\..\.build\windows\venv\Scripts\python.exe"
 
+if "%~1"=="refresh-intellisense" goto native_ide
+if "%~1"=="build" goto native_ide
+if "%~1"=="build-debug" goto native_ide
+if "%~1"=="debug" goto native_ide
+if "%~1"=="clean" goto native_ide
+if "%~1"=="config-dump" goto native_ide
+if "%~1"=="ota-discover" goto native_ide
+if "%~1"=="monitor-probe" goto native_ide
+if "%~1"=="monitor-any" goto native_ide
+if "%~1"=="monitor" goto native_ide
+if "%~1"=="list-ports" goto native_ide
+if "%~1"=="change-port" goto native_ide
+if "%~1"=="select-board" goto native_ide
+if "%~1"=="upload-uf2" goto native_ide
+if "%~1"=="upload-ota" goto native_ide
+
 set "JH_PYTHON_REQUIREMENT=Python 3"
 set "JH_PYTHON_CHECK=import sys; raise SystemExit(sys.version_info.major != 3)"
 
@@ -52,4 +68,11 @@ exit /b %ERRORLEVEL%
 
 :run_python
 python "%JH_ENTRY_PY%" %*
+exit /b %ERRORLEVEL%
+
+:native_ide
+for %%I in ("%JH_ENTRY_DIR%..\..") do set "JH_HAL_ROOT=%%~fI"
+if not defined JH_COMPONENT_PYTHON if exist "%JH_MANAGED_PYTHON%" set "JH_COMPONENT_PYTHON=%JH_MANAGED_PYTHON%"
+if defined JH_VSCODE_PYTHON set "JH_COMPONENT_PYTHON=%JH_VSCODE_PYTHON%"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%JH_HAL_ROOT%\scripts\jh.ps1" -ManagedEnvironment ide --root "%JH_HAL_ROOT%" %*
 exit /b %ERRORLEVEL%

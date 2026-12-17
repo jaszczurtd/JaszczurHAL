@@ -10,8 +10,10 @@
 #include "../src/main.c"
 #undef main
 #undef wmain
+#include "jh_bootsel.h"
 #include "jh_esp_build.h"
 #include "jh_json_digest.h"
+#include "jh_process_support.h"
 #include "jh_project_config.h"
 #include <jb/filesystem.h>
 
@@ -38,11 +40,28 @@ static char esp_manifest_sha256[65];
  * The tests can check the public JSON decisions on hosts without boards. */
 static hal_status_t visit_serial_ports(jb_serial_port_fn visit, void *context) {
   const jb_serial_port_info_t board = {.device = "COM8",
+                                       .manufacturer = "Fixture",
+                                       .has_vid = true,
+                                       .vid = 0x2e8a,
+                                       .has_pid = true,
+                                       .pid = 10,
                                        .serial_number = "fixture-A"};
   const jb_serial_port_info_t other = {.device = "COM9",
+                                       .manufacturer = "Fixture",
+                                       .has_vid = true,
+                                       .vid = 0x2e8a,
+                                       .has_pid = true,
+                                       .pid = 10,
                                        .serial_number = "fixture-B"};
   hal_status_t status = visit(context, &board);
   return status == HAL_OK ? visit(context, &other) : status;
+}
+
+hal_status_t jh_test_bootsel_scan(const jh_bootsel_control_t *control,
+                                  jb_vector_t *records) {
+  (void)control;
+  (void)records;
+  return HAL_EUNSUPPORTED;
 }
 
 static const jh_serial_source_t serial_source = {.platform = JH_SERIAL_WINDOWS,
@@ -228,6 +247,131 @@ static bool write_text(const char *path, const char *text) {
   return fclose(file) == 0 && written;
 }
 
+/* Simulate a competing editor changing the local target while the build
+ * waits. The real replan then fails before either backend can run. */
+static const char *change_on_lock;
+
+hal_status_t jh_test_lock_directory_mode(const char *directory, bool shared,
+                                         jb_cancel_fn canceled, void *context,
+                                         bool *waited, FILE *progress,
+                                         jh_process_directory_lock_t **out) {
+  const hal_status_t status = jh_process_lock_directory_mode(
+      directory, shared, canceled, context, waited, progress, out);
+  if (status == HAL_OK && shared && waited && change_on_lock) {
+    *waited = write_text(change_on_lock, "{\"target\":\"removed-target\"}");
+    change_on_lock = NULL;
+  }
+  return status;
+}
+
+static void check_upload_replan(const char *root, const char *project,
+                                const char *vscode, const char *python,
+                                const char *action, int expected) {
+  jb_string_t local = {0};
+  if (jb_string_init(&local, jb_heap_allocator()) == HAL_OK &&
+      jh_path_join(vscode, "jaszczurhal.local.json", &local) == HAL_OK) {
+    const char *const args[] = {"jh",     "ide",      action,
+                                "--root", root,       "--project",
+                                project,  "--python", python};
+    jh_cli_t ctx = {0};
+    change_on_lock = jb_string_data(&local);
+    (void)cli_dispatch(&ctx, COUNTOF(args) - (python ? 0 : 2), args);
+    if (ctx.failure.exit_code != expected)
+      fprintf(stderr, "%s replan: expected exit %d, got %d: %s\n", action,
+              expected, ctx.failure.exit_code,
+              jb_string_data(&ctx.failure.message));
+    expect(!change_on_lock && ctx.failure.status == HAL_ECONFIG &&
+               ctx.failure.exit_code == expected &&
+               strstr(jb_string_data(&ctx.failure.message), "removed-target"),
+           "IDE upload maps a configuration error after waiting for the lock");
+    change_on_lock = NULL;
+    (void)jb_fs_remove(jb_string_data(&local), false);
+    cli_destroy(&ctx);
+  } else
+    expect(false, "prepare the upload replan fixture");
+  jb_string_destroy(&local);
+}
+
+static void check_editor_serial(const char *root, const char *project) {
+  jb_string_t vscode = {0}, manifest = {0}, state = {0};
+  jb_json_tree_t *tree = NULL;
+  jb_json_tree_view_t view = {0};
+  const bool ready =
+      jb_string_init(&vscode, jb_heap_allocator()) == HAL_OK &&
+      jb_string_init(&manifest, jb_heap_allocator()) == HAL_OK &&
+      jb_string_init(&state, jb_heap_allocator()) == HAL_OK &&
+      jh_path_join(project, ".vscode", &vscode) == HAL_OK &&
+      jb_fs_mkdir(jb_string_data(&vscode), true) == HAL_OK &&
+      jh_path_join(jb_string_data(&vscode), "jaszczurhal.project.json",
+                   &manifest) == HAL_OK &&
+      jh_path_join(jb_string_data(&vscode), "jaszczurhal.local.json", &state) ==
+          HAL_OK;
+  expect(ready, "prepare serial workflow project");
+  if (!ready)
+    goto done;
+  const bool written =
+      write_text(
+          jb_string_data(&manifest),
+          "{\"target\":\"rp2040\",\"board\":\"pico\","
+          "\"identity\":{\"enabled\":true,\"usbManufacturer\":\"Fixture\"}}") &&
+      write_text(jb_string_data(&state), "{\"variantHint\":\"retained\"}");
+  expect(written, "write identity and local state fixtures");
+  if (!written)
+    goto done;
+  const char *const list[] = {"jh", "ide",       "list-ports", "--root",
+                              root, "--project", project,      "--json"};
+  jh_cli_t inventory = {.json = true};
+  const int listed = cli_dispatch(&inventory, COUNTOF(list), list);
+  expect(listed == 0 &&
+             jh_json_loads_text(jh_string_span(&inventory.result), &tree) ==
+                 HAL_OK &&
+             jb_json_tree_root(tree, &view) == HAL_OK &&
+             jh_json_count(jh_json_field(view, "serial")) == 2 &&
+             jh_json_count(jh_json_field(view, "bootselRecords")) == 0,
+         "IDE inventory preserves serial records when BOOTSEL is unavailable");
+  jb_json_tree_destroy(tree);
+  tree = NULL;
+  cli_destroy(&inventory);
+
+  const char *const monitor[] = {"jh", "ide",       "monitor", "--root",
+                                 root, "--project", project};
+  jh_cli_t ambiguous = {0};
+  (void)cli_dispatch(&ambiguous, COUNTOF(monitor), monitor);
+  expect(ambiguous.failure.exit_code == 4 &&
+             ambiguous.failure.status == HAL_EBUSY,
+         "IDE monitor rejects two verified devices before opening a port");
+  cli_destroy(&ambiguous);
+
+  const char *const change[] = {"jh",    "ide",    "change-port", "--project",
+                                project, "--port", "com8"};
+  jh_cli_t changed = {0};
+  expect(cli_dispatch(&changed, COUNTOF(change), change) == 0 &&
+             changed.failure.status == HAL_OK,
+         "change-port persists the normalized serial port");
+  cli_destroy(&changed);
+  jb_file_data_t data = {0};
+  const bool saved =
+      jb_file_read(jb_string_data(&state), 8192, &data) == HAL_OK &&
+      jh_json_loads_text((jb_json_span_t){(const char *)data.data, data.length},
+                         &tree) == HAL_OK &&
+      jb_json_tree_root(tree, &view) == HAL_OK;
+  expect(saved, "read the updated local state");
+  if (saved) {
+    jb_json_span_t port = {0}, hint = {0};
+    expect(jh_json_string(jh_json_field(view, "uploadPort"), &port) &&
+               jh_span_equal(port, jh_span("COM8")) &&
+               jh_json_string(jh_json_field(view, "variantHint"), &hint) &&
+               jh_span_equal(hint, jh_span("retained")),
+           "changing ports preserves unrelated local settings");
+  }
+  jb_file_release(&data);
+done:
+  jb_json_tree_destroy(tree);
+  jb_string_destroy(&state);
+  jb_string_destroy(&manifest);
+  jb_string_destroy(&vscode);
+}
+
 /* ---- ESP-IDF artifact manifest of jh compile ---- */
 
 #ifdef _WIN32
@@ -295,6 +439,43 @@ static const esp_case_t esp_cases[] = {
 /* path/name in out, which must be initialized. */
 static bool join_path(const char *path, const char *name, jb_string_t *out) {
   return jh_path_join(path, name, out) == HAL_OK;
+}
+
+static void check_esp_refresh(const char *root, const char *project,
+                              const char *vscode, const char *database) {
+  const char *const args[] = {"jh",     "ide", "refresh-intellisense",
+                              "--root", root,  "--project",
+                              project};
+  jh_cli_t ctx = {0};
+  jb_string_t path = {0};
+  jb_json_tree_t *tree = NULL;
+  jb_json_tree_view_t properties = {0};
+  bool exists = false;
+  (void)cli_dispatch(&ctx, COUNTOF(args), args);
+  const bool ready =
+      ctx.failure.status == HAL_OK &&
+      jb_string_init(&path, jb_heap_allocator()) == HAL_OK &&
+      join_path(vscode, "c_cpp_properties.json", &path) &&
+      jh_json_read_settings(&ctx.location, jb_string_data(&path), 8192, &tree,
+                            &exists, &ctx.failure) == HAL_OK &&
+      exists && jb_json_tree_root(tree, &properties) == HAL_OK;
+  expect(ready, "read the refreshed ESP-IDF IntelliSense configuration");
+  if (ready) {
+    const jb_json_tree_view_t config =
+        jh_json_item(jh_json_field(properties, "configurations"), 0);
+    jb_json_span_t compile_commands = {0};
+    expect(
+        jh_json_string(jh_json_field(config, "compileCommands"),
+                       &compile_commands) &&
+            jh_span_equal(
+                compile_commands,
+                jh_span(jh_cli_path(&ctx, database, ctx.base, true))) &&
+            !jh_json_field(config, "intelliSenseMode").tree,
+        "ESP-IDF IntelliSense uses the published database without an Arm mode");
+  }
+  jb_json_tree_destroy(tree);
+  jb_string_destroy(&path);
+  cli_destroy(&ctx);
 }
 
 /* jh compile of an ESP-IDF project in build_root/cli-failures esp, whose
@@ -392,6 +573,12 @@ static void check_esp_manifests(const char *root, const char *build_root) {
   }
   expect(esp_builds == COUNTOF(esp_cases),
          "each manifest check follows one ESP-IDF build");
+  if (ready) {
+    check_esp_refresh(root, jb_string_data(&project), jb_string_data(&vscode),
+                      jb_string_data(&database));
+    check_upload_replan(root, jb_string_data(&project), jb_string_data(&vscode),
+                        NULL, "upload-ota", 5);
+  }
   /* The application and its expected hash travel together, even after a
    * second build replaces the manifest. Reject bad bytes before publication. */
   static const char sha[] =
@@ -551,6 +738,10 @@ static void check_cache_race(const char *root, const char *build_root,
               jb_string_data(&ctx.failure.message));
     jb_json_tree_destroy(result);
     cli_destroy(&ctx);
+    check_upload_replan(root, jb_string_data(&project), jb_string_data(&vscode),
+                        self, "upload-uf2", 3);
+    check_upload_replan(root, jb_string_data(&project), jb_string_data(&vscode),
+                        self, "upload-ota", 3);
   }
   (void)jb_fs_remove(jb_string_data(&project), true);
   for (size_t i = 0; i < COUNTOF(owned); ++i)
@@ -699,6 +890,14 @@ int main(int argc, char **argv) {
   check_esp_manifests(argv[1], argv[2]);
   check_cache_race(argv[1], argv[2], argv[0]);
   check_serial_commands();
+  jb_string_t editor = {0};
+  if (jb_string_init(&editor, jb_heap_allocator()) == HAL_OK &&
+      jh_path_join(argv[2], "editor serial fixture", &editor) == HAL_OK) {
+    check_editor_serial(argv[1], jb_string_data(&editor));
+    (void)jb_fs_remove(jb_string_data(&editor), true);
+  } else
+    expect(false, "allocate editor serial fixture path");
+  jb_string_destroy(&editor);
 done:
   jb_string_destroy(&dependency);
   jb_string_destroy(&output);

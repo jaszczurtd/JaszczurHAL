@@ -302,5 +302,22 @@ if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Windows")
       message(FATAL_ERROR "The ${arch} developer environment runs another cl.exe: ${cl_${arch}}\n${banner}")
     endif()
   endforeach()
+  # Redirected input belongs to the tool started after the bootstrap, e.g.
+  # an answer piped to jh-vscode select-board --interactive.
+  file(WRITE "${JH_WORK}/stdin answer.txt" "rp2040:picow\n")
+  file(WRITE "${JH_WORK}/stdin_probe.cmake" [=[
+include("${MODULE}")
+jh_enter_msvc_environment("${VS_PATH}" x64)
+execute_process(COMMAND findstr.exe "^" OUTPUT_VARIABLE rest)
+message("remaining input: ${rest}")
+]=])
+  execute_process(COMMAND "${CMAKE_COMMAND}"
+      "-DMODULE=${copy}/scripts/jh_msvc_environment.cmake" "-DVS_PATH=${vs_path}"
+      -P "${JH_WORK}/stdin_probe.cmake"
+    INPUT_FILE "${JH_WORK}/stdin answer.txt"
+    RESULT_VARIABLE code OUTPUT_QUIET ERROR_VARIABLE probe)
+  if(NOT code EQUAL 0 OR NOT probe MATCHES "remaining input: rp2040:picow")
+    message(FATAL_ERROR "The developer environment drained the caller's input: ${code}\n${probe}")
+  endif()
 endif()
 message(STATUS "jh bootstrap: PASS")

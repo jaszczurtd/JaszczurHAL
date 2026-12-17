@@ -3,8 +3,31 @@
 #include "jh_json_file.h"
 #include "jh_process_support.h"
 #include <stdio.h>
+#include <string.h>
+#ifdef _WIN32
+#include <wchar.h>
+#include <windows.h>
+#endif
 
-int main(void) {
+int main(int argc, char **argv) {
+  /* check_compile.cmake also puts this executable on PATH as py.exe. */
+  if (argc > 1) {
+#ifdef _WIN32
+    /* The Python 3.13 launcher reads the raw selector before argv parsing. */
+    if (wcsstr(GetCommandLineW(), L"\"-3\"") != NULL)
+      return 2;
+#endif
+    jb_string_t python = {0};
+    bool found = false;
+    const bool ok =
+        argc == 4 && strcmp(argv[1], "-3") == 0 && strcmp(argv[2], "-c") == 0 &&
+        jb_string_init(&python, jb_heap_allocator()) == HAL_OK &&
+        jh_process_environment("JH_TEST_PY_LAUNCHER", &python, &found) ==
+            HAL_OK &&
+        found && fputs(jb_string_data(&python), stdout) >= 0;
+    jb_string_destroy(&python);
+    return ok ? 0 : 1;
+  }
   jh_failure_t error;
   jh_failure_init(&error);
   jh_compile_t plan;

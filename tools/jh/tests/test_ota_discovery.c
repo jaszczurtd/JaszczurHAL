@@ -1,6 +1,9 @@
 #include "hal/network/hal_udp.h"
+#include "jh_json_file.h"
 #include "jh_ota_discovery.h"
+#include "jh_process_support.h"
 #include <jb/array.h>
+#include <jb/filesystem.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -86,6 +89,7 @@ static void test_parser(void) {
 struct responder {
   hal_udp_socket_t socket;
   unsigned queries;
+  uint16_t forbidden_client_port;
 };
 
 /* The poll callback runs between receives. The responder deliberately ignores
@@ -105,6 +109,9 @@ static bool answer_query(void *user) {
     return true;
   expect(bytes == sizeof query - 1 && memcmp(request, query, bytes) == 0,
          "send the firmware's discovery request verbatim");
+  if (server->forbidden_client_port)
+    expect(client.port != server->forbidden_client_port,
+           "listenPort zero must select an ephemeral port");
   if (++server->queries != 2u)
     return false;
 
@@ -126,7 +133,103 @@ static bool answer_query(void *user) {
   return false;
 }
 
-static void test_discover(void) {
+typedef struct {
+  jh_process_capture_t capture;
+  struct responder *server;
+} cli_discovery_t;
+
+static bool answer_cli(void *context) {
+  cli_discovery_t *fixture = context;
+  return answer_query(fixture->server);
+}
+
+static void check_editor_cli(const char *jh, const char *root,
+                             const char *project, const char *manifest,
+                             struct responder *server, uint16_t server_port,
+                             bool override_host) {
+  /* The fixture only sends traffic to 127/8. A wrong choice of destination
+   * gives an empty result, even if discovery itself reports success. */
+  char model[512];
+  const int count = snprintf(
+      model, sizeof model,
+      "{\"project\":\"OTA fixture\",\"module\":\"app\","
+      "\"target\":\"rp2040\",\"board\":\"pico\","
+      "\"ota\":{\"broadcast\":\"127.0.0.3\",\"host\":\"%s\","
+      "\"port\":%u,\"listenPort\":0}}\n",
+      override_host ? "127.0.0.2" : "127.0.0.1", (unsigned)server_port);
+  bool changed = false;
+  if (count < 0 || (size_t)count >= sizeof model ||
+      jb_file_write_atomic(manifest, model, (size_t)count, false, &changed) !=
+          HAL_OK) {
+    expect(false, "write the IDE OTA fixture manifest");
+    return;
+  }
+  const char *const args[] = {"ide",       "ota-discover",
+                              "--root",    root,
+                              "--project", project,
+                              "--json",    override_host ? "--host" : NULL,
+                              "127.0.0.1", NULL};
+  cli_discovery_t fixture = {.server = server};
+  server->queries = 0;
+  server->forbidden_client_port = JH_OTA_DISCOVERY_PORT;
+  hal_status_t ready =
+      jb_string_init(&fixture.capture.out, jb_heap_allocator());
+  if (ready == HAL_OK)
+    ready = jb_string_init(&fixture.capture.error, jb_heap_allocator());
+  if (ready == HAL_OK) {
+    const jb_process_options_t process = {.executable = jh,
+                                          .arguments = args,
+                                          .working_directory = project,
+                                          .timeout_ms = 5000,
+                                          .output = jh_process_capture,
+                                          .canceled = answer_cli,
+                                          .context = &fixture};
+    jb_process_result_t child;
+    const bool success = jb_process_run(&process, &child) == HAL_OK &&
+                         child.exited && child.exit_code == 0;
+    const char *json = jb_string_data(&fixture.capture.out);
+    expect(success, jb_string_data(&fixture.capture.error));
+    expect(server->queries >= 2 && json[0] == '[' &&
+               strstr(json, "\"hostname\":\"alpha \xc5\xbcuraw\"") &&
+               strstr(json, "\"hostname\":\"zeta\"") &&
+               strstr(json, "\"generation\":2"),
+           "IDE OTA discovery emits the bare array and resolves the host and "
+           "port");
+  } else
+    expect(false, "initialize captured IDE OTA discovery output");
+  jb_string_destroy(&fixture.capture.out);
+  jb_string_destroy(&fixture.capture.error);
+}
+
+static void test_editor_cli(const char *jh, const char *root, const char *work,
+                            struct responder *server, uint16_t server_port) {
+  jb_string_t project = {0}, vscode = {0}, manifest = {0};
+  hal_status_t ready = jb_string_init(&project, jb_heap_allocator());
+  if (ready == HAL_OK)
+    ready = jb_string_init(&vscode, jb_heap_allocator());
+  if (ready == HAL_OK)
+    ready = jb_string_init(&manifest, jb_heap_allocator());
+  jh_put(&project, &ready, work);
+  jh_put(&project, &ready, "/IDE OTA discovery");
+  jh_put_span(&vscode, &ready, jh_string_span(&project));
+  jh_put(&vscode, &ready, "/.vscode");
+  jh_put_span(&manifest, &ready, jh_string_span(&vscode));
+  jh_put(&manifest, &ready, "/jaszczurhal.project.json");
+  if (ready == HAL_OK)
+    ready = jb_fs_mkdir(jb_string_data(&vscode), true);
+  if (ready == HAL_OK) {
+    check_editor_cli(jh, root, jb_string_data(&project),
+                     jb_string_data(&manifest), server, server_port, false);
+    check_editor_cli(jh, root, jb_string_data(&project),
+                     jb_string_data(&manifest), server, server_port, true);
+  } else
+    expect(false, "prepare a project directory for IDE OTA discovery");
+  jb_string_destroy(&manifest);
+  jb_string_destroy(&vscode);
+  jb_string_destroy(&project);
+}
+
+static void test_discover(const char *jh, const char *root, const char *work) {
   struct responder server = {0};
   const hal_status_t opened = hal_udp_socket_open_ex(&server.socket);
   expect(opened == HAL_OK, "open the fixture socket");
@@ -177,12 +280,15 @@ static void test_discover(void) {
       }
       jb_vector_destroy(&devices);
     }
+    test_editor_cli(jh, root, work, &server, endpoint.port);
   }
   hal_udp_socket_close(server.socket);
 }
 
-int main(void) {
+int main(int argc, char **argv) {
+  if (argc != 4)
+    return 2;
   test_parser();
-  test_discover();
+  test_discover(argv[1], argv[2], argv[3]);
   return failures != 0;
 }

@@ -224,6 +224,8 @@ static const option_spec_t options[] = {
     {"tag", "<name>", "Release tag to compare with VERSION"},
     {"release-ref", "<ref>",
      "Git ref whose history must contain the release tag"},
+    {"selection", "<choice>", "Board or assembly from the VS Code picker"},
+    {"interactive", NULL, "Read a device or board choice from the terminal"},
     {"json", NULL, "Write a versioned JSON result on stdout"},
     {"json-version", "<major>",
      "Require a supported JSON result major version (1)"},
@@ -544,6 +546,96 @@ static const jh_command_spec_t commands[] = {
      "extensions",
      "ide.extensions",
      {opt_root, opt_code, opt_install, opt_yes, opt_count}},
+    {"ide",
+     "refresh-intellisense",
+     "ide.refresh-intellisense",
+     {opt_root, opt_project, opt_target, opt_board_option, opt_assembly,
+      opt_variant_option, opt_port, opt_bootsel_volume, opt_python, opt_verbose,
+      opt_count}},
+    {"ide",
+     "build",
+     "ide.build",
+     {opt_root, opt_project, opt_target, opt_board_option, opt_assembly,
+      opt_variant_option, opt_port, opt_bootsel_volume, opt_python, opt_verbose,
+      opt_count}},
+    {"ide",
+     "build-debug",
+     "ide.build-debug",
+     {opt_root, opt_project, opt_target, opt_board_option, opt_assembly,
+      opt_variant_option, opt_port, opt_bootsel_volume, opt_python, opt_verbose,
+      opt_count}},
+    {"ide",
+     "debug",
+     "ide.build-debug",
+     {opt_root, opt_project, opt_target, opt_board_option, opt_assembly,
+      opt_variant_option, opt_port, opt_bootsel_volume, opt_python, opt_verbose,
+      opt_count}},
+    {"ide",
+     "clean",
+     "ide.clean",
+     {opt_root, opt_project, opt_target, opt_board_option, opt_assembly,
+      opt_variant_option, opt_count}},
+    {"ide",
+     "config-dump",
+     "ide.config-dump",
+     {opt_root, opt_project, opt_target, opt_board_option, opt_assembly,
+      opt_variant_option, opt_port, opt_bootsel_volume, opt_verbose,
+      opt_count}},
+    {"ide",
+     "ota-discover",
+     "ide.ota-discover",
+     {opt_root, opt_project, opt_target, opt_board_option, opt_assembly,
+      opt_variant_option, opt_port, opt_bootsel_volume, opt_verbose, opt_host,
+      opt_count}},
+    {"ide",
+     "resolve-selection",
+     "ide.resolve-selection",
+     {opt_root, opt_project, opt_target, opt_board_option, opt_assembly,
+      opt_count}},
+    {"ide",
+     "select-board",
+     "ide.select-board",
+     {opt_root, opt_project, opt_target, opt_board_option, opt_assembly,
+      opt_selection, opt_interactive, opt_count}},
+    {"ide",
+     "monitor",
+     "ide.monitor",
+     {opt_root, opt_project, opt_target, opt_board_option, opt_assembly,
+      opt_variant_option, opt_port, opt_bootsel_volume, opt_verbose, opt_baud,
+      opt_lock_policy, opt_count}},
+    {"ide",
+     "monitor-probe",
+     "ide.monitor-probe",
+     {opt_root, opt_project, opt_target, opt_board_option, opt_assembly,
+      opt_variant_option, opt_port, opt_bootsel_volume, opt_verbose, opt_baud,
+      opt_lock_policy, opt_count}},
+    {"ide",
+     "monitor-any",
+     "ide.monitor-any",
+     {opt_root, opt_project, opt_target, opt_board_option, opt_assembly,
+      opt_variant_option, opt_port, opt_bootsel_volume, opt_verbose, opt_baud,
+      opt_lock_policy, opt_count}},
+    {"ide",
+     "list-ports",
+     "ide.list-ports",
+     {opt_root, opt_project, opt_target, opt_board_option, opt_assembly,
+      opt_port, opt_bootsel_volume, opt_verbose, opt_count}},
+    {"ide",
+     "change-port",
+     "ide.change-port",
+     {opt_root, opt_project, opt_port, opt_count}},
+    {"ide",
+     "upload-uf2",
+     "ide.upload-uf2",
+     {opt_root, opt_project, opt_target, opt_board_option, opt_assembly,
+      opt_variant_option, opt_port, opt_bootsel_volume, opt_python, opt_verbose,
+      opt_count}},
+    {"ide",
+     "upload-ota",
+     "ide.upload-ota",
+     {opt_root, opt_project, opt_target, opt_board_option, opt_assembly,
+      opt_variant_option, opt_port, opt_bootsel_volume, opt_python, opt_verbose,
+      opt_host, opt_interactive, opt_count}},
     {"project",
      "clean",
      "project.clean",
@@ -650,6 +742,24 @@ static const char workflow_usage[] =
     " [--check] [--jobs <count>]\n"
 #endif
     "       jh example list --root <path>\n"
+    "       jh ide refresh-intellisense --root <path> --project <path>"
+    " [--assembly <name>] [--variant <id>]\n"
+    "       jh ide build|build-debug|clean --root <path> --project <path>"
+    " [--assembly <name>] [--variant <id>]\n"
+    "       jh ide config-dump --root <path> --project <path> [--json]\n"
+    "       jh ide ota-discover --root <path> --project <path> [--host "
+    "<address>] [--json]\n"
+    "       jh ide resolve-selection --root <path> --project <path>"
+    " (--target <id> [--board <id>] | --assembly <name>) --json\n"
+    "       jh ide select-board --root <path> --project <path>"
+    " [--selection <choice> | --interactive]\n"
+    "       jh ide monitor|monitor-probe|monitor-any --root <path> --project "
+    "<path>"
+    " [--port <port>] [--baud <count>] [--lock-policy <policy>]\n"
+    "       jh ide list-ports --root <path> [--project <path>] [--json]\n"
+    "       jh ide change-port --project <path> [--port <port>]\n"
+    "       jh ide upload-uf2|upload-ota --root <path> --project <path>"
+    " [--assembly <name>] [--variant <id>]\n"
     "       jh example build --root <path> --target <id> [--example <name>]..."
     " [--jobs <count>]\n"
     "       jh sbom --root <path> [--check | --output <path>]\n"
@@ -1023,7 +1133,25 @@ static int dispatch(jh_cli_t *ctx, size_t argc, const char *const *argv) {
     return jh_cli_esp(ctx, (jh_command_id_t)(ctx->command - commands));
   case cmd_compile:
   case cmd_project_clean:
+  case cmd_ide_intellisense:
+  case cmd_ide_build:
+  case cmd_ide_build_debug:
+  case cmd_ide_debug:
+  case cmd_ide_clean:
+  case cmd_ide_config_dump:
+  case cmd_ide_ota_discover:
+  case cmd_ide_resolve_selection:
+  case cmd_ide_monitor:
+  case cmd_ide_monitor_probe:
+  case cmd_ide_monitor_any:
+  case cmd_ide_list_ports:
+  case cmd_ide_upload_uf2:
+  case cmd_ide_upload_ota:
     return jh_cli_compile(ctx);
+  case cmd_ide_change_port:
+    return jh_cli_ide_change_port(ctx);
+  case cmd_ide_select_board:
+    return jh_cli_ide_select_board(ctx);
 #ifdef JH_WITH_INSTALLER
   case cmd_components_ensure:
     return jh_cli_components(ctx);

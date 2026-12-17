@@ -18,6 +18,9 @@
 .PARAMETER Generator
     CMake generator for the tool build; empty selects Visual Studio.
 
+.PARAMETER ManagedEnvironment
+    Load CMake and Ninja paths saved by runmefirst.ps1 for this checkout.
+
 .PARAMETER Arguments
     Everything else is passed to jh unchanged.
 
@@ -25,13 +28,13 @@
     scripts\jh.ps1 --version --json
     scripts\jh.ps1 -Arch x86 generate device-defaults --root . --check
 #>
-# Only -Arch and -Generator are parameters of the launcher; every other word,
-# including command names such as "generate", belongs to jh.
+# Unbound arguments, including command names such as "generate", belong to jh.
 [CmdletBinding(PositionalBinding = $false)]
 param(
     [ValidateSet('x64', 'x86')]
     [string]$Arch = 'x64',
     [string]$Generator = '',
+    [switch]$ManagedEnvironment,
     [Parameter(ValueFromRemainingArguments = $true)]
     [string[]]$Arguments = @()
 )
@@ -39,6 +42,28 @@ param(
 $RepoRoot = Split-Path -Parent $PSScriptRoot
 $Bootstrap = Join-Path $PSScriptRoot 'jh_bootstrap.cmake'
 $CMake = if ($env:JH_BOOTSTRAP_CMAKE) { $env:JH_BOOTSTRAP_CMAKE } else { 'cmake' }
+if ($ManagedEnvironment) {
+    $HostEnvironmentPath = if ($env:JH_WINDOWS_HOST_ENVIRONMENT) {
+        $env:JH_WINDOWS_HOST_ENVIRONMENT
+    } else {
+        Join-Path $RepoRoot '.build\windows\host-environment.json'
+    }
+    if (Test-Path -LiteralPath $HostEnvironmentPath -PathType Leaf) {
+        try {
+            $HostTools = (Get-Content -LiteralPath $HostEnvironmentPath -Raw -Encoding UTF8 |
+                ConvertFrom-Json -ErrorAction Stop).tools
+        } catch {
+            [Console]::Error.WriteLine("jh: cannot read the Windows host environment at $HostEnvironmentPath")
+            exit 3
+        }
+        if ($HostTools.ninja) {
+            $env:Path = (Split-Path -Parent $HostTools.ninja) + ';' + $env:Path
+        }
+        if ($HostTools.cmake -and !$env:JH_BOOTSTRAP_CMAKE) {
+            $CMake = $HostTools.cmake
+        }
+    }
+}
 if (-not (Get-Command $CMake -ErrorAction SilentlyContinue)) {
     [Console]::Error.WriteLine('jh: cmake is required to build the host CLI; install CMake 3.22 or newer')
     exit 3

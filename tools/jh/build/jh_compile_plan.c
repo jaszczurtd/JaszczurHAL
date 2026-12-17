@@ -1280,9 +1280,17 @@ static void clean_project(jh_compile_ctx_t *c, jb_json_tree_view_t config) {
     (void)jh_fail_text(c->e.failure, status, 1, "cannot release build lock");
 }
 
+typedef enum {
+  project_plan,
+  project_config,
+  project_selection,
+  project_clean
+} project_action_t;
+
 static hal_status_t prepare_project(const jh_compile_options_t *options,
                                     jh_compile_t *compile,
-                                    jh_failure_t *failure, bool clean) {
+                                    jh_failure_t *failure,
+                                    project_action_t action) {
   if (options == NULL || compile == NULL || failure == NULL ||
       options->root == NULL || options->base == NULL ||
       options->project == NULL || options->target == NULL ||
@@ -1291,6 +1299,7 @@ static hal_status_t prepare_project(const jh_compile_options_t *options,
       options->bootsel_volume == NULL || options->python == NULL ||
       options->jh == NULL || compile->config != NULL || compile->plan != NULL)
     return jh_fail_arguments(failure);
+  const bool clean = action == project_clean;
   jh_compile_ctx_t c = {0};
   static const jb_vector_t empty_list = {0};
   c.esp_options.root = options->root;
@@ -1337,14 +1346,15 @@ static hal_status_t prepare_project(const jh_compile_options_t *options,
       goto done;
     }
   }
-  if (!cc_model(&c, &config))
+  if (!cc_model(&c, action != project_selection, &config))
     goto done;
   if (clean) {
     clean_project(&c, cc_root(config));
     goto done;
   }
-  if ((!options->neutral_identity || neutral_config(&c, config)) &&
-      cc_plan(&c, config, &plan)) {
+  if (action == project_config || action == project_selection ||
+      ((!options->neutral_identity || neutral_config(&c, config)) &&
+       cc_plan(&c, config, &plan))) {
     compile->config = config;
     compile->plan = plan;
     config = plan = NULL;
@@ -1369,11 +1379,24 @@ done:
 
 hal_status_t jh_compile_plan(const jh_compile_options_t *options,
                              jh_compile_t *compile, jh_failure_t *failure) {
-  return prepare_project(options, compile, failure, false);
+  return prepare_project(options, compile, failure, project_plan);
+}
+
+hal_status_t jh_compile_config(const jh_compile_options_t *options,
+                               bool resolve_build, jb_json_tree_t **config,
+                               jh_failure_t *failure) {
+  if (config == NULL || *config != NULL)
+    return jh_fail_arguments(failure);
+  jh_compile_t compile = {0};
+  const hal_status_t status =
+      prepare_project(options, &compile, failure,
+                      resolve_build ? project_config : project_selection);
+  *config = compile.config;
+  return status;
 }
 
 hal_status_t jh_compile_clean(const jh_compile_options_t *options,
                               jh_failure_t *failure) {
   jh_compile_t compile = {0};
-  return prepare_project(options, &compile, failure, true);
+  return prepare_project(options, &compile, failure, project_clean);
 }

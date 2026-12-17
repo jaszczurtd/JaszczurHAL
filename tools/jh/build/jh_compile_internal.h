@@ -100,7 +100,7 @@ const char *cc_project_absolute(jh_compile_ctx_t *c, const char *path);
 /* target_display_name of the model: "<target>/<assembly or board>". */
 const char *cc_display_name(jh_compile_ctx_t *c, jb_json_tree_view_t config);
 /* load_config_for_action: the model of the build in *config. */
-bool cc_model(jh_compile_ctx_t *c, jb_json_tree_t **config);
+bool cc_model(jh_compile_ctx_t *c, bool resolve_build, jb_json_tree_t **config);
 const char *cc_json_dumps(jh_compile_ctx_t *c, jb_json_tree_view_t value);
 
 /* ---- Plan (jh_compile_plan.c) ---- */

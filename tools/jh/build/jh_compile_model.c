@@ -553,6 +553,11 @@ static jb_json_tree_view_t registry_target(jh_compile_ctx_t *c,
                         : (jb_json_tree_view_t){0};
 }
 
+static void unknown_target(jh_compile_ctx_t *c, const char *target) {
+  (void)CC_FAIL(c, jh_span("[JH-CFG-TARGET] unknown target "),
+                esp_repr(&c->e, jh_span(target)));
+}
+
 static bool registry_has_board(jb_json_tree_view_t target, const char *board) {
   const jb_json_tree_view_t boards = cc_get(target, "boards");
   for (size_t i = 0; i < jh_json_count(boards); ++i)
@@ -1859,8 +1864,7 @@ static bool feature_resolution(jh_compile_ctx_t *c, jb_json_tree_t *config) {
     const jh_board_descriptor_t *descriptor =
         jh_board_registry_find(&c->e.boards.targets, jh_span(target));
     if (descriptor == NULL) {
-      (void)CC_FAIL(c, jh_span("[JH-CFG-TARGET] unknown target "),
-                    esp_repr(&c->e, jh_span(target)));
+      unknown_target(c, target);
       goto done;
     }
     selector = CC_TEXT(
@@ -1976,14 +1980,21 @@ done:
   return cc_ok(c);
 }
 
-bool cc_model(jh_compile_ctx_t *c, jb_json_tree_t **out) {
+bool cc_model(jh_compile_ctx_t *c, bool resolve_build, jb_json_tree_t **out) {
   jb_json_tree_t *config = NULL;
   c->sources = cc_object(c);
   if (!cc_ok(c) || !load_project_config(c, &config))
     return false;
   c->project_build_dir = cc_str(c, cc_get(cc_root(config), "buildDir"));
   c->project_cmake_dir = cc_str(c, cc_get(cc_root(config), "cmakeBuildDir"));
-  if (apply_variant(c, config)) {
+  if (!resolve_build) {
+    /* A new editor choice must name a firmware target. Reading the current
+     * selection still lets the picker replace a stale local target. */
+    const char *target = c->options->target;
+    if (*target && !cc_is(registry_target(c, target), JB_JSON_OBJECT))
+      unknown_target(c, target);
+    cc_set(c, config, "_sources", cc_root(c->sources));
+  } else if (apply_variant(c, config)) {
     apply_cli_overrides(c, config);
     cc_set(c, config, "_sources", cc_root(c->sources));
     (void)feature_resolution(c, config);

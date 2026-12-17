@@ -6,6 +6,7 @@
 #define WIN32_LEAN_AND_MEAN
 #include <fcntl.h>
 #include <io.h>
+#include <jb/filesystem.h>
 #include <windows.h>
 #endif
 
@@ -207,6 +208,27 @@ bool jh_host_confirm(jh_cli_t *ctx, const char *prompt) {
 }
 
 #ifdef _WIN32
+/* py.exe parses the raw command line and forwards a quoted "-3" to Python.
+ * Let PowerShell pass the selector unquoted and keep the path in UTF-8. */
+const char *jh_windows_py3(jh_cli_t *ctx, const char *launcher) {
+  if (!launcher)
+    return NULL;
+  const char *script = jh_cli_text(
+      ctx,
+      JH_PARTS(jh_span("$p=& "), jh_span(jh_powershell_text(ctx, launcher)),
+               jh_span(" -3 -c 'import sys; sys.stdout.buffer.write("
+                       "sys.executable.encode())';"
+                       "if($LASTEXITCODE -eq 0){[Console]::Write($p)};"
+                       "exit $LASTEXITCODE")));
+  uint32_t code;
+  const char *path = jh_powershell(ctx, script, &code);
+  jb_fs_info_t info = {0};
+  return code == 0 && jb_fs_status(path, true, &info) == HAL_OK &&
+                 info.kind == JB_FS_REGULAR
+             ? path
+             : NULL;
+}
+
 const char *jh_powershell_text(jh_cli_t *ctx, const char *value) {
   wchar_t *wide = NULL;
   jb_string_t result = {0};

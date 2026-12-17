@@ -9,7 +9,8 @@
 # sets for a jh process of <arch> (x64 or x86 on Windows x64). CMake itself
 # prints it and the output is read as UTF-8, whatever the console code page,
 # so a non-ASCII directory (a user profile in PATH, TEMP or TMP) survives;
-# the batch file reports on stderr.
+# the batch file reports on stderr. It reads no input: the batch file would
+# drain redirected input that the tool started after the bootstrap reads.
 function(jh_enter_msvc_environment vs_path arch)
   set(vcvarsall "${vs_path}/VC/Auxiliary/Build/vcvarsall.bat")
   if(NOT EXISTS "${vcvarsall}")
@@ -27,6 +28,7 @@ function(jh_enter_msvc_environment vs_path arch)
   endif()
   execute_process(COMMAND "${shell}" /d /c call "${vcvarsall}" ${vcvars_arch} 1>&2
       && "${CMAKE_COMMAND}" -E environment
+    INPUT_FILE NUL
     RESULT_VARIABLE rc OUTPUT_VARIABLE text ERROR_VARIABLE messages ENCODING UTF8)
   if(NOT rc EQUAL 0)
     string(STRIP "${messages}" messages)

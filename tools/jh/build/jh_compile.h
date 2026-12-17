@@ -99,6 +99,13 @@ hal_status_t jh_compile_managed_cmake_root(const char *root, const char *base,
 hal_status_t jh_compile_plan(const jh_compile_options_t *options,
                              jh_compile_t *compile, jh_failure_t *failure);
 
+/** Read the project model without computing a firmware build plan. Returns
+ * the owned configuration in config, which must be NULL on entry.
+ * When resolve_build is false, skips the variant and effective features. */
+hal_status_t jh_compile_config(const jh_compile_options_t *options,
+                               bool resolve_build, jb_json_tree_t **config,
+                               jh_failure_t *failure);
+
 /** Remove the selected project's managed build outputs. The artifact
  * directory retains the build lock so stale waiters cannot build in parallel
  * with later invocations. Does not resolve a compiler or start CMake. */

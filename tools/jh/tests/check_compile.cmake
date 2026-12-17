@@ -469,6 +469,110 @@ contains("${message}" "[JH-HAL-ROOT] .vscode/settings.json: jaszczurhal.root is 
 invoke(2 compile --root "${root}" --project "${work}/missing" --dry-run --json)
 string(JSON message GET "${stdout}" message)
 contains("${message}" "project directory does not exist: " "missing project")
+foreach(action IN ITEMS config-dump ota-discover)
+  invoke(2 ide ${action} --root "${root}" --json)
+  invoke(3 ide ${action} --root "${root}" --project "${work}/missing" --json)
+endforeach()
+foreach(action IN ITEMS build build-debug debug refresh-intellisense)
+  invoke(2 ide ${action} --root "${root}" --json)
+  invoke(3 ide ${action} --root "${root}" --project "${work}/missing" --json)
+  string(JSON message GET "${stdout}" message)
+  contains("${message}" "project directory does not exist: " "missing project for IDE action")
+endforeach()
+
+# The editor model does not resolve an SDK or a build interpreter. The
+# board on the ESP-IDF path supplies USB identity and the required feature.
+set(dump_project "${work}/ESP configuration")
+file(MAKE_DIRECTORY "${dump_project}/.vscode")
+file(WRITE "${dump_project}/.vscode/jaszczurhal.project.json" [=[{
+  "schemaVersion": 1,
+  "project": "ESP32-S3 config dump test",
+  "module": "esp32s3_config_dump_test",
+  "target": "esp32s3",
+  "board": "waveshare-esp32-s3-zero",
+  "espIdf": {"runner": "tools/flash.py"}
+}]=])
+set(ENV{JH_COMPONENT_PYTHON} "${work}/missing/python")
+invoke(0 ide config-dump --root "${root}" --project "${dump_project}" --json)
+unset(ENV{JH_COMPONENT_PYTHON})
+text_at("esp-idf" "ESP editor toolchain" toolchain)
+text_at("registry:esp32s3.build.provider" "ESP provider" _sources espIdf)
+text_at("jh" "ESP default builder" espIdf builder)
+text_at("tools/flash.py" "ESP configured runner" espIdf runner)
+text_at("registry:esp32s3.boards.waveshare-esp32-s3-zero.programming.usb"
+  "ESP identity source" _sources identity)
+json_equals("${stdout}" [=[{"enabled":true,"usbVid":12346,"usbPid":4097}]=] "ESP identity" identity)
+json_equals("${stdout}" "[]" "ESP requested features" featureResolution requestedFeatures)
+json_equals("${stdout}" [=[["HAL_ENABLE_FREERTOS"]]=] "ESP required features"
+  featureResolution resolvedFeatures)
+json_equals("${stdout}" [=[{"HAL_ENABLE_FREERTOS":["target:esp32s3:requiredFeatures[0]"]}]=]
+  "ESP feature provenance" featureResolution provenance)
+
+invoke(0 ide config-dump --root "${root}" --project "${dump_project}")
+contains("${stdout}" "toolchain: esp-idf" "human project model")
+contains("${stdout}" "registry:esp32s3.build.provider" "human model provenance")
+lacks("${stdout}" "_sources:" "human model omits internal metadata")
+
+invoke(0 ide resolve-selection --root "${root}" --project "${dump_project}"
+  --target esp32s3 --json)
+status(HAL_OK)
+text_at("waveshare-esp32-s3-zero" "default board of the selected target" board)
+invoke(3 ide resolve-selection --root "${root}" --project "${dump_project}"
+  --target esp32s3 --board removed-board --json)
+contains("${stderr}" "removed-board" "reject an unknown selection")
+invoke(3 ide resolve-selection --root "${root}" --project "${dump_project}"
+  --target nosuch --json)
+status(HAL_ECONFIG)
+text_at("[JH-CFG-TARGET] unknown target 'nosuch'" "unknown target in the resolver" message)
+
+set(picker "${work}/terminal picker")
+file(MAKE_DIRECTORY "${picker}/.vscode")
+file(WRITE "${picker}/.vscode/jaszczurhal.project.json" [=[{
+  "target": "rp2040", "board": "pico",
+  "targetProfiles": {"rp2350-arm": {"board": "pico2w"}}
+}]=])
+set(picker_state "${picker}/.vscode/jaszczurhal.local.json")
+set(picker_args ide select-board --root "${root}" --project "${picker}")
+function(interactive_picker input expected)
+  file(WRITE "${work}/picker-input" "${input}\n")
+  execute_process(COMMAND "${JH}" ${picker_args} --interactive
+    WORKING_DIRECTORY "${work}/cwd" INPUT_FILE "${work}/picker-input"
+    OUTPUT_VARIABLE out ERROR_VARIABLE err RESULT_VARIABLE code)
+  if(NOT code STREQUAL "${expected}")
+    message(FATAL_ERROR "Interactive board selection '${input}': expected ${expected}, got ${code}\n${out}\n${err}")
+  endif()
+  set(stderr "${err}" PARENT_SCOPE)
+endfunction()
+invoke(3 ${picker_args} --selection "nosuch:pico")
+contains("${stderr}" "unknown target 'nosuch'" "invalid picker target")
+invoke(3 ${picker_args} --selection " - Label")
+contains("${stderr}" "unknown target '-'" "picker label without a valid target")
+invoke(3 ${picker_args} --target rp2350)
+contains("${stderr}" "unknown target 'rp2350'" "incomplete RP2350 target")
+interactive_picker("rp240:pico" 3)
+contains("${stderr}" "unknown target 'rp240'" "invalid interactive target")
+if(EXISTS "${picker_state}" OR EXISTS "${picker}/.gitignore")
+  message(FATAL_ERROR "An unknown target created local settings or an ignore rule")
+endif()
+file(WRITE "${picker_state}" [=[{"uploadPort":"COM8","editorNote":"päst"}]=])
+invoke(0 ${picker_args} --selection "rp2350-arm - Raspberry Pi RP2350")
+contains("${stdout}" "board=pico2w" "target-only selection follows targetProfiles")
+file(READ "${picker_state}" local)
+json_equals("${local}" [=[{"uploadPort":"COM8","editorNote":"päst","target":"rp2350-arm"}]=]
+  "target selection keeps local settings without pinning a board")
+file(SHA256 "${picker_state}" before_picker)
+invoke(3 ${picker_args} --selection "rp2040:removed-board - Invalid")
+invoke(3 ${picker_args} --target nosuch --board pico)
+file(SHA256 "${picker_state}" after_picker)
+if(NOT before_picker STREQUAL after_picker)
+  message(FATAL_ERROR "A rejected board selection changed the local state")
+endif()
+interactive_picker("rp2040:picow" 0)
+file(READ "${picker_state}" local)
+json_equals("${local}" [=[{"uploadPort":"COM8","editorNote":"päst","target":"rp2040","board":"picow"}]=]
+  "interactive selection saved the chosen board")
+invoke(2 ide monitor --root "${root}" --project "${picker}" --baud invalid)
+contains("${stderr}" "--baud requires an integer" "editor monitor usage error")
 
 # --- Device tree: buildDir of targetProfiles and the local assembly ---
 set(dt "${work}/dt")
@@ -708,6 +812,7 @@ add_custom_command(OUTPUT ${outputs}
     -P "${CMAKE_CURRENT_LIST_DIR}/firmware.cmake"
   VERBATIM)
 add_custom_target(firmware DEPENDS ${outputs})
+add_custom_target(firmware_debug DEPENDS ${outputs})
 add_custom_target(fixture_db
   COMMAND "${CMAKE_COMMAND}" "-DOUT=${CMAKE_BINARY_DIR}"
     -P "${CMAKE_CURRENT_LIST_DIR}/database.cmake")
@@ -735,6 +840,11 @@ endif()
 foreach(name elf bin hex uf2)
   file(WRITE "${OUT}/firmware.${name}" "fixture ${name}\n")
 endforeach()
+if(DEFINED ENV{FIXTURE_CHANGE_MANIFEST})
+  file(READ "$ENV{FIXTURE_CHANGE_MANIFEST}" manifest)
+  string(JSON manifest SET "${manifest}" upload "{\"bootselVolume\":\"changed volume\"}")
+  file(WRITE "$ENV{FIXTURE_CHANGE_MANIFEST}" "${manifest}")
+endif()
 file(WRITE "${OUT}/firmware.elf.map" "fixture map\n")
 # This legacy project does not declare its extra image as a CMake OUTPUT.
 if(DEFINED ENV{FIXTURE_FACTORY_UF2})
@@ -978,6 +1088,10 @@ file(READ "${uf2_copy}/app.ota" copied)
 if(NOT copied STREQUAL "ota image\n")
   message(FATAL_ERROR "the copy is not the configured OTA image: ${copied}")
 endif()
+# Missing credentials must stop the IDE action before discovery or upload.
+invoke(3 ide upload-ota --root "${root}" --project "${cfg}"
+  --python "${python_given}")
+contains("${stderr}" "OTA password is empty" "require an explicit OTA password policy")
 file(MAKE_DIRECTORY "${cfg}/api-copies/blocked/app.ota")
 execute_process(COMMAND "${CMAKE_COMMAND}" -E env "JH_EXECUTABLE=${jh_seen}"
   "JH_EXECUTABLE_ROOT=${root}" "${JH_COMPILE_COPIES}"
@@ -1277,7 +1391,44 @@ if(NOT EXISTS "${cfg_tree}/db-target-ran")
 endif()
 require_published("compile database target")
 
+set(ide_args ide refresh-intellisense --root "${root}" --project "${cfg}"
+  --python "${python_given}")
+set(cpp_properties "${cfg}/.vscode/c_cpp_properties.json")
+invoke(0 ${ide_args} --json)
+status(HAL_OK)
+text_at("${published_database}" "IDE compile database" compileDatabase)
+file(READ "${cpp_properties}" cpp)
+string(JSON cpp_version GET "${cpp}" version)
+string(JSON db GET "${cpp}" configurations 0 compileCommands)
+slashed(db "${db}")
+string(JSON mode GET "${cpp}" configurations 0 intelliSenseMode)
+string(JSON module GET "${cpp}" configurations 0 name)
+if(NOT cpp_version EQUAL 4 OR NOT db STREQUAL published_database OR
+   NOT module STREQUAL "app" OR NOT mode STREQUAL "gcc-arm" OR
+   cpp MATCHES "configurationProvider")
+  message(FATAL_ERROR "Unexpected IntelliSense configuration: ${cpp}")
+endif()
+file(SHA256 "${cpp_properties}" good_cpp)
+foreach(action IN ITEMS build build-debug debug)
+  invoke(0 ide ${action} --root "${root}" --project "${cfg}"
+    --python "${python_given}" --json)
+  status(HAL_OK)
+  string(JSON debug GET "${stdout}" plan debug)
+  if((action STREQUAL "build" AND debug) OR
+     (NOT action STREQUAL "build" AND NOT debug))
+    message(FATAL_ERROR "Unexpected debug selection for the IDE action ${action}")
+  endif()
+endforeach()
+file(SHA256 "${cpp_properties}" after_build_cpp)
+if(NOT after_build_cpp STREQUAL good_cpp)
+  message(FATAL_ERROR "A build changed the IntelliSense configuration")
+endif()
 file(WRITE "${raw_database}" "{}\n")
+invoke(1 ${ide_args})
+file(SHA256 "${cpp_properties}" kept_cpp)
+if(NOT kept_cpp STREQUAL good_cpp)
+  message(FATAL_ERROR "A failed refresh changed the IntelliSense configuration")
+endif()
 invoke(1 ${cfg_args} --compile-db --json)
 string(JSON message GET "${stdout}" message)
 contains("${message}" "compile database root must be an array" "invalid compile database")
@@ -1358,7 +1509,8 @@ file(WRITE "${cfg}/.vscode/jaszczurhal.project.json" "${cfg_manifest}")
 # then the section of a region that did not overflow.
 file(REMOVE "${cfg_tree}/firmware.elf")
 set(ENV{FIXTURE_OVERFLOW} 1)
-invoke(5 ${cfg_args} --json)
+invoke(5 ide build --root "${root}" --project "${cfg}"
+  --python "${python_given}" --json)
 unset(ENV{FIXTURE_OVERFLOW})
 string(JSON message GET "${stdout}" message)
 contains("${message}" "CMake build failed with exit code " "build failure")
@@ -1442,7 +1594,7 @@ if(JH_COMPILE_LOCK)
     "A build did not wait for a project clean" ${cfg_args} --configure-only)
   lock_waits(shared "${cfg}" "waiting for project lock"
     "A project clean did not wait for a build"
-    project clean --root "${root}" --project "${cfg}")
+    ide clean --root "${root}" --project "${cfg}")
   if(EXISTS "${cfg_tree}/CMakeCache.txt")
     message(FATAL_ERROR "The project clean kept the CMake tree after its wait")
   endif()
@@ -1642,5 +1794,39 @@ if(EXISTS "${project}/.build/firmware.elf" OR
    EXISTS "${project}/cmake-cache/rp2040/pico" OR
    NOT EXISTS "${project}/.build/.jh-build.lock")
   message(FATAL_ERROR "Clean did not withdraw both managed outputs under a stable build lock")
+endif()
+
+# The fake firmware is deliberately invalid UF2. No BOOTSEL volume is
+# opened, and a configuration change stops the transfer before file validation.
+write_configure_project("${CMAKE_COMMAND}" "\${buildDir}/cmake")
+set(uf2_args ide upload-uf2 --root "${root}" --project "${cfg}"
+  --python "${python_given}")
+invoke(6 ${uf2_args})
+contains("${stderr}" "UF2" "reject the fixture image before device access")
+file(REMOVE "${cfg_tree}/firmware.elf")
+set(ENV{FIXTURE_CHANGE_MANIFEST} "${cfg}/.vscode/jaszczurhal.project.json")
+invoke(4 ${uf2_args})
+unset(ENV{FIXTURE_CHANGE_MANIFEST})
+contains("${stderr}" "project configuration changed before upload" "stop a changed selection")
+if(CMAKE_HOST_WIN32)
+  # A py-only installation, a configured interpreter, then a launcher
+  # unable to locate Python 3. Inspect the value CMake actually received.
+  write_configure_project("${CMAKE_COMMAND}" "\${buildDir}/cmake")
+  set(saved_path "$ENV{PATH}")
+  file(COPY_FILE "${JH_COMPILE_COPIES}" "${work}/bin/py.exe")
+  set(ENV{PATH} "${work}/bin;${saved_path}")
+  set(ENV{JH_TEST_PY_LAUNCHER} "${python}")
+  set(editor_build ide build --root "${root}" --project "${cfg}")
+  invoke(0 ${editor_build})
+  seen(Python3_EXECUTABLE "${python}")
+  file(WRITE "${work}/bin/python.exe" "")
+  set(ENV{JH_COMPONENT_PYTHON} "${work}/bin/python.exe")
+  invoke(0 ${editor_build})
+  seen(Python3_EXECUTABLE "${work}/bin/python.exe")
+  unset(ENV{JH_COMPONENT_PYTHON})
+  unset(ENV{JH_TEST_PY_LAUNCHER})
+  invoke(0 ${editor_build})
+  seen(Python3_EXECUTABLE "${work}/bin/python.exe")
+  set(ENV{PATH} "${saved_path}")
 endif()
 file(REMOVE_RECURSE "${JH_WORK}")

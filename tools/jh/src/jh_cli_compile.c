@@ -3,10 +3,15 @@
 #if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
 #define _POSIX_C_SOURCE 200809L
 #endif
+#include "jh_cli_ide_upload.h"
 #include "jh_cli_internal.h"
 #include "jh_compile.h"
+#include "jh_esp_internal.h"
+#include "jh_host_tools.h"
 #include "jh_process_support.h"
+#include "jh_python_repr.h"
 #include <jb/filesystem.h>
+#include <stdlib.h>
 #include <string.h>
 #ifdef _WIN32
 #include <windows.h>
@@ -51,22 +56,11 @@ static bool same_path(const char *a, const char *b) {
 #endif
 }
 
-static const char *environment(jh_cli_t *ctx, const char *name) {
-  jb_string_t value = {0};
-  bool found = false;
-  const char *result = "";
-  if (jh_cli_ok(ctx, jb_string_init(&value, jb_heap_allocator())) &&
-      jh_cli_ok(ctx, jh_process_environment(name, &value, &found)) && found)
-    result = jh_cli_text(ctx, JH_PARTS(jh_string_span(&value)));
-  jb_string_destroy(&value);
-  return result;
-}
-
 /* The jh the configure verifies: JH_EXECUTABLE when it names a file of this
  * checkout (JH_EXECUTABLE_ROOT empty or this checkout), else this program. */
 const char *jh_cli_executable(jh_cli_t *ctx, const char *root) {
-  const char *given = environment(ctx, "JH_EXECUTABLE");
-  const char *given_root = environment(ctx, "JH_EXECUTABLE_ROOT");
+  const char *given = jh_host_env(ctx, "JH_EXECUTABLE");
+  const char *given_root = jh_host_env(ctx, "JH_EXECUTABLE_ROOT");
   jb_fs_info_t info = {0};
   if (given[0] != '\0' && jb_fs_status(given, true, &info) == HAL_OK &&
       info.kind == JB_FS_REGULAR &&
@@ -77,16 +71,197 @@ const char *jh_cli_executable(jh_cli_t *ctx, const char *root) {
   return self_path(ctx);
 }
 
+static void publish_intellisense(jh_cli_t *ctx, jb_json_tree_view_t config,
+                                 jb_json_tree_view_t plan) {
+  jb_json_span_t database = {0}, module = {0}, project = {0}, toolchain = {0};
+  if (!jh_cli_require(
+          ctx,
+          jh_json_string(jh_json_field(plan, "compileDatabase"), &database) &&
+                  jh_json_string(jh_json_field(config, "module"), &module) &&
+                  jh_json_string(jh_json_field(config, "_projectDir"),
+                                 &project) &&
+                  jh_json_string(jh_json_field(config, "toolchain"), &toolchain)
+              ? HAL_OK
+              : HAL_ECONFIG,
+          1, "build did not publish an IntelliSense database"))
+    return;
+  const char *path = jh_cli_path(ctx, ".vscode/c_cpp_properties.json",
+                                 jh_cli_text(ctx, JH_PARTS(project)), false);
+  if (ctx->failure.status != HAL_OK)
+    return;
+  jh_esp_t writer = {.failure = &ctx->failure};
+  esp_json_t json;
+  if (esp_json_begin(&writer, &json)) {
+    esp_json_array(&json, "configurations");
+    esp_json_object(&json, NULL);
+    esp_json_string(&json, "name", module);
+    esp_json_string(&json, "compileCommands", database);
+    esp_json_string(&json, "compilerPath", jh_span(""));
+    esp_json_string(&json, "cStandard", jh_span("c11"));
+    esp_json_string(&json, "cppStandard", jh_span("gnu++17"));
+    if (jh_span_equal(toolchain, jh_span("cmake")))
+      esp_json_string(&json, "intelliSenseMode", jh_span("gcc-arm"));
+    esp_json_object_end(&json);
+    esp_json_array_end(&json);
+    esp_json_u64(&json, "version", 4);
+  }
+  esp_json_end(&json);
+  bool changed = false;
+  if (jh_cli_ok(ctx, json.status) &&
+      jh_cli_ok(ctx, jh_append(&json.text, "\n"))) {
+    if (!jh_cli_ok(ctx, jh_write_generated(path, jh_string_span(&json.text),
+                                           &changed, &ctx->failure)))
+      ctx->failure.exit_code = 1;
+    else if (ctx->json) {
+      jh_result_begin(ctx, 6 * (database.length + strlen(path)) + 256, 8);
+      jh_result_text(ctx, "command", "ide.refresh-intellisense");
+      jh_result_text(ctx, "status", "HAL_OK");
+      jh_result_string(ctx, "compileDatabase", database);
+      jh_result_text(ctx, "output", path);
+      jh_result_boolean(ctx, "changed", changed);
+      (void)jh_result_finish(ctx);
+    } else
+      (void)jh_cli_stdout(
+          ctx, jh_cli_join(ctx, JH_PARTS(jh_span("Compile database: "),
+                                         database, jh_span("\nWrote "),
+                                         jh_span(path), jh_span("\n"))));
+  }
+  jb_string_destroy(&json.text);
+}
+
+typedef struct {
+  jb_json_span_t name;
+  jb_json_tree_view_t value;
+} config_member_t;
+
+static int config_name_order(const void *left, const void *right) {
+  const config_member_t *a = left, *b = right;
+  return jh_span_compare(a->name, b->name);
+}
+
+static void print_config(jh_cli_t *ctx, jb_json_tree_view_t config) {
+  const jb_json_tree_format_t format = {16 * 1024 * 1024, ctx->json ? 2 : 0,
+                                        true, false};
+  jb_string_t text = {0};
+  size_t written = 0;
+  if (!jh_cli_ok(ctx, jb_string_init(&text, jb_heap_allocator())))
+    return;
+  if (ctx->json) {
+    if (jh_cli_ok(ctx, jb_json_tree_format(config, &format, jh_string_sink,
+                                           &text, &written)) &&
+        jh_cli_ok(ctx, jh_append(&text, "\n")))
+      (void)jh_cli_stdout(ctx, jh_string_span(&text));
+    jb_string_destroy(&text);
+    return;
+  }
+  jb_vector_t members = {0};
+  const size_t count = jh_json_count(config);
+  if (jh_cli_ok(ctx, jb_vector_init(&members, sizeof(config_member_t),
+                                    jb_heap_allocator())) &&
+      jh_cli_ok(ctx, jb_vector_resize(&members, count))) {
+    for (size_t i = 0; i < count; ++i) {
+      config_member_t *member = jb_vector_at(&members, i);
+      member->value = jh_json_item(config, i);
+      (void)jb_json_tree_key(member->value, &member->name);
+    }
+    if (count > 1)
+      qsort(jb_vector_data(&members), count, sizeof(config_member_t),
+            config_name_order);
+    const jb_json_tree_view_t sources = jh_json_field(config, "_sources");
+    for (size_t i = 0; i < count && ctx->failure.status == HAL_OK; ++i) {
+      const config_member_t *member = jb_vector_const_at(&members, i);
+      if (member->name.length && member->name.data[0] == '_')
+        continue;
+      jb_string_clear(&text);
+      hal_status_t status = HAL_OK;
+      jh_put_span(&text, &status, member->name);
+      jh_put(&text, &status, ": ");
+      const jb_json_type_t type = jh_json_type(member->value);
+      jb_json_span_t scalar = {0};
+      if (status == HAL_OK && jh_json_string(member->value, &scalar))
+        jh_put_span(&text, &status, scalar);
+      else if (status == HAL_OK &&
+               (type == JB_JSON_ARRAY || type == JB_JSON_OBJECT))
+        status = jb_json_tree_format(member->value, &format, jh_string_sink,
+                                     &text, &written);
+      else if (status == HAL_OK)
+        status = jh_python_repr_json_append(&text, member->value);
+      jb_json_tree_view_t origin = {0};
+      jb_json_span_t source = {0};
+      if (jb_json_tree_find(sources, member->name, &origin) == HAL_OK &&
+          jh_json_string(origin, &source) && source.length) {
+        jh_put(&text, &status, "  (");
+        jh_put_span(&text, &status, source);
+        jh_put(&text, &status, ")");
+      }
+      jh_put(&text, &status, "\n");
+      if (jh_cli_ok(ctx, status))
+        (void)jh_cli_stdout(ctx, jh_string_span(&text));
+    }
+  }
+  jb_vector_destroy(&members);
+  jb_string_destroy(&text);
+}
+
+static void print_selection(jh_cli_t *ctx, jb_json_tree_view_t config) {
+  jh_result_begin(ctx, jh_cli_list_bytes(&ctx->strings) + 1024, 8);
+  jh_result_text(ctx, "command", "ide.resolve-selection");
+  jh_result_text(ctx, "status", "HAL_OK");
+  const char *keys[] = {"target", "board", "assembly"};
+  for (size_t i = 0; i < COUNTOF(keys); ++i) {
+    const jb_json_tree_view_t value = jh_json_field(config, keys[i]);
+    if (value.tree == NULL)
+      jh_result_null(ctx, keys[i]);
+    else
+      jh_result_tree(ctx, keys[i], value);
+  }
+  (void)jh_result_finish(ctx);
+}
+
+bool jh_cli_run_build(jh_cli_t *ctx, const jh_compile_options_t *options,
+                      jh_compile_t *compile) {
+  if (jh_cli_ok(ctx, jh_compile_build(options, compile, &ctx->failure)))
+    return true;
+  const int code = ctx->failure.exit_code;
+  if (strcmp(ctx->command->first, "ide") == 0 && code != 8 && code != 130 &&
+      !(options->compile_db && code == 1)) {
+    jb_json_tree_view_t plan = {0};
+    jb_json_span_t toolchain = {0};
+    (void)jb_json_tree_root(compile->plan, &plan);
+    const bool esp =
+        jh_json_string(jh_json_field(plan, "toolchain"), &toolchain) &&
+        jh_span_equal(toolchain, jh_span("esp-idf"));
+    /* VS Code reports ESP runner setup failures as build errors. */
+    ctx->failure.exit_code = code == 2 && !esp ? 3 : 5;
+  }
+  return false;
+}
+
 int jh_cli_compile(jh_cli_t *ctx) {
   const jh_arguments_t *a = &ctx->args;
   const bool dry_run = a->present[opt_dry_run];
   const bool configure = a->present[opt_configure_only];
-  const bool compile_db = a->present[opt_compile_db];
+  const bool refresh =
+      strcmp(ctx->command->name, "ide.refresh-intellisense") == 0;
+  const bool compile_db = a->present[opt_compile_db] || refresh;
   const bool neutral_identity = a->present[opt_neutral_identity];
-  const bool debug = a->present[opt_debug];
+  const bool debug = a->present[opt_debug] ||
+                     strcmp(ctx->command->name, "ide.build-debug") == 0;
   const bool uf2_copy = a->present[opt_uf2_copy];
   const bool ota_copy = a->present[opt_ota_copy];
-  const bool clean = strcmp(ctx->command->name, "project.clean") == 0;
+  const bool clean = strcmp(ctx->command->name, "project.clean") == 0 ||
+                     strcmp(ctx->command->name, "ide.clean") == 0;
+  const bool editor_build = strcmp(ctx->command->first, "ide") == 0 && !clean;
+  const bool dump = strcmp(ctx->command->name, "ide.config-dump") == 0;
+  const bool discover = strcmp(ctx->command->name, "ide.ota-discover") == 0;
+  const bool selection =
+      strcmp(ctx->command->name, "ide.resolve-selection") == 0;
+  const bool monitor = strcmp(ctx->command->name, "ide.monitor") == 0 ||
+                       strcmp(ctx->command->name, "ide.monitor-probe") == 0 ||
+                       strcmp(ctx->command->name, "ide.monitor-any") == 0;
+  const bool list_ports = strcmp(ctx->command->name, "ide.list-ports") == 0;
+  const bool model_only =
+      dump || discover || selection || monitor || list_ports;
   const bool incompatible =
       (compile_db && (configure || debug || neutral_identity)) ||
       (neutral_identity && debug) ||
@@ -94,9 +269,9 @@ int jh_cli_compile(jh_cli_t *ctx) {
   if (!jh_cli_value(ctx, opt_root,
                     clean ? "project clean requires --root"
                           : "compile requires --root") ||
-      !jh_cli_value(ctx, opt_project,
-                    clean ? "project clean requires --project"
-                          : "compile requires --project") ||
+      (!list_ports && !jh_cli_value(ctx, opt_project,
+                                    clean ? "project clean requires --project"
+                                          : "compile requires --project")) ||
       !jh_cli_require(
           ctx, dry_run && configure ? HAL_EINVAL : HAL_OK, 2,
           "compile takes --dry-run or --configure-only, not both") ||
@@ -106,7 +281,14 @@ int jh_cli_compile(jh_cli_t *ctx) {
        !jh_cli_value(ctx, opt_uf2_copy, "--uf2-copy requires a directory")) ||
       (ota_copy &&
        !jh_cli_value(ctx, opt_ota_copy, "--ota-copy requires a directory")) ||
-      (!dry_run && !jh_cli_install_cancellation(ctx)))
+      (selection &&
+       !jh_cli_require(
+           ctx,
+           ctx->json && (*a->values[opt_target] || *a->values[opt_assembly])
+               ? HAL_OK
+               : HAL_EINVAL,
+           2, "resolve-selection requires --json and a target or assembly")) ||
+      (!dry_run && !model_only && !jh_cli_install_cancellation(ctx)))
     return 0;
   const char *root = jh_cli_checkout(ctx);
   if (ctx->failure.status != HAL_OK)
@@ -122,10 +304,20 @@ int jh_cli_compile(jh_cli_t *ctx) {
   options.port = a->values[opt_port];
   options.bootsel_volume = a->values[opt_bootsel_volume];
   options.python = a->values[opt_python];
+#ifdef _WIN32
+  /* The CMD launcher sets JH_COMPONENT_PYTHON for explicit and managed
+   * interpreters. Try py -3 before falling back to python on PATH. */
+  if (editor_build && !model_only && !*options.python &&
+      !*jh_host_env(ctx, "JH_COMPONENT_PYTHON")) {
+    const char *python = jh_windows_py3(ctx, jh_host_program(ctx, "py"));
+    if (python)
+      options.python = python;
+  }
+#endif
   options.jh = jh_cli_executable(ctx, root);
   options.verbose = a->present[opt_verbose];
   options.debug = debug;
-  options.manifest_only = a->present[opt_manifest_only];
+  options.manifest_only = a->present[opt_manifest_only] || selection;
   options.compile_db = compile_db;
   options.neutral_identity = neutral_identity;
   options.uf2_copy = a->values[opt_uf2_copy];
@@ -135,6 +327,38 @@ int jh_cli_compile(jh_cli_t *ctx) {
   options.canceled = dry_run ? NULL : jh_cli_canceled;
   if (ctx->failure.status != HAL_OK)
     return 0;
+  if (strcmp(ctx->command->name, "ide.upload-uf2") == 0 ||
+      strcmp(ctx->command->name, "ide.upload-ota") == 0) {
+    jh_cli_ide_upload(ctx, &options,
+                      strcmp(ctx->command->name, "ide.upload-ota") == 0);
+    return 0;
+  }
+  if (model_only) {
+    if (list_ports && !*options.project) {
+      jh_cli_ide_list_ports(ctx, (jb_json_tree_view_t){0});
+      return 0;
+    }
+    jb_json_tree_t *config = NULL;
+    if (jh_cli_ok(ctx, jh_compile_config(&options, !selection && !list_ports,
+                                         &config, &ctx->failure))) {
+      jb_json_tree_view_t view = {0};
+      if (jh_cli_ok(ctx, jb_json_tree_root(config, &view))) {
+        if (dump)
+          print_config(ctx, view);
+        else if (discover)
+          jh_cli_ide_ota_discover(ctx, view);
+        else if (monitor)
+          jh_cli_ide_monitor(ctx, view);
+        else if (list_ports)
+          jh_cli_ide_list_ports(ctx, view);
+        else
+          print_selection(ctx, view);
+      }
+    } else if (ctx->failure.exit_code == 2)
+      ctx->failure.exit_code = 3;
+    jb_json_tree_destroy(config);
+    return 0;
+  }
   if (clean) {
     if (jh_cli_ok(ctx, jh_compile_clean(&options, &ctx->failure)) &&
         ctx->json) {
@@ -147,16 +371,22 @@ int jh_cli_compile(jh_cli_t *ctx) {
   }
   jh_compile_t compile;
   jh_compile_init(&compile);
-  if (!jh_cli_ok(ctx, jh_compile_plan(&options, &compile, &ctx->failure)) ||
-      (configure && !jh_cli_ok(ctx, jh_compile_configure(&options, &compile,
-                                                         &ctx->failure))) ||
-      (!dry_run && !configure &&
-       !jh_cli_ok(ctx, jh_compile_build(&options, &compile, &ctx->failure))))
+  if (!jh_cli_ok(ctx, jh_compile_plan(&options, &compile, &ctx->failure))) {
+    if (editor_build && ctx->failure.exit_code == 2)
+      ctx->failure.exit_code = 3;
+    goto done;
+  }
+  if (configure &&
+      !jh_cli_ok(ctx, jh_compile_configure(&options, &compile, &ctx->failure)))
+    goto done;
+  if (!dry_run && !configure && !jh_cli_run_build(ctx, &options, &compile))
     goto done;
   jb_json_tree_view_t config = {0}, plan = {0};
   (void)jb_json_tree_root(compile.config, &config);
   (void)jb_json_tree_root(compile.plan, &plan);
-  if (ctx->json) {
+  if (refresh) {
+    publish_intellisense(ctx, config, plan);
+  } else if (ctx->json) {
     /* Room for the paths of the copies. */
     const size_t copy = (compile.uf2 != NULL ? 2 * strlen(compile.uf2) : 0) +
                         (compile.ota != NULL ? 2 * strlen(compile.ota) : 0);
