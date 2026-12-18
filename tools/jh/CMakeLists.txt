@@ -579,9 +579,10 @@ if(BUILD_TESTING)
       find_program(_jh_valgrind_program NAMES valgrind REQUIRED)
       set(_jh_valgrind "${_jh_valgrind_program}")
       # Valgrind repeats startup for each CLI invocation. The feature suite
-      # took 1167 s locally; leave room for slower CI hosts.
+      # took 1167 s locally; leave room for slower CI hosts. The editor
+      # workflow ran past its native limit of 600 s.
       set_tests_properties(jh_cli jh_features jh_boards jh_library jh_compile jh_esp_contract jh_schema_compat
-        jh_device_defaults PROPERTIES TIMEOUT 3600)
+        jh_device_defaults jh_ide_workflow jh_ide_tools jh_ide_create_example PROPERTIES TIMEOUT 3600)
       # The complete hardware suite, including a 2048-node tree, took 1109 s
       # under Debug Memcheck. Leave room for slower CI hosts.
       set_tests_properties(jh_hardware PROPERTIES TIMEOUT 2400)

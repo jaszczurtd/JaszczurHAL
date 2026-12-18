@@ -257,15 +257,12 @@ function(jh_prune_results variant_dir current_key)
   endforeach()
 endfunction()
 
-# jh_platform_checks(<cache> <checks variable> <packages variable>): the
-# platform checks of a configured cache as set() commands for `cmake -C`, and
-# the SHA-256 of the packages it found. Platform checks are the results that
-# the check_* modules, try_compile and try_run cache, recognized by their
-# cache help text. Package searches, pkg-config results and paths are not
-# checks; FIND_PACKAGE_MESSAGE_DETAILS_* name every package found.
-function(jh_platform_checks cache checks_out packages_out)
-  file(READ "${cache}" text)
-  # Separators and brackets of values must not split the list of lines.
+# jh_read_lines(<file> <variable>): the lines of a text file as a list. A
+# list splits at semicolons and joins the elements between square brackets,
+# so the lines carry ASCII 1, 2 and 3 in their place; jh_list_text(<variable>)
+# puts them back.
+function(jh_read_lines file out)
+  file(READ "${file}" text)
   string(ASCII 1 semicolon)
   string(ASCII 2 open)
   string(ASCII 3 close)
@@ -274,6 +271,27 @@ function(jh_platform_checks cache checks_out packages_out)
   string(REPLACE "]" "${close}" text "${text}")
   string(REPLACE "\r" "" text "${text}")
   string(REPLACE "\n" ";" lines "${text}")
+  set(${out} "${lines}" PARENT_SCOPE)
+endfunction()
+
+function(jh_list_text variable)
+  string(ASCII 1 semicolon)
+  string(ASCII 2 open)
+  string(ASCII 3 close)
+  string(REPLACE "${semicolon}" ";" text "${${variable}}")
+  string(REPLACE "${open}" "[" text "${text}")
+  string(REPLACE "${close}" "]" text "${text}")
+  set(${variable} "${text}" PARENT_SCOPE)
+endfunction()
+
+# jh_platform_checks(<cache> <checks variable> <packages variable>): the
+# platform checks of a configured cache as set() commands for `cmake -C`, and
+# the SHA-256 of the packages it found. Platform checks are the results that
+# the check_* modules, try_compile and try_run cache, recognized by their
+# cache help text. Package searches, pkg-config results and paths are not
+# checks; FIND_PACKAGE_MESSAGE_DETAILS_* name every package found.
+function(jh_platform_checks cache checks_out packages_out)
+  jh_read_lines("${cache}" lines)
   set(help "")
   set(checks "")
   set(packages "")
@@ -289,7 +307,7 @@ function(jh_platform_checks cache checks_out packages_out)
       set(value "${CMAKE_MATCH_2}")
       if(name MATCHES "^FIND_PACKAGE_MESSAGE_DETAILS_")
         string(APPEND packages "${name}=${value}\n")
-      elseif(help MATCHES "^(Have |Test |CHECK_TYPE_SIZE: |curl test$|Result of TRY_COMPILE$|Result of try_run\\(\\)$|_FILE_OFFSET_BITS macro needed )")
+      elseif(help MATCHES "^(Have |Test |CHECK_TYPE_SIZE: |curl test$|Result of TRY_COMPILE$|Result of (TRY_RUN|try_run\\(\\))$|_FILE_OFFSET_BITS macro needed )")
         set(quoted "")
         foreach(part value help)
           string(REPLACE "\\" "\\\\" escaped "${${part}}")
@@ -303,11 +321,8 @@ function(jh_platform_checks cache checks_out packages_out)
     endif()
     set(help "")
   endforeach()
-  foreach(variable checks packages)
-    string(REPLACE "${semicolon}" ";" ${variable} "${${variable}}")
-    string(REPLACE "${open}" "[" ${variable} "${${variable}}")
-    string(REPLACE "${close}" "]" ${variable} "${${variable}}")
-  endforeach()
+  jh_list_text(checks)
+  jh_list_text(packages)
   string(SHA256 packages "${packages}")
   set(${checks_out} "${checks}" PARENT_SCOPE)
   set(${packages_out} "${packages}" PARENT_SCOPE)
@@ -319,26 +334,33 @@ endfunction()
 # API reports, named without the hash of their content. The build files of
 # the generator are left out: they also list the CMake files the configure
 # read, fewer with recorded checks, while the file API describes the targets.
-# jh_reply_digest(<file> <variable>): the SHA-256 of a CMake File API reply
-# without what can change between two configures of the same project. On
-# Windows, CMake lists the dependencies of a target in a varying order, and
-# the backtrace graph follows that order. Backtraces only point at CMake
-# lines, so they are left out. The codemodel names each target reply by a
-# hash of its content.
-function(jh_reply_digest file out)
+# jh_reply_digest(<file> <digest variable> <id variable>): the SHA-256 of a
+# CMake File API reply without what can change between two configures of the
+# same project, and the id of the target it describes, if any. On Windows,
+# CMake lists the dependencies of a target (and, since CMake 4, its order
+# dependencies) in a varying order, and the backtrace graph follows that
+# order. Backtraces only point at CMake lines, so they are left out. The
+# codemodel names each target reply by a hash of its content.
+function(jh_reply_digest file out id_out)
   file(READ "${file}" json)
-  string(JSON count ERROR_VARIABLE error LENGTH "${json}" dependencies)
-  if(NOT error AND count GREATER 0)
-    set(ids "")
-    math(EXPR last "${count} - 1")
-    foreach(index RANGE ${last})
-      string(JSON id GET "${json}" dependencies ${index} id)
-      list(APPEND ids "\"${id}\"")
-    endforeach()
-    list(SORT ids)
-    string(JOIN "," ids ${ids})
-    string(JSON json SET "${json}" dependencies "[${ids}]")
+  string(JSON target_id ERROR_VARIABLE error GET "${json}" id)
+  if(error)
+    set(target_id "")
   endif()
+  foreach(key dependencies orderDependencies)
+    string(JSON count ERROR_VARIABLE error LENGTH "${json}" ${key})
+    if(NOT error AND count GREATER 0)
+      set(ids "")
+      math(EXPR last "${count} - 1")
+      foreach(index RANGE ${last})
+        string(JSON id GET "${json}" ${key} ${index} id)
+        list(APPEND ids "\"${id}\"")
+      endforeach()
+      list(SORT ids)
+      string(JOIN "," ids ${ids})
+      string(JSON json SET "${json}" ${key} "[${ids}]")
+    endif()
+  endforeach()
   string(JSON trimmed ERROR_VARIABLE error REMOVE "${json}" backtraceGraph)
   if(NOT error)
     set(json "${trimmed}")
@@ -348,6 +370,7 @@ function(jh_reply_digest file out)
   string(REGEX REPLACE "-[0-9a-f]+\\.json\"" ".json\"" json "${json}")
   string(SHA256 digest "${json}")
   set(${out} "${digest}" PARENT_SCOPE)
+  set(${id_out} "${target_id}" PARENT_SCOPE)
 endfunction()
 
 function(jh_configure_outputs out)
@@ -361,7 +384,12 @@ function(jh_configure_outputs out)
     set(name "${path}")
     if(path MATCHES "^\\.cmake/api/v1/reply/(.+)-[0-9a-f]+\\.json$")
       set(name "reply/${CMAKE_MATCH_1}")
-      jh_reply_digest("${work}/${path}" sha)
+      jh_reply_digest("${work}/${path}" sha id)
+      # Each directory of a Visual Studio build has its own ALL_BUILD: the
+      # target id names the directory.
+      if(NOT id STREQUAL "")
+        string(APPEND name "/${id}")
+      endif()
     else()
       file(SHA256 "${work}/${path}" sha)
     endif()
@@ -375,9 +403,9 @@ endfunction()
 function(jh_changed_checks old new names out)
   set(old_lines "")
   if(NOT old STREQUAL "")
-    file(STRINGS "${old}" old_lines)
+    jh_read_lines("${old}" old_lines)
   endif()
-  file(STRINGS "${new}" new_lines)
+  jh_read_lines("${new}" new_lines)
   set(added ${new_lines})
   set(removed ${old_lines})
   if(old_lines)
@@ -1233,10 +1261,17 @@ if(NOT reusable)
   if(NOT reusable)
     jh_fail("The published ${exe} does not match its manifest")
   endif()
-  # The published executable needs nothing from the work tree. A file the
-  # compiler still holds open on Windows stays until the next rebuild.
-  execute_process(COMMAND "${CMAKE_COMMAND}" -E rm -rf "${work}"
-    RESULT_VARIABLE ignored OUTPUT_QUIET ERROR_QUIET)
+  # The published executable needs nothing from the work tree. On Windows, a
+  # scanner briefly holds the executable that just ran, so the removal
+  # repeats for a while; a file held longer stays until the next rebuild.
+  foreach(attempt RANGE 1 20)
+    execute_process(COMMAND "${CMAKE_COMMAND}" -E rm -rf "${work}"
+      RESULT_VARIABLE ignored OUTPUT_QUIET ERROR_QUIET)
+    if(NOT EXISTS "${work}")
+      break()
+    endif()
+    execute_process(COMMAND "${CMAKE_COMMAND}" -E sleep 0.5)
+  endforeach()
   set(published_now TRUE)
 endif()
 file(LOCK "${key_dir}/lock" RELEASE)

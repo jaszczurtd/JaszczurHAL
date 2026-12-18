@@ -35,9 +35,12 @@ file(REMOVE_RECURSE "${copy}/tools/jh/.build")
 # A configure output that reads a check before the check runs, as libarchive's
 # config.h reads HAVE_FSETXATTR, which only curl checks: a record that kept
 # the check would give it a value the fresh configure did not see. Like a
-# config.h, the output names the check.
+# config.h, the output names the check. A cache entry also reads it early: the
+# entries of the cache reply form one bracketed JSON array, and only the line
+# that names the probe may drop a check.
 file(APPEND "${copy}/tools/jh/CMakeLists.txt" [=[
 file(WRITE "${CMAKE_BINARY_DIR}/bootstrap_probe.h" "#define JH_BOOTSTRAP_PROBE \"${JH_BOOTSTRAP_PROBE}\"\n")
+set(JH_BOOTSTRAP_PROBE_READ "JH_BOOTSTRAP_PROBE=${JH_BOOTSTRAP_PROBE}" CACHE INTERNAL "The probe before its check")
 include(CheckSymbolExists)
 check_symbol_exists(printf stdio.h JH_BOOTSTRAP_PROBE)
 ]=])

@@ -1800,10 +1800,15 @@ rm -f -- "$JH_TEST_HANG_LOG"
 "$1" example build --root "$2" --target rp2040 --jobs 1 &
 parent=$!
 trap 'kill -KILL "$parent" 2>/dev/null || true' EXIT
-for i in {1..300}; do
+# Under Valgrind the runner takes far longer to start the child.
+for i in {1..2400}; do
     test ! -s "$JH_TEST_HANG_LOG" || break
     sleep 0.05
 done
+if ! test -s "$JH_TEST_HANG_LOG"; then
+    echo 'the example runner did not start the child' >&2
+    exit 1
+fi
 child=$(cat "$JH_TEST_HANG_LOG")
 kill -INT "$parent"
 status=0
@@ -1818,7 +1823,7 @@ test "$status" = 130
 ]=])
   execute_process(COMMAND bash "${JH_WORK}/interrupt.sh"
       "${JH}" "${dispatcher_hal}" "${hanging_jh}" "${JH_WORK}/hanging-jh.log"
-    RESULT_VARIABLE interrupted ERROR_VARIABLE diagnostic TIMEOUT 45)
+    RESULT_VARIABLE interrupted ERROR_VARIABLE diagnostic TIMEOUT 240)
   if(NOT interrupted STREQUAL "0")
     message(FATAL_ERROR "The example runner did not stop a hanging child: ${diagnostic}")
   endif()
