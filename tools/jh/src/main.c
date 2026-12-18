@@ -881,7 +881,7 @@ static const char workflow_usage[] =
     " [--jobs <count>] [--compiler-cache]\n"
     "       jh compiler-cache --root <path> --name <label> [--json]\n"
     "       jh tidy files --root <path> --build-dir <path> --profile "
-    "host|stm32 [--output <path>]\n"
+    "host|mock|stm32|tools [--output <path>]\n"
     "       jh ram check --file <ELF> --nm <path> --objdump <path> "
     "[--atomic-helpers none|wide|all]\n"
     "       jh sbom --root <path> [--check | --output <path>]\n"

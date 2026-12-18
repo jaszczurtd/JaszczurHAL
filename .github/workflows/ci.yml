@@ -651,7 +651,7 @@ jobs:
         stages:
           - sanitizer-fuzz
           - memcheck
-          - cppcheck,clang-tidy,cpd
+          - cppcheck,clang-tidy,cpd,complexity
           - stm32,rp
           - library-rp2040
           - library-rp2350-arm

@@ -212,6 +212,7 @@ file(COPY "${JH_ROOT}/scripts/install_host_tools.sh" "${JH_ROOT}/scripts/scanner
     DESTINATION "${tools}/scripts")
 file(COPY "${JH_ROOT}/third_party/osv_scanner_version.conf"
     "${JH_ROOT}/third_party/cve_bin_tool_version.conf"
+    "${JH_ROOT}/third_party/metrixpp_version.conf"
     DESTINATION "${tools}/third_party")
 write_executable("${tools}/third_party/update_components.sh"
     "#!/bin/sh\nprintf '[%s]\\n' \"$*\" >> \"\${FAKE_LOG}\"\n")
@@ -227,8 +228,14 @@ string(REPLACE "CVE_BIN_TOOL_VERSION=" "" _cve "${_cve}")
 write_executable("${osv_dir}/osv-scanner"
     "#!/bin/sh\necho 'osv-scanner version: ${_osv}'\n")
 write_executable("${home}/.local/bin/cve-bin-tool" "#!/bin/sh\necho '${_cve}'\n")
-# The source-archive check runs the scanner's own Python on a script from stdin.
-write_executable("${home}/.local/bin/python" "#!/bin/sh\ncat >/dev/null\n")
+file(STRINGS "${JH_ROOT}/third_party/metrixpp_version.conf" _mpp
+    REGEX "^METRIXPP_VERSION=")
+string(REPLACE "METRIXPP_VERSION=" "" _mpp "${_mpp}")
+write_executable("${home}/.local/bin/metrix++" "#!/bin/sh\n")
+# The source-archive check runs the tool's own Python on a script from stdin;
+# Metrix++ reports its version only through that Python (-I -c).
+write_executable("${home}/.local/bin/python"
+    "#!/bin/sh\nif [ \"$2\" = -c ]; then echo '${_mpp}'; else cat >/dev/null; fi\n")
 
 execute_process(
     COMMAND "${CMAKE_COMMAND}" -E env

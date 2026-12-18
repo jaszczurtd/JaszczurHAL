@@ -1490,9 +1490,11 @@ preceding task. An optional `binding` must have `args` equal to `task.label`.
 `--json`, the `unset` list and `environment` object. `jh example build --compiler-cache`
 enables ccache and reports cache statistics.
 
-`jh tidy files --root . --build-dir <path> --profile host|stm32` reads
-`compile_commands.json` and lists the source files for clang-tidy. Use
-`--output <path>` to write the filtered compilation database.
+`jh tidy files --root . --build-dir <path> --profile host|mock|stm32|tools`
+reads `compile_commands.json` and lists the source files for clang-tidy:
+the portable HAL code, the mock backend, the STM32G474 backend or the jh
+host CLI with `tools/quality`. Use `--output <path>` to write the filtered
+compilation database.
 
 `jh ram check --file <ELF> --nm <path> --objdump <path>` checks the RP
 functions that must run from RAM. It follows branches with known targets.

@@ -97,20 +97,22 @@ dependencies, so it requires network access. The focused firewall helper is
 Installs the tools of the quality gate and of generated projects: compilers,
 CMake, Ninja, Python, Java, Valgrind, Clang sanitizer and fuzz
 tooling, clang-tidy, clang-format, the Arm toolchain with newlib, OpenOCD,
-`gdb-multiarch`, serial, libusb, rsync, `osv-scanner` and `cve-bin-tool`. It then runs
+`gdb-multiarch`, serial, libusb, rsync, `osv-scanner`, `cve-bin-tool` and Metrix++. It then runs
 `third_party/update_components.sh --no-sbom`, which also builds the pinned
 cppcheck and leaves the committed SBOM for the gate to check, and ends by
 checking every required command and Python module. `runmefirst.sh` and
 every Linux CI job call it, so a local gate and CI run with the same tool set.
-The `osv-scanner` release and `cve-bin-tool` upstream commit are pinned in
-`third_party/osv_scanner_version.conf` and
-`third_party/cve_bin_tool_version.conf`, installed after a SHA-256 check and
-replaced when another build is found; `osv-scanner` goes into
-`/usr/local/bin`, `cve-bin-tool` through pipx into `~/.local/bin`, the places
-the scan runs them from. `cve-bin-tool` is installed from the source archive;
-its check verifies both the version and the archive hash recorded by pip.
-`--check` only reports missing tools and scanners from another build; the
-gate's `tools` stage runs it so.
+The `osv-scanner` release and the upstream commits of `cve-bin-tool` and
+Metrix++ are pinned in `third_party/osv_scanner_version.conf`,
+`third_party/cve_bin_tool_version.conf` and
+`third_party/metrixpp_version.conf`, installed after a SHA-256 check and
+replaced when another build is found. `osv-scanner` goes into
+`/usr/local/bin`, `cve-bin-tool` and `metrix++` through pipx into
+`~/.local/bin`, the places the scan and the `complexity` stage run them from.
+Both pipx tools come from their source archives, and the check verifies the
+version together with the archive hash recorded by pip. `--check` only
+reports missing tools and tools from another build; the gate's `tools` stage
+runs it so.
 
 ### `runmefirst.ps1`
 
@@ -245,17 +247,20 @@ never rewrites them. The stages are:
    `JH_STM32_HOST_SANITY` host-compiler database and the real ARM database;
 8. `cpd`: PMD CPD duplicate detection across owned C/C++ implementations and
    Python scripts;
-9. `stm32`: STM32G474 host-compiler, ARM, and SX1276/SX1278 libraries;
-10. `rp`: RP2040/RP2350, native FreeRTOS, and RP2040 feature-profile builds
+9. `complexity`: the cyclomatic complexity Metrix++ measures and the cognitive
+   complexity clang-tidy reports for the project's own code, compared with
+   `config/tooling/complexity_baseline.tsv` ([details](03_build_tests.md#complexity-stage));
+10. `stm32`: STM32G474 host-compiler, ARM, and SX1276/SX1278 libraries;
+11. `rp`: RP2040/RP2350, native FreeRTOS, and RP2040 feature-profile builds
     with artifact validation;
-11. `esp-idf`: clean ESP32-S3/ESP32 ESP-IDF fixture builds, whose `sdkconfig`
+12. `esp-idf`: clean ESP32-S3/ESP32 ESP-IDF fixture builds, whose `sdkconfig`
     is checked against the clock registry, and the ESP32-S3 all-features
     library;
-12. `library-<target>`: all-features libraries for each RP and STM32 target,
+13. `library-<target>`: all-features libraries for each RP and STM32 target,
     without a project header and for an application in a path with spaces;
-13. `examples-<target>`: every declared example configuration for RP2040,
+14. `examples-<target>`: every declared example configuration for RP2040,
     STM32G474, and ESP32-S3, locally only;
-14. `security`: `scripts/check_vulnerabilities.sh` with the SBOM CVE scan.
+15. `security`: `scripts/check_vulnerabilities.sh` with the SBOM CVE scan.
 
 A full run removes only its managed `.build/gate`, `.build/examples`, and
 `.build/tests` trees at startup; a `--stage` run keeps them, so stages that
@@ -328,6 +333,22 @@ tree such as the hook's index snapshot builds without them;
 reuse the tool this checkout already built for the same inputs;
 `JH_JHBASE_DIR` selects an external jhbase whose content joins the key;
 `JH_BOOTSTRAP_CMAKE` selects the cmake executable.
+
+A new key always configures in an empty work tree. After a configure from
+scratch, the bootstrap records the results of the platform checks
+(`check_*`, `try_compile`, `try_run`), never paths or found packages, in
+`.build/host-tools/<variant>/checks/`. It keeps the record only when a second
+configure of the same tree with it gives the same generated files and CMake
+File API replies; checks that change them stay out of the record. A later key
+with the same host, dependencies and CMake files passes the record to CMake
+with `-C` and skips those checks. If that configure finds other packages or
+the build fails, the bootstrap repeats it from scratch.
+
+On Linux, the bootstrap compiles through the ccache of jhbase when it is
+installed (in `JHBASE_TOOLS_ROOT` or `.build/component-tools`), with the
+settings and cache directory of `jh compiler-cache`: `JH_COMPILER_CACHE_DIR`,
+otherwise `~/.cache/jaszczurhal/ccache` (or below `XDG_CACHE_HOME`). It
+ignores `CCACHE_*` settings and compiler launchers from the environment.
 
 `-DJH_VERIFY_ONLY=ON` builds nothing and creates nothing: it returns a
 published executable built from the current sources, or fails with the
@@ -1170,11 +1191,15 @@ Reads a CMake `compile_commands.json`, selects JaszczurHAL-owned source files,
 deduplicates repeated compile entries, and prints anchored file regexes for
 `run-clang-tidy`.
 
-Use `--root`, `--build-dir` and `--profile host|stm32` to select the source
-tree, build and set of files. `--output` writes the filtered database.
+Use `--root`, `--build-dir` and `--profile` to select the source tree, build
+and set of files. `host` selects the portable HAL sources and `src/utils`
+without vendored code, `stm32` the STM32G474 backend, `mock` the mock backend
+and `tools` the jh host CLI and `tools/quality` without the jh tests.
+`--output` writes the filtered database.
 For Arm GCC commands in STM32 builds, the tool adds the `arm-none-eabi` target
-and the system includes reported by the compiler. `runalltests.sh` runs this
-command before invoking `run-clang-tidy`.
+and the system includes reported by the compiler. The `clang-tidy` and
+`complexity` stages of `runalltests.sh` run this command before invoking
+`run-clang-tidy`.
 
 ### `scripts/jh docs links`
 

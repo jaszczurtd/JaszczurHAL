@@ -15,11 +15,23 @@ typedef struct {
   jb_vector_t includes;
 } probe_t;
 
+/* The owned sources of one compile database: the portable HAL and utilities
+ * of the host build, its mock backend, the STM32 backend of either STM32
+ * build, or the host tools. */
+typedef enum {
+  PROFILE_HOST,
+  PROFILE_MOCK,
+  PROFILE_STM32,
+  PROFILE_TOOLS
+} profile_t;
+
+static const char *const profile_names[] = {"host", "mock", "stm32", "tools"};
+
 static bool starts(const char *text, const char *prefix) {
   return strncmp(text, prefix, strlen(prefix)) == 0;
 }
 
-static bool selected(const char *path, bool stm32) {
+static bool selected(const char *path, profile_t profile) {
   static const char *const vendor[] = {
       "src/hal/codecs/cjson/cJSON.c",
       "src/hal/codecs/cjson/cJSON_Utils.c",
@@ -34,8 +46,17 @@ static bool selected(const char *path, bool stm32) {
   if (!suffix || suffix == esp_name(path) ||
       (strcmp(suffix, ".c") && strcmp(suffix, ".cpp")))
     return false;
-  if (stm32)
+  switch (profile) {
+  case PROFILE_STM32:
     return starts(path, "src/hal/impl/stm32g474/");
+  case PROFILE_MOCK:
+    return starts(path, "src/hal/impl/.mock/");
+  case PROFILE_TOOLS:
+    return (starts(path, "tools/jh/") && !starts(path, "tools/jh/tests/")) ||
+           starts(path, "tools/quality/");
+  case PROFILE_HOST:
+    break;
+  }
   if (starts(path, "src/utils/"))
     return !strchr(path + strlen("src/utils/"), '/') &&
            strcmp(path, "src/utils/unity.c");
@@ -217,14 +238,18 @@ int jh_cli_tidy(jh_cli_t *ctx) {
       !jh_cli_value(ctx, opt_build_dir, "tidy files requires --build-dir") ||
       !jh_cli_value(ctx, opt_profile, "tidy files requires --profile"))
     return 0;
-  const char *profile = ctx->args.values[opt_profile];
-  const bool stm32 = !strcmp(profile, "stm32");
-  if (!jh_cli_require(ctx,
-                      (!ctx->json && (stm32 || !strcmp(profile, "host")))
-                          ? HAL_OK
-                          : HAL_EINVAL,
-                      2, "use --profile host or stm32 without --json"))
+  profile_t profile = PROFILE_HOST;
+  bool known = false;
+  for (size_t i = 0; i < COUNTOF(profile_names) && !known; ++i)
+    if (!strcmp(ctx->args.values[opt_profile], profile_names[i])) {
+      profile = (profile_t)i;
+      known = true;
+    }
+  if (!jh_cli_require(
+          ctx, (!ctx->json && known) ? HAL_OK : HAL_EINVAL, 2,
+          "use --profile host, mock, stm32 or tools without --json"))
     return 0;
+  const bool stm32 = profile == PROFILE_STM32;
   const char *root =
       jh_cli_path(ctx, ctx->args.values[opt_root], ctx->base, true);
   const char *build =
@@ -260,7 +285,7 @@ int jh_cli_tidy(jh_cli_t *ctx) {
                        : build;
     const char *path =
         esp_resolve(&e, string_value(&e, jh_json_field(entry, "file")), base);
-    if (esp_ok(&e) && selected(esp_relative(&e, path, root), stm32)) {
+    if (esp_ok(&e) && selected(esp_relative(&e, path, root), profile)) {
       const source_t file = {esp_posix(&e, path), i};
       (void)esp_storage(&e, jb_vector_append(&files, &file, 1));
     }

@@ -251,6 +251,11 @@ holds, and refuse another version. For `cve-bin-tool`, they also verify pip's
 installed source-archive hash; a matching version alone does not select the
 pinned commit.
 
+Metrix++, which the `complexity` stage runs, is pinned the same way in
+`metrixpp_version.conf` (an upstream commit's source archive). The installer
+puts it with pipx into `~/.local/bin`, and the stage refuses an installation
+with another version or source-archive hash.
+
 picotool needs `libusb-1.0-0-dev` and `pkg-config` for USB access. It builds
 against the pinned Pico SDK and uses the SDK's Mbed TLS submodule for RP2350
 hashing and signing support. On both Linux and Windows, verification requires

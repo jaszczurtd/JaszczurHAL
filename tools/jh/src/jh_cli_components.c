@@ -6,6 +6,7 @@
 
 #ifdef JH_WITH_INSTALLER
 #include "jh_component_install.h"
+#include "jh_esp_internal.h"
 #include "jh_process_support.h"
 #include <jb/archive.h>
 #include <jb/file.h>
@@ -124,6 +125,58 @@ static const char *ccache_host(jb_tool_host_t host) {
   }
 }
 
+/* ccache reads its configuration even for --version; on Windows it stops
+ * when LOCALAPPDATA is unset unless CCACHE_DIR names a directory. Name the
+ * sealed tree, which --version leaves unchanged, so the check depends on
+ * neither those variables nor the user's ccache settings. */
+static hal_status_t ccache_version_output(jh_cli_t *ctx, const char *executable,
+                                          const char *directory,
+                                          jb_string_t *out, int *code) {
+  const char *config = jh_cli_path(ctx, "ccache.conf", directory, false);
+  const jh_esp_options_t options = {.base = ctx->base,
+                                    .canceled = jh_cli_canceled};
+  jh_esp_t e = {.options = &options, .failure = &ctx->failure};
+  jb_vector_t arguments = {0}, environment = {0};
+  jb_string_t err = {0};
+  hal_status_t status = HAL_OK;
+  if (config != NULL && esp_list_init(&e, &e.strings) &&
+      esp_list_init(&e, &arguments) &&
+      esp_push(&e, &arguments, jh_span("--version")) &&
+      esp_environment_capture(&e, &environment) &&
+      esp_environment_set(&e, &environment, "CCACHE_DIR", directory) &&
+      esp_environment_set(&e, &environment, "CCACHE_CONFIGPATH", config) &&
+      esp_storage(&e, jb_string_init(&err, jb_heap_allocator()))) {
+    const esp_process_t process = {.program = executable,
+                                   .arguments = &arguments,
+                                   .directory = directory,
+                                   .environment = &environment,
+                                   .mode = ESP_RUN_CAPTURE,
+                                   .timeout_ms = 10000,
+                                   .out = out,
+                                   .err = &err};
+    status = esp_process(&e, &process, code);
+  }
+  if (ctx->failure.status != HAL_OK)
+    status = ctx->failure.status;
+  jb_string_destroy(&err);
+  jh_list_destroy(&environment);
+  jh_list_destroy(&arguments);
+  jh_list_destroy(&e.strings);
+  return status;
+}
+
+/* The first line of ccache --version, exactly "ccache version <version>". */
+static bool ccache_version_matches(const jb_string_t *out,
+                                   const char *version) {
+  static const char prefix[] = "ccache version ";
+  const char *text = jb_string_data(out);
+  const size_t n = strlen(version);
+  return jb_string_size(out) >= sizeof prefix + n &&
+         strncmp(text, prefix, sizeof prefix - 1) == 0 &&
+         strncmp(text + sizeof prefix - 1, version, n) == 0 &&
+         strcspn(text, "\r\n") == sizeof prefix - 1 + n;
+}
+
 static hal_status_t verify_ccache(const char *directory, void *context) {
   component_archive_t *tool = context;
   jh_cli_t *ctx = tool->cli;
@@ -138,35 +191,15 @@ static hal_status_t verify_ccache(const char *directory, void *context) {
   if (access(executable, X_OK) != 0)
     return HAL_ECONFIG;
 #endif
-  const char *const arguments[] = {"--version", NULL};
-  jh_process_capture_t output = {0};
-  status = jb_string_init(&output.out, jb_heap_allocator());
+  jb_string_t out = {0};
+  int code = -1;
+  status = jb_string_init(&out, jb_heap_allocator());
   if (status == HAL_OK)
-    status = jb_string_init(&output.error, jb_heap_allocator());
-  if (status == HAL_OK) {
-    const jb_process_options_t options = {.executable = executable,
-                                          .arguments = arguments,
-                                          .working_directory = directory,
-                                          .timeout_ms = 10000,
-                                          .output = jh_process_capture,
-                                          .canceled = jh_cli_canceled,
-                                          .context = &output};
-    jb_process_result_t result;
-    status = jb_process_run(&options, &result);
-    if (status == HAL_OK) {
-      static const char prefix[] = "ccache version ";
-      const char *text = jb_string_data(&output.out);
-      const size_t n = strlen(tool->version);
-      if (!result.exited || result.exit_code != 0 || result.term_signal != 0 ||
-          jb_string_size(&output.out) < sizeof prefix + n ||
-          strncmp(text, prefix, sizeof prefix - 1) != 0 ||
-          strncmp(text + sizeof prefix - 1, tool->version, n) != 0 ||
-          strcspn(text, "\r\n") != sizeof prefix - 1 + n)
-        status = HAL_ECONFIG;
-    }
-  }
-  jb_string_destroy(&output.error);
-  jb_string_destroy(&output.out);
+    status = ccache_version_output(ctx, executable, directory, &out, &code);
+  if (status == HAL_OK &&
+      (code != 0 || !ccache_version_matches(&out, tool->version)))
+    status = HAL_ECONFIG;
+  jb_string_destroy(&out);
   return status;
 }
 

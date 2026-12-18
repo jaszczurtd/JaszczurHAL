@@ -21,7 +21,8 @@ PACKAGES=(
     # Generated projects: debugging, the serial monitor, its port handoff
     # (fuser) and picotool USB access.
     openocd gdb-multiarch python3-serial psmisc libusb-1.0-0-dev pkg-config
-    # Memory safety, sanitizers and static analysis; pipx installs cve-bin-tool.
+    # Memory safety, sanitizers and static analysis; pipx installs cve-bin-tool
+    # and Metrix++.
     valgrind clang clang-tidy clang-tools clang-format pipx
     # Arm cross toolchain for STM32 and RP.
     gcc-arm-none-eabi binutils-arm-none-eabi libnewlib-arm-none-eabi
@@ -94,21 +95,23 @@ install_osv_scanner() {
     rm -f "${tmp}"
 }
 
-install_cve_bin_tool() {
-    if scanner_current cve-bin-tool; then
+# Installs pipx tool $1 from the source archive at URL $2 with SHA-256 $3,
+# saved as $4, unless it is already at its pin.
+install_pipx_tool() {
+    if scanner_current "$1"; then
         return
     fi
 
     local dir archive
     dir="$(mktemp -d)"
-    archive="${dir}/cve-bin-tool-${CVE_BIN_TOOL_COMMIT}.tar.gz"
-    if ! fetch_pinned "${CVE_BIN_TOOL_URL}" "${CVE_BIN_TOOL_SHA256}" "${archive}"; then
+    archive="${dir}/$4"
+    if ! fetch_pinned "$2" "$3" "${archive}"; then
         rm -rf "${dir}"
         return 1
     fi
-    # Into the directory the scan runs it from, whatever PIPX_BIN_DIR says
+    # Into the directory the gate runs it from, whatever PIPX_BIN_DIR says
     # (GitHub runners point it at /opt/pipx_bin).
-    if ! PIPX_BIN_DIR="$(dirname "$(scanner_bin cve-bin-tool)")" \
+    if ! PIPX_BIN_DIR="$(dirname "$(scanner_bin "$1")")" \
         python3 -m pipx install --force "${archive}"; then
         rm -rf "${dir}"
         return 1
@@ -140,9 +143,10 @@ check_tools() {
             missing=1
         fi
     done
-    # The scanners scripts/check_vulnerabilities.sh runs: the pinned builds
-    # where this script installs them, whatever else PATH holds.
-    for tool in osv-scanner cve-bin-tool; do
+    # The scanners scripts/check_vulnerabilities.sh runs and the metrics tool
+    # of the complexity stage: the pinned builds where this script installs
+    # them, whatever else PATH holds.
+    for tool in osv-scanner cve-bin-tool metrix++; do
         if ! path="$(scanner_path "${tool}")"; then
             printf '  MISSING  %s at %s\n' "${tool}" "$(scanner_bin "${tool}")"
             missing=1
@@ -183,7 +187,10 @@ esac
 sudo apt-get update
 sudo apt-get install -y "${PACKAGES[@]}"
 install_osv_scanner
-install_cve_bin_tool
+install_pipx_tool cve-bin-tool "${CVE_BIN_TOOL_URL}" "${CVE_BIN_TOOL_SHA256}" \
+    "cve-bin-tool-${CVE_BIN_TOOL_COMMIT}.tar.gz"
+install_pipx_tool metrix++ "${METRIXPP_URL}" "${METRIXPP_SHA256}" \
+    "metrixpp-${METRIXPP_COMMIT}.tar.gz"
 # CI checks the committed SBOM; refreshing it here would hide a stale one.
 "${REPO_ROOT}/third_party/update_components.sh" --no-sbom
 check_tools

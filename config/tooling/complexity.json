@@ -1,0 +1,21 @@
+{
+  "roots": ["src", "tools/jh", "tools/quality"],
+  "extensions": [".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".hxx"],
+  "excludedPathParts": [".build"],
+  "excludedPrefixes": [
+    "tools/jh/tests/",
+    "src/hal/generated/",
+    "src/hal/codecs/cjson/cJSON",
+    "src/hal/codecs/jpeg/tjpgd.",
+    "src/hal/codecs/lodepng/lodepng.",
+    "src/hal/network/cyw43/vendor/",
+    "src/hal/network/mqtt/PubSubClient/",
+    "src/hal/network/wireguard/core/",
+    "src/hal/storage/filesystem/ff16/diskio.h",
+    "src/hal/storage/filesystem/ff16/ff",
+    "src/hal/timers/smart_timers/",
+    "src/utils/unity"
+  ],
+  "cyclomaticLimit": 15,
+  "baseline": "config/tooling/complexity_baseline.tsv"
+}

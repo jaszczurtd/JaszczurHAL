@@ -85,7 +85,7 @@ DEVICE_TREE_LIBRARY_CONFIG="tests/fixtures/device_tree/hal/library"
 
 STAGES=(
     tools repository host sanitizer-fuzz memcheck cppcheck clang-tidy cpd
-    stm32 rp esp-idf
+    complexity stm32 rp esp-idf
 )
 for entry in "${LIBRARY_BOARDS[@]}"; do
     STAGES+=("library-${entry%%:*}")
@@ -108,6 +108,7 @@ stage_title() {
         cppcheck) echo "static analysis: cppcheck" ;;
         clang-tidy) echo "static analysis: clang-tidy (host + STM32 databases)" ;;
         cpd) echo "duplicate detection: PMD CPD" ;;
+        complexity) echo "cyclomatic (Metrix++) and cognitive (clang-tidy) complexity against the baseline" ;;
         stm32) echo "STM32G474 static libraries" ;;
         rp) echo "native Pico SDK artifacts and RP2040 flag profiles" ;;
         esp-idf) echo "ESP-IDF fixtures and the ESP32-S3 library" ;;
@@ -590,10 +591,12 @@ stage_cppcheck() {
     "${SCRIPT_DIR}/scripts/run_cppcheck.sh"
 }
 
-# run_tidy_pass LABEL BUILD PROFILE LOG: clang-tidy over the files PROFILE
-# selects from BUILD's compile database, output kept in LOG.
+# run_tidy_pass LABEL BUILD PROFILE LOG [ARGUMENT...]: clang-tidy over the
+# files PROFILE selects from BUILD's compile database, with the extra
+# run-clang-tidy ARGUMENTs, output kept in LOG.
 run_tidy_pass() {
     local label="$1" build="$2" profile="$3" log="$4"
+    shift 4
     local tidy_db="${build}/clang_tidy_db"
     local files=()
     info "Running clang-tidy on ${label}..."
@@ -605,7 +608,7 @@ run_tidy_pass() {
         fail "clang-tidy ${label} file list is empty"
         exit 1
     fi
-    run-clang-tidy -p "${tidy_db}" -quiet "${files[@]}" 2>&1 | tee "${log}"
+    run-clang-tidy -p "${tidy_db}" -quiet "$@" "${files[@]}" 2>&1 | tee "${log}"
 }
 
 stage_clang_tidy() {
@@ -636,6 +639,59 @@ stage_clang_tidy() {
             2>/dev/null | head -20
         exit 1
     fi
+}
+
+# The cognitive complexity of every database and profile clang-tidy covers:
+# the host builds (with and without the FreeRTOS POSIX tests) for the
+# portable code, the mock backend and tools/quality, both STM32 builds for
+# that backend and a configured tools/jh for the jh CLI. Only this check
+# runs; its threshold is in .clang-tidy. scripts/jh_complexity.cmake then
+# measures the cyclomatic complexity with the pinned Metrix++ and compares
+# both with config/tooling/complexity_baseline.tsv.
+stage_complexity() {
+    local plain_host="${GATE_BUILD_ROOT}/host-plain"
+    local jh_build="${GATE_BUILD_ROOT}/jh-complexity"
+    local metrixpp report pass label build profile
+    # shellcheck source=scripts/scanner_pins.sh
+    source "${SCRIPT_DIR}/scripts/scanner_pins.sh"
+    if ! metrixpp="$(scanner_path metrix++)"; then
+        fail "Metrix++ is missing at $(scanner_bin metrix++); run ./runmefirst.sh (CI: scripts/install_host_tools.sh)"
+        exit 1
+    fi
+    if ! report="$(scanner_is_pinned metrix++ "${metrixpp}")"; then
+        fail "${report}; run ./runmefirst.sh (CI: scripts/install_host_tools.sh)"
+        exit 1
+    fi
+    ensure_host_build
+    ensure_stm32_builds
+    rm -rf "${plain_host}" "${jh_build}"
+    cmake -S . -B "${plain_host}" -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+    cmake -S tools/jh -B "${jh_build}" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF \
+        -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+    local passes=(
+        "host-compilable code|${HOST_BUILD}|host"
+        "host-compilable code (no FreeRTOS POSIX)|${plain_host}|host"
+        "mock backend|${HOST_BUILD}|mock"
+        "mock backend (no FreeRTOS POSIX)|${plain_host}|mock"
+        "STM32 backend (ARM)|${STM32_ARM_BUILD}|stm32"
+        "STM32 backend (host compiler)|${STM32_HOST_BUILD}|stm32"
+        "jh host CLI|${jh_build}|tools"
+        "quality tools|${HOST_BUILD}|tools"
+    )
+    local logs=() log index=0
+    for pass in "${passes[@]}"; do
+        IFS='|' read -r label build profile <<<"${pass}"
+        log="${LOG_ROOT}/jh_complexity_tidy_${index}_${profile}.log"
+        run_tidy_pass "${label}" "${build}" "${profile}" "${log}" \
+            '-checks=-*,readability-function-cognitive-complexity' \
+            '-header-filter=/(src|tools/jh|tools/quality)/'
+        logs+=("${log}")
+        index=$((index + 1))
+    done
+    info "Measuring cyclomatic complexity with Metrix++ and comparing with the baseline..."
+    cmake "-DJH_ROOT=${SCRIPT_DIR}" "-DJH_OUTPUT=${GATE_BUILD_ROOT}/complexity" \
+        "-DJH_METRIXPP=${metrixpp}" "-DJH_TIDY_LOGS=$(IFS=';'; echo "${logs[*]}")" \
+        -P "${SCRIPT_DIR}/scripts/jh_complexity.cmake"
 }
 
 stage_cpd() {

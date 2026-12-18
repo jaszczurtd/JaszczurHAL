@@ -1417,6 +1417,15 @@ add_test(NAME test_cpd_gate
         "-DJH_TEST_PMD=$<TARGET_FILE:test_cpd_scanner_fixture>"
         -P ${CMAKE_CURRENT_SOURCE_DIR}/test_cpd_gate.cmake
 )
+# The complexity stage runs on Linux; the Metrix++ double is a bash script.
+if(UNIX)
+    add_test(NAME test_complexity_gate
+        COMMAND ${CMAKE_COMMAND}
+            "-DJH_ROOT=${CMAKE_CURRENT_SOURCE_DIR}/.."
+            "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/complexity_gate"
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/test_complexity_gate.cmake
+    )
+endif()
 add_test(NAME test_serial_io
     COMMAND ${Python3_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/test_serial_io.py

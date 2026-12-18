@@ -13,7 +13,8 @@ file(READ "${root}/scripts/install_host_tools.sh" tools)
 # Only query the three lists. Never execute a stage from this test.
 set(libraries rp2040:picow rp2350-arm:pico2w rp2350-riscv:pico2 stm32g474:nucleo-g474re)
 set(local examples-rp2040 examples-stm32g474 examples-esp32s3)
-set(stages tools repository host sanitizer-fuzz memcheck cppcheck clang-tidy cpd stm32 rp esp-idf)
+set(stages tools repository host sanitizer-fuzz memcheck cppcheck clang-tidy cpd complexity stm32
+    rp esp-idf)
 foreach(pair IN LISTS libraries)
     string(REGEX REPLACE ":.*$" "" target "${pair}")
     list(APPEND stages "library-${target}")

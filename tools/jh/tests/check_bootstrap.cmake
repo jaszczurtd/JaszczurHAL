@@ -2,7 +2,10 @@ cmake_minimum_required(VERSION 3.22)
 # The bootstrap builds jh from an exported tree with the managed checkouts of
 # another checkout, reuses an unchanged result, rebuilds a damaged or
 # interrupted one, keys every input, keeps only the newest results without
-# their work trees and refuses a pin without its checkout.
+# their work trees and refuses a pin without its checkout. The platform checks
+# of the first configure are recorded, and a build with them gives the same
+# executable as the fresh configure; on Linux, a record whose packages differ
+# is replaced by fresh checks, and the managed ccache compiles.
 # JH_VERIFY_ONLY, which firmware configure uses, returns a ready result built
 # from the same sources and otherwise fails without building or creating
 # anything. On Windows the Visual Studio developer environment of the Ninja
@@ -29,6 +32,15 @@ foreach(path tools/jh ${JH_TOOL_INPUTS} scripts/jh scripts/jh.ps1 LICENSE)
   endif()
 endforeach()
 file(REMOVE_RECURSE "${copy}/tools/jh/.build")
+# A configure output that reads a check before the check runs, as libarchive's
+# config.h reads HAVE_FSETXATTR, which only curl checks: a record that kept
+# the check would give it a value the fresh configure did not see. Like a
+# config.h, the output names the check.
+file(APPEND "${copy}/tools/jh/CMakeLists.txt" [=[
+file(WRITE "${CMAKE_BINARY_DIR}/bootstrap_probe.h" "#define JH_BOOTSTRAP_PROBE \"${JH_BOOTSTRAP_PROBE}\"\n")
+include(CheckSymbolExists)
+check_symbol_exists(printf stdio.h JH_BOOTSTRAP_PROBE)
+]=])
 if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Windows")
   set(exe_name jh.exe)
 else()
@@ -41,7 +53,7 @@ function(bootstrap expected prefix)
   set(result "${JH_WORK}/${prefix}-result.txt")
   file(REMOVE "${result}")
   execute_process(COMMAND "${CMAKE_COMMAND}" -E env "JH_DEPENDENCY_ROOT=${JH_HAL_SOURCE}" --unset=JH_JHBASE_DIR
-      ${bootstrap_environment}
+      ${tools_environment} ${bootstrap_environment}
       "${CMAKE_COMMAND}" "-DJH_ROOT=${copy}" "-DJH_OUTPUT_ROOT=${output}" "-DJH_RESULT_FILE=${result}" ${ARGN}
       -P "${copy}/scripts/jh_bootstrap.cmake"
     RESULT_VARIABLE code OUTPUT_VARIABLE out ERROR_VARIABLE err)
@@ -67,6 +79,15 @@ function(verify_fails prefix part)
   endif()
 endfunction()
 
+# expect_checks(<prefix> <fresh|recorded> <compiler cache>): the build of
+# <prefix> configured with those platform checks and compiler cache.
+function(expect_checks prefix checks cache)
+  string(REGEX REPLACE "[ \t\r\n]+" " " text "${${prefix}_output}")
+  if(NOT text MATCHES "Building jh [^ ]+ [0-9a-f]+ with [^;]+; platform checks: ${checks}, compiler cache: ${cache}")
+    message(FATAL_ERROR "bootstrap ${prefix}: expected ${checks} platform checks and compiler cache ${cache}:\n${${prefix}_output}")
+  endif()
+endfunction()
+
 function(expect_runs exe)
   execute_process(COMMAND "${exe}" --version --json RESULT_VARIABLE code OUTPUT_VARIABLE out ERROR_VARIABLE err)
   if(NOT code EQUAL 0 OR NOT out MATCHES "\"status\":\"HAL_OK\"")
@@ -74,13 +95,21 @@ function(expect_runs exe)
   endif()
 endfunction()
 
+# Without a managed ccache unless a case installs one. An inherited compiler
+# launcher, such as the one the gate's compiler cache exports, is not used.
+set(tools_environment "JHBASE_TOOLS_ROOT=${JH_WORK}/no tools"
+  "CMAKE_C_COMPILER_LAUNCHER=${JH_WORK}/missing launcher"
+  "CMAKE_CXX_COMPILER_LAUNCHER=${JH_WORK}/missing launcher")
+
 # 1. Empty cache: verify-only refuses and creates nothing; the tree without
-# checkouts builds with the dependency root.
+# checkouts builds with the dependency root, with fresh platform checks that
+# it records.
 verify_fails(verify_empty "jh is not prepared for this checkout and host")
 if(EXISTS "${output}")
   message(FATAL_ERROR "verify-only created ${output}")
 endif()
 bootstrap(0 first)
+expect_checks(first fresh none)
 if(NOT first_exe MATCHES "^${output}/[a-z0-9-]+-[^/]+/[0-9a-f]+/bin/${exe_name}$")
   message(FATAL_ERROR "Unexpected executable location: ${first_exe}")
 endif()
@@ -101,6 +130,15 @@ if(EXISTS "${first_key_dir}/work.inprogress" OR EXISTS "${first_key_dir}/work")
   message(FATAL_ERROR "The in-progress marker or the work tree survived a successful build")
 endif()
 file(SHA256 "${first_exe}" first_sha)
+file(GLOB records "${variant_dir}/checks/*.cmake")
+list(LENGTH records record_count)
+if(NOT record_count EQUAL 1)
+  message(FATAL_ERROR "The fresh configure did not record its platform checks once: ${records}")
+endif()
+file(READ "${records}" record_text)
+if(NOT record_text MATCHES "\n# packages [0-9a-f]+\nset\\([A-Za-z_]" OR record_text MATCHES "\nset\\(JH_BOOTSTRAP_PROBE ")
+  message(FATAL_ERROR "The record of the platform checks has no packages or checks, or keeps a check read before it runs:\n${record_text}")
+endif()
 # Results of earlier keys for case 4, older than the rebuild of case 3: a
 # published one, an interrupted build, one another process holds, and a
 # directory that is not a key.
@@ -151,12 +189,15 @@ if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux")
   endif()
 endif()
 
-# 3. A damaged executable and an interrupted work tree are rebuilt cleanly.
+# 3. A damaged executable and an interrupted work tree are rebuilt cleanly,
+# with the recorded platform checks: the executable is the one the fresh
+# configure gave.
 file(APPEND "${first_exe}" "x")
 file(WRITE "${first_key_dir}/work.inprogress" "stale\n")
 file(WRITE "${first_key_dir}/work/junk.txt" "stale\n")
 verify_fails(verify_damaged "is incomplete or damaged")
 bootstrap(0 third)
+expect_checks(third recorded none)
 file(SHA256 "${first_exe}" third_sha)
 if(NOT third_exe STREQUAL first_exe OR NOT third_sha STREQUAL first_sha OR EXISTS "${first_key_dir}/work/junk.txt"
     OR NOT third_output MATCHES "Building jh")
@@ -166,15 +207,48 @@ expect_runs("${third_exe}")
 
 # 4. A changed source is a new key; the earlier result stays untouched. With
 # two results kept, the build keeps the newest earlier one and deletes older
-# keys, except one whose lock another process holds.
+# keys, except one whose lock another process holds. The change is a comment
+# and the record of the first configure serves the new key, so the executable
+# is the first one again. On Linux the build uses the managed ccache, here a
+# launcher that logs its environment, without the inherited CCACHE_* settings.
 file(APPEND "${copy}/tools/jh/src/main.c" "\n// bootstrap check: changed input\n")
+set(cache_expected none)
+cmake_host_system_information(RESULT machine QUERY OS_PLATFORM)
+set(ccache_host "")
+if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux" AND machine STREQUAL "x86_64")
+  set(ccache_host X86_64_LIN)
+elseif(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux" AND machine MATCHES "^(aarch64|arm64)$")
+  set(ccache_host AARCH64_LIN)
+endif()
+if(NOT ccache_host STREQUAL "")
+  file(STRINGS "${copy}/third_party/jhbase_version.conf" jhbase_rel REGEX "^JHBASE_DIR=")
+  string(REGEX REPLACE "^JHBASE_DIR=" "" jhbase_rel "${jhbase_rel}")
+  file(STRINGS "${JH_HAL_SOURCE}/${jhbase_rel}/third_party/ccache_version.conf" pin_lines REGEX "^CCACHE_[A-Z0-9_]+=")
+  foreach(line IN LISTS pin_lines)
+    string(REGEX MATCH "^([A-Z0-9_]+)=(.*)$" ignored "${line}")
+    set("pin_${CMAKE_MATCH_1}" "${CMAKE_MATCH_2}")
+  endforeach()
+  set(asset "${pin_CCACHE_ASSET_${ccache_host}}")
+  string(REGEX REPLACE "\\.tar\\.gz$" "" stem "${asset}")
+  set(launcher_log "${JH_WORK}/ccache calls.txt")
+  file(WRITE "${JH_WORK}/tools/ccache/${stem}/ccache"
+    "#!/bin/sh\nprintf '%s|%s|%s\\n' \"$CCACHE_CONFIGPATH\" \"$CCACHE_DIR\" \"$CCACHE_DISABLE\" >> '${launcher_log}'\nexec \"$@\"\n")
+  file(CHMOD "${JH_WORK}/tools/ccache/${stem}/ccache" PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE)
+  file(WRITE "${JH_WORK}/tools/ccache/.jhbase-component"
+    "ccache|${pin_CCACHE_RELEASE_BASE}/v${pin_CCACHE_VERSION}/${asset}|${pin_CCACHE_SHA256_${ccache_host}}\n")
+  set(bootstrap_environment "JHBASE_TOOLS_ROOT=${JH_WORK}/tools" "JH_COMPILER_CACHE_DIR=${JH_WORK}/compiler cache"
+    CCACHE_DISABLE=1 "CCACHE_CONFIGPATH=${JH_WORK}/inherited.conf")
+  set(cache_expected "ccache ${pin_CCACHE_VERSION}")
+endif()
 verify_fails(verify_stale "jh is not prepared for this checkout and host")
 file(LOCK "${held_key}/lock" GUARD PROCESS RESULT_VARIABLE held)
 if(NOT held EQUAL 0)
   message(FATAL_ERROR "Cannot lock ${held_key}: ${held}")
 endif()
 bootstrap(0 fourth -DJH_KEPT_RESULTS=2)
+unset(bootstrap_environment)
 file(LOCK "${held_key}/lock" RELEASE)
+expect_checks(fourth recorded "${cache_expected}")
 get_filename_component(fourth_bin "${fourth_exe}" DIRECTORY)
 get_filename_component(fourth_key_dir "${fourth_bin}" DIRECTORY)
 file(SHA256 "${first_exe}" first_sha_again)
@@ -182,10 +256,43 @@ if(fourth_key_dir STREQUAL first_key_dir OR NOT first_sha_again STREQUAL first_s
   message(FATAL_ERROR "A changed input did not produce a new key, or replaced the old result")
 endif()
 expect_runs("${fourth_exe}")
+file(SHA256 "${fourth_exe}" fourth_sha)
+if(NOT fourth_sha STREQUAL first_sha)
+  message(FATAL_ERROR "The build with the recorded platform checks differs from the fresh configure's")
+endif()
 if(EXISTS "${fourth_key_dir}/work" OR EXISTS "${stale_key}" OR EXISTS "${interrupted_key}"
-    OR NOT EXISTS "${held_key}/bin/manifest.json" OR NOT EXISTS "${not_a_key}/keep.txt")
+    OR NOT EXISTS "${held_key}/bin/manifest.json" OR NOT EXISTS "${not_a_key}/keep.txt"
+    OR NOT EXISTS "${records}")
   file(GLOB left LIST_DIRECTORIES TRUE "${variant_dir}/*")
-  message(FATAL_ERROR "The build did not keep exactly the newest results and the held key: ${left}")
+  message(FATAL_ERROR "The build did not keep exactly the newest results, the held key and the record: ${left}")
+endif()
+if(NOT ccache_host STREQUAL "")
+  file(STRINGS "${launcher_log}" calls ENCODING UTF-8)
+  list(REMOVE_DUPLICATES calls)
+  file(READ "${fourth_key_dir}/ccache.conf" ccache_conf)
+  if(NOT calls STREQUAL "${fourth_key_dir}/ccache.conf|${JH_WORK}/compiler cache|"
+      OR NOT ccache_conf MATCHES "compiler_check = content\n"
+      OR NOT ccache_conf MATCHES "direct_mode = false\n"
+      OR NOT ccache_conf MATCHES "hash_dir = false\n")
+    message(FATAL_ERROR "The managed ccache did not compile with its own settings: ${calls}\n${ccache_conf}")
+  endif()
+
+  # 4b. A record whose packages differ from those the configure finds is
+  # replaced: the build repeats with fresh checks and records them anew.
+  file(READ "${records}" record_text)
+  string(REGEX REPLACE "\n# packages [0-9a-f]+\n" "\n# packages 0000\n" stale_record "${record_text}")
+  file(WRITE "${records}" "${stale_record}")
+  file(APPEND "${fourth_exe}" "x")
+  bootstrap(0 repeated)
+  string(REGEX REPLACE "[ \t\r\n]+" " " text "${repeated_output}")
+  file(READ "${records}" repeated_record)
+  file(SHA256 "${fourth_exe}" repeated_sha)
+  if(NOT text MATCHES "platform checks: recorded, compiler cache: none"
+      OR NOT text MATCHES "The build with the recorded platform checks found other packages; repeating it with fresh checks"
+      OR NOT repeated_record STREQUAL record_text OR NOT repeated_sha STREQUAL first_sha
+      OR NOT EXISTS "${fourth_key_dir}/configure.recorded-checks.log")
+    message(FATAL_ERROR "A record with other packages was not replaced by fresh checks:\n${repeated_output}")
+  endif()
 endif()
 
 # 5. A pin whose checkout is missing or different is refused before any build.

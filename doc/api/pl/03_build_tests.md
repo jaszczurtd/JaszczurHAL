@@ -195,6 +195,7 @@ etapu i zostawia wszystko, z czego korzystają kolejne przebiegi: `.build/tools`
 | `cppcheck` | Przypięty build cppcheck (`scripts/run_cppcheck.sh`) |
 | `clang-tidy` | Bazy kompilacji hosta z testami FreeRTOS POSIX i bez nich oraz bazy STM32 dla ARM i kompilatora hosta, wszystkie w `.build/gate/` |
 | `cpd` | Wykrywanie duplikatów PMD CPD w obrębie własnych implementacji C/C++ oraz skryptów Python |
+| `complexity` | Złożoność cyklomatyczna (Metrix++) i kognitywna (clang-tidy) własnego kodu, porównana z `config/tooling/complexity_baseline.tsv` |
 | `stm32` | Biblioteki statyczne STM32G474: kompilator hosta, ARM i SX1276/SX1278 |
 | `rp` | Testy startu i rdzenia Pico SDK dla RP2040/RP2350 ARM/RP2350 RISC-V, sześć reprezentatywnych kompilacji ELF/BIN/UF2 `01_core_runtime`/`18_freertos_suite` oraz profile funkcji RP2040 |
 | `esp-idf` | Jedna czysta kompilacja `tests/fixtures/esp32s3_phase3` z ESP-IDF w wersji wskazanej przez repozytorium i zwalidowanym manifestem wielu obrazów, fixture gamepada ESP32 Classic oraz `libJaszczurHAL.a` ESP32-S3 z pełnym zestawem funkcji, obejmująca całą allowlistę targetu; build Phase 3 musi zostawić pusty `TMPDIR` |
@@ -228,6 +229,26 @@ Etap clang-tidy tworzy dla każdego profilu osobną bazę poleceń kompilacji, z
 Etap cppcheck używa builda cppcheck przypiętego przez jhbase w `third_party/jhbase/third_party/cppcheck_version.conf` (patrz `scripts/ensure_cppcheck.sh`), a nie pakietu z dystrybucji, więc jego wyniki nie zależą od hosta.
 
 Etap CPD korzysta z dystrybucji PMD 7.26.0 o zweryfikowanej autentyczności, zarządzanej w `third_party/pmd`. Skanuje pliki implementacji C/C++ oraz skrypty Pythona w `scripts/`; pomija nagłówki, kod generowany i kod zewnętrzny. Kontrola kończy się niepowodzeniem po wykryciu choć jednej grupy duplikatów obejmującej co najmniej 100 tokenów C/C++ w kodzie produkcyjnym, testach lub przykładach albo co najmniej 50 tokenów Pythona. Nie ma listy wyjątków ani zaakceptowanych wcześniej duplikatów. Raport podaje łączny zakres powielonych tokenów oraz wyniki osobno dla mocka, RP2040, STM32G474, kodu wspólnego, pozostałego kodu przenośnego i skryptów Pythona. Raporty XML i uporządkowane listy plików trafiają do `.build/gate/cpd/`. Wynik CPD `PASS` oznacza brak grup duplikatów przy tych progach.
+
+<a id="etap-complexity"></a>
+
+Etap complexity mierzy własny kod C/C++ projektu wybrany w
+`config/tooling/complexity.json`. Metrix++, przypięty w
+`third_party/metrixpp_version.conf`, liczy punkty decyzyjne każdej funkcji
+(złożoność cyklomatyczną McCabe'a pomniejszoną o jeden) i zgłasza funkcje
+powyżej `cyclomaticLimit`. clang-tidy uruchamia tylko
+`readability-function-cognitive-complexity`, który wylicza złożoność
+kognitywną według SonarSource, z progiem ustawionym w `.clang-tidy`. Korzysta
+z baz kompilacji etapu clang-tidy oraz z baz backendu mock i jh host CLI;
+backendy RP2040 i ESP32 nie mają bazy dla hosta, więc mierzy je tylko Metrix++.
+
+Każda funkcja powyżej limitu ma wiersz ze swoją najwyższą wartością w liście
+odniesienia `config/tooling/complexity_baseline.tsv`. Etap kończy się błędem,
+gdy funkcja po raz pierwszy przekroczy limit albo stanie się bardziej złożona,
+niż podaje jej wiersz. Funkcja, która się uprościła lub nie przekracza już
+limitu, trafia tylko do raportu. Aby zapisać niższe wartości, zastąp listę
+plikiem `.build/gate/complexity/complexity_baseline.tsv`; w tym katalogu są też
+raport, lista wybranych plików i eksport CSV z Metrix++.
 
 Przed wysłaniem zmian uruchom `./runalltests.sh --commit`; linuksowe CI wykonuje te same etapy poza kompilacją przykładów.
 

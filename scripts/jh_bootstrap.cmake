@@ -32,6 +32,25 @@ cmake_minimum_required(VERSION 3.22)
 # snapshot and the working tree can use different keys of one output root.
 # Reuse and JH_VERIFY_ONLY delete nothing.
 #
+# A new key configures in an empty work tree. After a configure from scratch,
+# the build records the results of its platform checks (check_*, try_compile,
+# try_run; no paths or found packages) in <output root>/<variant>/checks/,
+# keyed by the host, the dependency revisions and the CMake files of the
+# build. Before keeping the record, it configures the same work tree again
+# with it: the generated files and the CMake File API replies must equal
+# those of the first configure. Checks whose recorded result changes them
+# leave the record, and a record that still differs is not written. The next
+# key with the same record key configures with -C <record> and skips those
+# checks; when that configure finds other packages or its build fails, the
+# build repeats from scratch.
+#
+# On Linux the build compiles through the managed ccache of jhbase when it is
+# installed (JHBASE_TOOLS_ROOT, otherwise the shared tools directory of
+# config/tooling/managed_components.json), with the settings and the cache of
+# jh compiler-cache (JH_COMPILER_CACHE_DIR, otherwise
+# $XDG_CACHE_HOME/jaszczurhal/ccache or ~/.cache/jaszczurhal/ccache). The
+# CCACHE_* settings and compiler launchers of the environment do not apply.
+#
 # JH_ARCH chooses the Windows process architecture (x64 default, x86 for a
 # 32-bit process on Windows x64). On Linux the variant follows the target
 # triple of the host compiler, so a 32-bit user space on a 64-bit kernel
@@ -236,6 +255,397 @@ function(jh_prune_results variant_dir current_key)
         RESULT_VARIABLE ignored OUTPUT_QUIET ERROR_QUIET)
     endif()
   endforeach()
+endfunction()
+
+# jh_platform_checks(<cache> <checks variable> <packages variable>): the
+# platform checks of a configured cache as set() commands for `cmake -C`, and
+# the SHA-256 of the packages it found. Platform checks are the results that
+# the check_* modules, try_compile and try_run cache, recognized by their
+# cache help text. Package searches, pkg-config results and paths are not
+# checks; FIND_PACKAGE_MESSAGE_DETAILS_* name every package found.
+function(jh_platform_checks cache checks_out packages_out)
+  file(READ "${cache}" text)
+  # Separators and brackets of values must not split the list of lines.
+  string(ASCII 1 semicolon)
+  string(ASCII 2 open)
+  string(ASCII 3 close)
+  string(REPLACE ";" "${semicolon}" text "${text}")
+  string(REPLACE "[" "${open}" text "${text}")
+  string(REPLACE "]" "${close}" text "${text}")
+  string(REPLACE "\r" "" text "${text}")
+  string(REPLACE "\n" ";" lines "${text}")
+  set(help "")
+  set(checks "")
+  set(packages "")
+  foreach(line IN LISTS lines)
+    if(line MATCHES "^//(.*)$")
+      if(help STREQUAL "")
+        set(help "${CMAKE_MATCH_1}")
+      endif()
+      continue()
+    endif()
+    if(line MATCHES "^([A-Za-z_][A-Za-z0-9_]*):INTERNAL=(.*)$")
+      set(name "${CMAKE_MATCH_1}")
+      set(value "${CMAKE_MATCH_2}")
+      if(name MATCHES "^FIND_PACKAGE_MESSAGE_DETAILS_")
+        string(APPEND packages "${name}=${value}\n")
+      elseif(help MATCHES "^(Have |Test |CHECK_TYPE_SIZE: |curl test$|Result of TRY_COMPILE$|Result of try_run\\(\\)$|_FILE_OFFSET_BITS macro needed )")
+        set(quoted "")
+        foreach(part value help)
+          string(REPLACE "\\" "\\\\" escaped "${${part}}")
+          string(REPLACE "\"" "\\\"" escaped "${escaped}")
+          string(REPLACE "$" "\\$" escaped "${escaped}")
+          list(APPEND quoted "\"${escaped}\"")
+        endforeach()
+        list(JOIN quoted " CACHE INTERNAL " quoted)
+        string(APPEND checks "set(${name} ${quoted})\n")
+      endif()
+    endif()
+    set(help "")
+  endforeach()
+  foreach(variable checks packages)
+    string(REPLACE "${semicolon}" ";" ${variable} "${${variable}}")
+    string(REPLACE "${open}" "[" ${variable} "${${variable}}")
+    string(REPLACE "${close}" "]" ${variable} "${${variable}}")
+  endforeach()
+  string(SHA256 packages "${packages}")
+  set(${checks_out} "${checks}" PARENT_SCOPE)
+  set(${packages_out} "${packages}" PARENT_SCOPE)
+endfunction()
+
+# jh_configure_outputs(<variable>): what the configure of the work tree
+# produced for the build, as "<name>|<SHA-256>|<path>" entries: the generated
+# files outside CMakeFiles and the build model and cache that the CMake file
+# API reports, named without the hash of their content. The build files of
+# the generator are left out: they also list the CMake files the configure
+# read, fewer with recorded checks, while the file API describes the targets.
+# jh_reply_digest(<file> <variable>): the SHA-256 of a CMake File API reply
+# without what can change between two configures of the same project. On
+# Windows, CMake lists the dependencies of a target in a varying order, and
+# the backtrace graph follows that order. Backtraces only point at CMake
+# lines, so they are left out. The codemodel names each target reply by a
+# hash of its content.
+function(jh_reply_digest file out)
+  file(READ "${file}" json)
+  string(JSON count ERROR_VARIABLE error LENGTH "${json}" dependencies)
+  if(NOT error AND count GREATER 0)
+    set(ids "")
+    math(EXPR last "${count} - 1")
+    foreach(index RANGE ${last})
+      string(JSON id GET "${json}" dependencies ${index} id)
+      list(APPEND ids "\"${id}\"")
+    endforeach()
+    list(SORT ids)
+    string(JOIN "," ids ${ids})
+    string(JSON json SET "${json}" dependencies "[${ids}]")
+  endif()
+  string(JSON trimmed ERROR_VARIABLE error REMOVE "${json}" backtraceGraph)
+  if(NOT error)
+    set(json "${trimmed}")
+  endif()
+  string(REGEX REPLACE "\"backtraces?\"[ \t]*:[ \t]*(\\[[0-9, \t\r\n]*\\]|[0-9]+)" ""
+    json "${json}")
+  string(REGEX REPLACE "-[0-9a-f]+\\.json\"" ".json\"" json "${json}")
+  string(SHA256 digest "${json}")
+  set(${out} "${digest}" PARENT_SCOPE)
+endfunction()
+
+function(jh_configure_outputs out)
+  file(GLOB_RECURSE files LIST_DIRECTORIES FALSE RELATIVE "${work}" "${work}/*")
+  set(entries "")
+  foreach(path IN LISTS files)
+    if(path MATCHES "(^|/)CMakeFiles/|^\\.cmake/api/v1/(query/|reply/index-)"
+        OR path MATCHES "(^|/)(CMakeCache\\.txt|build\\.ninja|rules\\.ninja|Makefile|[^/]*\\.vcxproj(\\.filters)?|[^/]*\\.sln)$")
+      continue()
+    endif()
+    set(name "${path}")
+    if(path MATCHES "^\\.cmake/api/v1/reply/(.+)-[0-9a-f]+\\.json$")
+      set(name "reply/${CMAKE_MATCH_1}")
+      jh_reply_digest("${work}/${path}" sha)
+    else()
+      file(SHA256 "${work}/${path}" sha)
+    endif()
+    list(APPEND entries "${name}|${sha}|${path}")
+  endforeach()
+  set(${out} "${entries}" PARENT_SCOPE)
+endfunction()
+
+# jh_changed_checks(<old file or empty> <new file> <names> <variable>): the
+# recorded checks named in the lines that differ between two outputs.
+function(jh_changed_checks old new names out)
+  set(old_lines "")
+  if(NOT old STREQUAL "")
+    file(STRINGS "${old}" old_lines)
+  endif()
+  file(STRINGS "${new}" new_lines)
+  set(added ${new_lines})
+  set(removed ${old_lines})
+  if(old_lines)
+    list(REMOVE_ITEM added ${old_lines})
+  endif()
+  if(new_lines)
+    list(REMOVE_ITEM removed ${new_lines})
+  endif()
+  string(REGEX MATCHALL "[A-Za-z_][A-Za-z0-9_]*" words "${added};${removed}")
+  set(found "")
+  foreach(word IN LISTS words)
+    if(word IN_LIST names AND NOT word IN_LIST found)
+      list(APPEND found "${word}")
+    endif()
+  endforeach()
+  set(${out} "${found}" PARENT_SCOPE)
+endfunction()
+
+# jh_record_checks(<record>): records the platform checks of the fresh
+# configure in the work tree for the configure of a later key, replacing the
+# record atomically, and keeps the JH_KEPT_RESULTS most recently used ones.
+# A check that one subproject reads before another one runs it (libarchive's
+# config.h names HAVE_FSETXATTR, which only curl checks) must not be
+# recorded: the record would give its result to the earlier reader. So the
+# fresh tree moves aside and the same work tree is configured with the
+# record; every generated file or file API reply that differs drops the
+# recorded checks named in its differing lines. A record that still differs
+# after three rounds is not written. The work tree ends as a configure equal
+# to the fresh one, or as the fresh one itself.
+function(jh_record_checks record)
+  jh_platform_checks("${work}/CMakeCache.txt" checks packages)
+  string(REGEX MATCHALL "(^|\n)set\\([A-Za-z_][A-Za-z0-9_]*" names "${checks}")
+  list(TRANSFORM names REPLACE "^\n?set\\(" "")
+  jh_configure_outputs(fresh)
+  foreach(entry IN LISTS fresh)
+    string(REGEX MATCH "^(.*)\\|([0-9a-f]+)\\|(.*)$" ignored "${entry}")
+    string(MD5 id "${CMAKE_MATCH_1}")
+    set(fresh_${id} "${CMAKE_MATCH_2}|${CMAKE_MATCH_3}")
+  endforeach()
+  get_filename_component(directory "${record}" DIRECTORY)
+  get_filename_component(name "${record}" NAME)
+  file(MAKE_DIRECTORY "${directory}")
+  string(RANDOM LENGTH 12 suffix)
+  set(candidate "${directory}/${name}.${suffix}.tmp")
+  set(fresh_tree "${work}.fresh")
+  file(REMOVE_RECURSE "${fresh_tree}")
+  set(accepted FALSE)
+  foreach(round RANGE 1 3)
+    file(WRITE "${candidate}" "# Platform checks of a fresh tools/jh configure, recorded by\n"
+      "# scripts/jh_bootstrap.cmake for the configure of a later key: cmake -C.\n"
+      "# packages ${packages}\n${checks}")
+    file(RENAME "${work}" "${fresh_tree}")
+    jh_configure_work("${candidate}" configure.record.log failed)
+    if(NOT failed STREQUAL "")
+      break()
+    endif()
+    jh_configure_outputs(seeded)
+    set(differs FALSE)
+    set(dropped "")
+    set(log "${key_dir}/configure.record.log")
+    foreach(entry IN LISTS seeded)
+      string(REGEX MATCH "^(.*)\\|([0-9a-f]+)\\|(.*)$" ignored "${entry}")
+      set(sha "${CMAKE_MATCH_2}")
+      set(path "${CMAKE_MATCH_3}")
+      string(MD5 id "${CMAKE_MATCH_1}")
+      set(seen_${id} TRUE)
+      set(old "")
+      if(DEFINED fresh_${id})
+        string(REGEX MATCH "^([0-9a-f]+)\\|(.*)$" ignored "${fresh_${id}}")
+        if(CMAKE_MATCH_1 STREQUAL sha)
+          continue()
+        endif()
+        set(old "${fresh_tree}/${CMAKE_MATCH_2}")
+      endif()
+      set(differs TRUE)
+      jh_changed_checks("${old}" "${work}/${path}" "${names}" changed)
+      list(APPEND dropped ${changed})
+      file(APPEND "${log}" "[jh-bootstrap] Round ${round}: ${path} differs; recorded checks named in the changed lines: ${changed}\n")
+    endforeach()
+    # A file only the fresh configure wrote is a by-product of a check the
+    # record skips, such as libarchive's cmake.tmp stubs. A build that needs
+    # it fails with the record and repeats with fresh checks, so it is only
+    # logged.
+    foreach(entry IN LISTS fresh)
+      string(REGEX MATCH "^(.*)\\|([0-9a-f]+)\\|(.*)$" ignored "${entry}")
+      string(MD5 id "${CMAKE_MATCH_1}")
+      if(seen_${id})
+        unset(seen_${id})
+      else()
+        file(APPEND "${log}" "[jh-bootstrap] Round ${round}: only the fresh configure wrote ${CMAKE_MATCH_3}\n")
+      endif()
+    endforeach()
+    if(NOT differs)
+      set(accepted TRUE)
+      break()
+    endif()
+    file(REMOVE_RECURSE "${work}")
+    file(RENAME "${fresh_tree}" "${work}")
+    if(dropped STREQUAL "")
+      break()
+    endif()
+    list(REMOVE_DUPLICATES dropped)
+    foreach(check IN LISTS dropped)
+      string(REGEX REPLACE "(^|\n)set\\(${check} [^\n]*\n" "\\1" checks "${checks}")
+    endforeach()
+    list(REMOVE_ITEM names ${dropped})
+  endforeach()
+  if(EXISTS "${fresh_tree}")
+    if(accepted)
+      file(REMOVE_RECURSE "${fresh_tree}")
+    else()
+      file(REMOVE_RECURSE "${work}")
+      file(RENAME "${fresh_tree}" "${work}")
+    endif()
+  endif()
+  if(NOT accepted)
+    file(REMOVE "${candidate}")
+    message(STATUS "[jh-bootstrap] The platform checks of this configure are not recorded: "
+      "a configure with them differs; see ${key_dir}/configure.record.log")
+    return()
+  endif()
+  file(RENAME "${candidate}" "${record}" RESULT renamed)
+  if(NOT renamed EQUAL 0)
+    file(REMOVE "${candidate}")
+  endif()
+  file(GLOB records LIST_DIRECTORIES FALSE "${directory}/*.cmake")
+  set(dated "")
+  foreach(entry IN LISTS records)
+    file(TIMESTAMP "${entry}" seconds "%s" UTC)
+    get_filename_component(entry_name "${entry}" NAME)
+    list(APPEND dated "${seconds}/${entry_name}")
+  endforeach()
+  list(SORT dated COMPARE NATURAL ORDER DESCENDING)
+  list(LENGTH dated count)
+  if(count GREATER JH_KEPT_RESULTS)
+    list(SUBLIST dated ${JH_KEPT_RESULTS} -1 stale)
+    foreach(item IN LISTS stale)
+      string(REGEX REPLACE "^[0-9]+/" "" entry_name "${item}")
+      file(REMOVE "${directory}/${entry_name}")
+    endforeach()
+  endif()
+endfunction()
+
+# jh_managed_ccache(<executable variable> <version variable>): the ccache
+# that `jh components ensure --name ccache` installed below the shared tools
+# directory of the dependency root (or JHBASE_TOOLS_ROOT) from the jhbase
+# pin of this host, or empty without one. Nothing is looked up in PATH.
+function(jh_managed_ccache executable_out version_out)
+  set(${executable_out} "" PARENT_SCOPE)
+  set(${version_out} "" PARENT_SCOPE)
+  cmake_host_system_information(RESULT machine QUERY OS_PLATFORM)
+  if(machine STREQUAL "x86_64")
+    set(host X86_64_LIN)
+  elseif(machine MATCHES "^(aarch64|arm64)$")
+    set(host AARCH64_LIN)
+  else()
+    return()
+  endif()
+  set(pin "${jhbase_dir}/third_party/ccache_version.conf")
+  if(NOT EXISTS "${pin}")
+    return()
+  endif()
+  file(STRINGS "${pin}" lines REGEX "^CCACHE_[A-Z0-9_]+=")
+  foreach(line IN LISTS lines)
+    string(REGEX MATCH "^([A-Z0-9_]+)=(.*)$" ignored "${line}")
+    set("pin_${CMAKE_MATCH_1}" "${CMAKE_MATCH_2}")
+  endforeach()
+  set(asset "${pin_CCACHE_ASSET_${host}}")
+  if(NOT asset MATCHES "^([A-Za-z0-9._-]+)\\.tar\\.gz$" OR pin_CCACHE_VERSION STREQUAL "")
+    return()
+  endif()
+  set(stem "${CMAKE_MATCH_1}")
+  if(NOT "$ENV{JHBASE_TOOLS_ROOT}" STREQUAL "")
+    get_filename_component(tools "$ENV{JHBASE_TOOLS_ROOT}" ABSOLUTE)
+  else()
+    string(JSON shared ERROR_VARIABLE error GET "${components_json}" sharedToolsDirectory)
+    if(error)
+      return()
+    endif()
+    get_filename_component(tools "${dependency_root}/${shared}" ABSOLUTE)
+  endif()
+  # The seal the installation writes once the archive of the pin is verified.
+  set(stamp "${tools}/ccache/.jhbase-component")
+  set(executable "${tools}/ccache/${stem}/ccache")
+  if(NOT EXISTS "${stamp}" OR IS_DIRECTORY "${executable}" OR NOT EXISTS "${executable}")
+    return()
+  endif()
+  file(READ "${stamp}" sealed)
+  string(STRIP "${sealed}" sealed)
+  set(expected "ccache|${pin_CCACHE_RELEASE_BASE}/v${pin_CCACHE_VERSION}/${asset}|${pin_CCACHE_SHA256_${host}}")
+  if(NOT sealed STREQUAL expected)
+    return()
+  endif()
+  set(${executable_out} "${executable}" PARENT_SCOPE)
+  set(${version_out} "${pin_CCACHE_VERSION}" PARENT_SCOPE)
+endfunction()
+
+# jh_common_directory(<variable> <path>...): the deepest directory containing
+# every path, or empty when that is only the file system root.
+function(jh_common_directory out)
+  set(common "")
+  foreach(path IN LISTS ARGN)
+    if(common STREQUAL "")
+      set(common "${path}")
+    endif()
+    while(TRUE)
+      string(FIND "${path}/" "${common}/" at)
+      if(at EQUAL 0)
+        break()
+      endif()
+      get_filename_component(parent "${common}" DIRECTORY)
+      if(parent STREQUAL common)
+        set(common "")
+        break()
+      endif()
+      set(common "${parent}")
+    endwhile()
+    if(common STREQUAL "")
+      break()
+    endif()
+  endforeach()
+  if(common MATCHES "^(/|[A-Za-z]:/?)?$")
+    set(common "")
+  endif()
+  set(${out} "${common}" PARENT_SCOPE)
+endfunction()
+
+# jh_configure_work(<record> <log> <result variable>): configures the empty
+# work tree, with the platform checks of <record> unless it is empty, and asks
+# the CMake file API for the build model and cache. The result is empty on
+# success, configure when the configure failed, or packages when it found
+# other packages than the record names.
+function(jh_configure_work record log out)
+  file(REMOVE_RECURSE "${work}")
+  foreach(object codemodel-v2 cache-v2)
+    file(WRITE "${work}/.cmake/api/v1/query/${object}" "")
+  endforeach()
+  set(arguments ${configure_arguments})
+  if(NOT record STREQUAL "")
+    list(APPEND arguments -C "${record}")
+  endif()
+  execute_process(COMMAND "${CMAKE_COMMAND}" -E env ${environment} "${CMAKE_COMMAND}" ${arguments}
+    RESULT_VARIABLE rc OUTPUT_FILE "${key_dir}/${log}" ERROR_FILE "${key_dir}/${log}")
+  if(NOT rc EQUAL 0)
+    set(${out} configure PARENT_SCOPE)
+    return()
+  endif()
+  if(NOT record STREQUAL "")
+    jh_platform_checks("${work}/CMakeCache.txt" ignored packages)
+    file(STRINGS "${record}" recorded LIMIT_COUNT 4 REGEX "^# packages [0-9a-f]+$")
+    if(NOT recorded STREQUAL "# packages ${packages}")
+      set(${out} packages PARENT_SCOPE)
+      return()
+    endif()
+  endif()
+  set(${out} "" PARENT_SCOPE)
+endfunction()
+
+# jh_build_work(<result variable>): builds jh in the configured work tree;
+# the result is empty on success, otherwise build.
+function(jh_build_work out)
+  execute_process(COMMAND "${CMAKE_COMMAND}" -E env ${environment} "${CMAKE_COMMAND}" ${build_arguments}
+    RESULT_VARIABLE rc OUTPUT_FILE "${key_dir}/build.log" ERROR_FILE "${key_dir}/build.log")
+  if(NOT rc EQUAL 0)
+    set(${out} build PARENT_SCOPE)
+  else()
+    set(${out} "" PARENT_SCOPE)
+  endif()
 endfunction()
 
 # ---------------------------------------------------------------------------
@@ -618,8 +1028,12 @@ if(NOT reusable)
   # A rebuild under an existing key follows a damaged or interrupted result,
   # possibly from another checkout sharing this output root (the hook's
   # snapshot), whose CMake cache names a source tree that no longer exists:
-  # it starts from nothing.
-  file(REMOVE_RECURSE "${work}")
+  # it starts from nothing, as every configure does.
+  file(REMOVE_RECURSE "${work}" "${work}.fresh")
+  file(GLOB logs LIST_DIRECTORIES FALSE "${key_dir}/*.log")
+  if(logs)
+    file(REMOVE ${logs})
+  endif()
   file(WRITE "${marker}" "${key}\n")
   set(configure_arguments -S "${JH_ROOT}/tools/jh" -B "${work}" -G "${JH_GENERATOR}"
     "-DCMAKE_BUILD_TYPE=${JH_BUILD_TYPE}" "-DJH_WITH_INSTALLER=${JH_WITH_INSTALLER}"
@@ -634,29 +1048,112 @@ if(NOT reusable)
     list(APPEND configure_arguments "-DCMAKE_C_COMPILER=${compiler_c}"
       "-DCMAKE_CXX_COMPILER=${compiler_cxx}")
   endif()
-  # The host tool never inherits a firmware toolchain or its flags.
+  # The host tool never inherits a firmware toolchain, its flags or a
+  # compiler launcher.
   set(environment --unset=CC --unset=CXX --unset=CFLAGS --unset=CXXFLAGS --unset=LDFLAGS
-    --unset=CMAKE_TOOLCHAIN_FILE "JH_DEPENDENCY_ROOT=${dependency_root}")
+    --unset=CMAKE_TOOLCHAIN_FILE --unset=CMAKE_C_COMPILER_LAUNCHER --unset=CMAKE_CXX_COMPILER_LAUNCHER
+    "JH_DEPENDENCY_ROOT=${dependency_root}")
   if(jhbase_external)
     list(APPEND environment "JH_JHBASE_DIR=${jhbase_dir}")
   else()
     list(APPEND environment --unset=JH_JHBASE_DIR)
   endif()
-  message(STATUS "[jh-bootstrap] Building jh ${variant} ${key} with ${JH_GENERATOR}")
-  execute_process(COMMAND "${CMAKE_COMMAND}" -E env ${environment}
-      "${CMAKE_COMMAND}" ${configure_arguments}
-    RESULT_VARIABLE rc OUTPUT_FILE "${key_dir}/configure.log" ERROR_FILE "${key_dir}/configure.log")
-  if(NOT rc EQUAL 0)
-    jh_fail("Configuring tools/jh failed; see ${key_dir}/configure.log")
+  # The managed ccache, when it is installed, with the settings of the gate's
+  # compiler cache (jh compiler-cache) and without inherited CCACHE_* ones.
+  # Paths below the common directory of the sources and the output are
+  # hashed relative to the work tree, so another key or output root at the
+  # same depth shares the cached objects.
+  set(cache_description "none")
+  if(os STREQUAL "linux")
+    jh_managed_ccache(ccache_program ccache_version)
+    if(NOT "$ENV{JH_COMPILER_CACHE_DIR}" STREQUAL "")
+      get_filename_component(ccache_directory "$ENV{JH_COMPILER_CACHE_DIR}" ABSOLUTE)
+    elseif(NOT "$ENV{XDG_CACHE_HOME}" STREQUAL "")
+      set(ccache_directory "$ENV{XDG_CACHE_HOME}/jaszczurhal/ccache")
+    elseif(NOT "$ENV{HOME}" STREQUAL "")
+      set(ccache_directory "$ENV{HOME}/.cache/jaszczurhal/ccache")
+    else()
+      set(ccache_program "")
+    endif()
+    if(NOT ccache_program STREQUAL "")
+      jh_common_directory(ccache_base "${JH_ROOT}" "${dependency_root}" "${jhbase_dir}" "${key_dir}")
+      if(NOT ccache_base STREQUAL "")
+        string(REPLACE "$" "$$" ccache_base "${ccache_base}")
+        set(ccache_base "base_dir = ${ccache_base}\n")
+      endif()
+      file(WRITE "${key_dir}/ccache.conf" "compiler_check = content\n"
+        "# __has_include must notice new headers.\ndirect_mode = false\n"
+        "hash_dir = false\n${ccache_base}max_size = 5G\nnamespace = jaszczurhal\n")
+      execute_process(COMMAND "${CMAKE_COMMAND}" -E environment OUTPUT_VARIABLE inherited)
+      string(REGEX MATCHALL "(^|\n)CCACHE_[A-Za-z0-9_]*=" inherited "${inherited}")
+      foreach(name IN LISTS inherited)
+        string(REGEX REPLACE "^\n?(.*)=$" "\\1" name "${name}")
+        list(APPEND environment "--unset=${name}")
+      endforeach()
+      list(APPEND environment "CCACHE_CONFIGPATH=${key_dir}/ccache.conf" "CCACHE_DIR=${ccache_directory}")
+      list(APPEND configure_arguments "-DCMAKE_C_COMPILER_LAUNCHER=${ccache_program}"
+        "-DCMAKE_CXX_COMPILER_LAUNCHER=${ccache_program}")
+      set(cache_description "ccache ${ccache_version}")
+    endif()
   endif()
   set(build_arguments --build "${work}" --config "${JH_BUILD_TYPE}" --target jh --parallel)
   if(DEFINED JH_JOBS AND NOT JH_JOBS STREQUAL "")
     list(APPEND build_arguments "${JH_JOBS}")
   endif()
-  execute_process(COMMAND "${CMAKE_COMMAND}" -E env ${environment} "${CMAKE_COMMAND}" ${build_arguments}
-    RESULT_VARIABLE rc OUTPUT_FILE "${key_dir}/build.log" ERROR_FILE "${key_dir}/build.log")
-  if(NOT rc EQUAL 0)
-    jh_fail("Building tools/jh failed; see ${key_dir}/build.log")
+  # Platform checks of a fresh configure of the same compiler, generator,
+  # build type, CMake, dependencies and CMake code are recorded for the next
+  # key (jh_record_checks): its configure, still in an empty work tree, runs
+  # only the checks the record lacks. Package searches always run; a build
+  # whose configure finds other packages than the record, or that fails with
+  # the record, is repeated with fresh checks, which record anew.
+  set(check_inputs "")
+  foreach(entry IN LISTS input_entries)
+    if(entry MATCHES "(/|  )CMakeLists\\.txt$|\\.cmake$")
+      string(APPEND check_inputs "${entry}\n")
+    endif()
+  endforeach()
+  string(SHA256 record_key "platform checks 1\n${host_text}${deps_text}${check_inputs}")
+  string(SUBSTRING "${record_key}" 0 24 record_key)
+  set(record "${JH_OUTPUT_ROOT}/${variant}/checks/${record_key}.cmake")
+  set(checks fresh)
+  if(EXISTS "${record}")
+    set(checks recorded)
+  endif()
+  message(STATUS "[jh-bootstrap] Building jh ${variant} ${key} with ${JH_GENERATOR}; "
+    "platform checks: ${checks}, compiler cache: ${cache_description}")
+  if(checks STREQUAL "recorded")
+    jh_configure_work("${record}" configure.log failed)
+    if(failed STREQUAL "")
+      jh_build_work(failed)
+    endif()
+    if(failed STREQUAL "")
+      file(TOUCH_NOCREATE "${record}")
+    else()
+      foreach(log configure build)
+        if(EXISTS "${key_dir}/${log}.log")
+          file(RENAME "${key_dir}/${log}.log" "${key_dir}/${log}.recorded-checks.log")
+        endif()
+      endforeach()
+      if(failed STREQUAL "packages")
+        set(reason "found other packages")
+      else()
+        set(reason "failed (${failed})")
+      endif()
+      message(STATUS "[jh-bootstrap] The build with the recorded platform checks ${reason}; "
+        "repeating it with fresh checks")
+      set(checks fresh)
+    endif()
+  endif()
+  if(checks STREQUAL "fresh")
+    jh_configure_work("" configure.log failed)
+    if(NOT failed STREQUAL "")
+      jh_fail("Configuring tools/jh failed; see ${key_dir}/configure.log")
+    endif()
+    jh_record_checks("${record}")
+    jh_build_work(failed)
+    if(NOT failed STREQUAL "")
+      jh_fail("Building tools/jh failed; see ${key_dir}/build.log")
+    endif()
   endif()
   # What the configured compiler really is, and that it matches the variant.
   jh_read_compiler_info("${work}" pointer_size cache_compiler cache_compiler_id cache_compiler_version)

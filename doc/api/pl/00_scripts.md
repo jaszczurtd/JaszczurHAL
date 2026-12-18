@@ -100,19 +100,20 @@ sieciowej to `scripts/jh ota firewall`; obsługuje `--check`, jawne
 Instaluje narzędzia kontroli jakości i generowanych projektów: kompilatory,
 CMake, Ninja, Python, Java, Valgrind, narzędzia Clang do sanitizerów
 i fuzzowania, clang-tidy, clang-format, toolchain Arm z newlib, OpenOCD,
-`gdb-multiarch`, obsługę portu szeregowego, libusb, rsync, `osv-scanner` oraz
-`cve-bin-tool`. Potem uruchamia `third_party/update_components.sh --no-sbom`,
+`gdb-multiarch`, obsługę portu szeregowego, libusb, rsync, `osv-scanner`,
+`cve-bin-tool` oraz Metrix++. Potem uruchamia `third_party/update_components.sh --no-sbom`,
 który buduje też przypięty cppcheck i zostawia SBOM z commita do sprawdzenia
 przez bramkę, a na końcu sprawdza każde wymagane polecenie i moduł Pythona. Wołają go `runmefirst.sh` i każdy linuksowy job CI, więc
-lokalna kontrola i CI pracują na tym samym zestawie narzędzi. Wydanie `osv-scanner`
-i commit upstream `cve-bin-tool` są przypięte w `third_party/osv_scanner_version.conf`
-i `third_party/cve_bin_tool_version.conf`, instalowane po sprawdzeniu SHA-256
-i wymieniane, gdy zainstalowany jest inny kod; `osv-scanner` trafia do
-`/usr/local/bin`, a `cve-bin-tool` przez pipx do `~/.local/bin`, skąd uruchamia
-je skan. `cve-bin-tool` jest instalowany z archiwum źródeł; kontrola sprawdza
-wersję i skrót archiwum zapisany przez pip w metadanych instalacji.
-Opcja `--check` tylko zgłasza brakujące narzędzia i skanery pochodzące z innego
-kodu; tak uruchamia go etap `tools`.
+lokalna kontrola i CI pracują na tym samym zestawie narzędzi. Wydanie
+`osv-scanner` oraz commity upstream `cve-bin-tool` i Metrix++ są przypięte
+w `third_party/osv_scanner_version.conf`, `third_party/cve_bin_tool_version.conf`
+i `third_party/metrixpp_version.conf`. Skrypt instaluje je po sprawdzeniu
+SHA-256 i wymienia, gdy znajdzie inny kod. `osv-scanner` trafia do
+`/usr/local/bin`, a `cve-bin-tool` i `metrix++` przez pipx do `~/.local/bin`,
+skąd uruchamiają je skan i etap `complexity`. Oba narzędzia pipx pochodzą
+z archiwów źródeł, a kontrola sprawdza wersję i skrót archiwum zapisany przez
+pip w metadanych instalacji. Opcja `--check` tylko zgłasza brakujące narzędzia
+i narzędzia pochodzące z innego kodu; tak uruchamia go etap `tools`.
 
 ### `runmefirst.ps1`
 
@@ -263,17 +264,21 @@ konfiguracji VS Code i SBOM przez
    kompilatora hosta i w prawdziwej bazie ARM;
 8. `cpd`: wykrywanie duplikatów PMD CPD w implementacjach C/C++ utrzymywanych
    w repozytorium oraz w skryptach Python;
-9. `stm32`: biblioteki STM32G474 dla kompilatora hosta, ARM i SX1276/SX1278;
-10. `rp`: kompilacje RP2040/RP2350, natywnego FreeRTOS i profili funkcji
+9. `complexity`: złożoność cyklomatyczna mierzona przez Metrix++ i złożoność
+   kognitywna zgłaszana przez clang-tidy dla własnego kodu projektu,
+   porównane z `config/tooling/complexity_baseline.tsv`
+   ([szczegóły](03_build_tests.md#etap-complexity));
+10. `stm32`: biblioteki STM32G474 dla kompilatora hosta, ARM i SX1276/SX1278;
+11. `rp`: kompilacje RP2040/RP2350, natywnego FreeRTOS i profili funkcji
     RP2040 z walidacją artefaktów;
-11. `esp-idf`: czyste kompilacje fixture'ów ESP-IDF dla ESP32-S3/ESP32,
+12. `esp-idf`: czyste kompilacje fixture'ów ESP-IDF dla ESP32-S3/ESP32,
     z porównaniem ich `sdkconfig` z rejestrem zegarów, oraz biblioteka
     ESP32-S3 ze wszystkimi funkcjami;
-12. `library-<target>`: biblioteki ze wszystkimi funkcjami dla każdego targetu
+13. `library-<target>`: biblioteki ze wszystkimi funkcjami dla każdego targetu
     RP i STM32, bez nagłówka projektu oraz dla aplikacji w ścieżce ze spacjami;
-13. `examples-<target>`: każda zadeklarowana konfiguracja przykładów dla
+14. `examples-<target>`: każda zadeklarowana konfiguracja przykładów dla
     RP2040, STM32G474 i ESP32-S3, tylko lokalnie;
-14. `security`: `scripts/check_vulnerabilities.sh` ze skanem CVE na SBOM.
+15. `security`: `scripts/check_vulnerabilities.sh` ze skanem CVE na SBOM.
 
 Pełne uruchomienie usuwa na starcie tylko zarządzane drzewa `.build/gate`,
 `.build/examples` oraz `.build/tests`; uruchomienie z `--stage` je zostawia,
@@ -351,6 +356,24 @@ wynik w innym katalogu, dzięki czemu taka migawka używa narzędzia zbudowanego
 już w tym checkoutcie dla tych samych wejść; `JH_JHBASE_DIR` wskazuje
 zewnętrzny jhbase, którego zawartość wchodzi do klucza; `JH_BOOTSTRAP_CMAKE`
 wybiera program cmake.
+
+Nowy klucz zawsze konfiguruje się w pustym drzewie roboczym. Po konfiguracji
+od zera bootstrap zapisuje wyniki sprawdzeń platformy (`check_*`,
+`try_compile`, `try_run`), nigdy ścieżki ani znalezione pakiety, w
+`.build/host-tools/<wariant>/checks/`. Zachowuje zapis tylko wtedy, gdy druga
+konfiguracja tego samego drzewa z jego użyciem daje te same pliki generowane
+i odpowiedzi CMake File API; sprawdzenia, które je zmieniają, zostają poza
+zapisem. Późniejszy klucz z tym samym hostem, zależnościami i plikami CMake
+przekazuje zapis do CMake przez `-C` i pomija te sprawdzenia. Gdy taka
+konfiguracja znajdzie inne pakiety albo kompilacja się nie powiedzie,
+bootstrap powtarza ją od zera.
+
+Na Linuksie bootstrap kompiluje przez ccache z jhbase, jeśli jest
+zainstalowany (w `JHBASE_TOOLS_ROOT` lub `.build/component-tools`), z
+ustawieniami i katalogiem pamięci podręcznej `jh compiler-cache`:
+`JH_COMPILER_CACHE_DIR`, a bez niego `~/.cache/jaszczurhal/ccache` (lub
+katalog w `XDG_CACHE_HOME`). Ustawienia `CCACHE_*` i launchery kompilatora
+ze środowiska nie mają na to wpływu.
 
 `-DJH_VERIFY_ONLY=ON` niczego nie buduje ani nie tworzy: zwraca opublikowany
 program zbudowany z bieżących źródeł albo kończy się błędem z poleceniem, które
@@ -1229,11 +1252,15 @@ Odczytuje plik CMake `compile_commands.json`, wybiera źródła JaszczurHAL, usu
 powtórzone wpisy kompilacji i
 wypisuje zakotwiczone wyrażenia regularne plików dla `run-clang-tidy`.
 
-Opcje `--root`, `--build-dir` i `--profile host|stm32` wskazują drzewo źródeł,
-katalog kompilacji i zestaw plików. `--output` zapisuje przefiltrowaną bazę.
+Opcje `--root`, `--build-dir` i `--profile` wskazują drzewo źródeł, katalog
+kompilacji i zestaw plików. `host` wybiera przenośne źródła HAL i `src/utils`
+bez kodu zewnętrznego, `stm32` backend STM32G474, `mock` backend mock, a
+`tools` jh host CLI i `tools/quality` bez testów jh. `--output` zapisuje
+przefiltrowaną bazę.
 Dla poleceń Arm GCC w kompilacjach STM32 narzędzie dodaje target
 `arm-none-eabi` i ścieżki nagłówków systemowych zgłoszone przez kompilator.
-`runalltests.sh` wykonuje to polecenie przed uruchomieniem `run-clang-tidy`.
+Etapy `clang-tidy` i `complexity` w `runalltests.sh` wykonują to polecenie
+przed uruchomieniem `run-clang-tidy`.
 
 ### `scripts/jh docs links`
 

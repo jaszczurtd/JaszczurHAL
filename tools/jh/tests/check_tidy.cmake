@@ -26,6 +26,10 @@ file(WRITE "${db}" [=[
  {"file":"../src/hal/codecs/cjson/cJSON.c","command":"cc"},
  {"file":"../src/utils/unity.c","command":"cc"},
  {"file":"../src/utils/internal/two.c","command":"cc"},
+ {"file":"../src/hal/impl/.mock/mock.c","command":"cc"},
+ {"file":"../tools/jh/src/tool.c","command":"cc"},
+ {"file":"../tools/jh/tests/tool_test.c","command":"cc"},
+ {"file":"../tools/quality/triage.c","command":"cc"},
  {"file":"../src/hal/impl/stm32g474/app.c","arguments":["clang","app.c"]}
 ]
 ]=])
@@ -38,6 +42,22 @@ if(NOT count EQUAL 2)
 endif()
 expect_string("${data}" "first.o" "first compile command" 0 output)
 expect_string("${data}" "${root}/src/utils/helper.c" "resolved source" 1 file)
+# The mock backend and the host tools, without the tool's tests.
+invoke(0 ${command} --profile mock)
+file(READ "${root}/out/db.json" data)
+string(JSON count LENGTH "${data}")
+if(NOT count EQUAL 1)
+    message(FATAL_ERROR "Expected the mock backend only: ${data}")
+endif()
+expect_string("${data}" "${root}/src/hal/impl/.mock/mock.c" "mock source" 0 file)
+invoke(0 ${command} --profile tools)
+file(READ "${root}/out/db.json" data)
+string(JSON count LENGTH "${data}")
+if(NOT count EQUAL 2)
+    message(FATAL_ERROR "Expected the host tools without their tests: ${data}")
+endif()
+expect_string("${data}" "${root}/tools/jh/src/tool.c" "tool source" 0 file)
+expect_string("${data}" "${root}/tools/quality/triage.c" "quality tool source" 1 file)
 invoke(0 ${command} --profile stm32)
 file(READ "${root}/out/db.json" data)
 string(JSON count LENGTH "${data}" 0 arguments)

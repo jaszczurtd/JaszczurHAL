@@ -4,6 +4,12 @@
 *__pycache__*
 *.py[cod]
 
+# Static code analysis
+metrixpp.db
+complexity.html
+complexity.csv
+complexity.xml
+
 # Fetched third-party dependencies
 third_party/FreeRTOS-Kernel/
 third_party/BearSSL/

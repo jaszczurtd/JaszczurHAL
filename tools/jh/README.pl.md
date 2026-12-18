@@ -1523,9 +1523,11 @@ Polecenie `jh compiler-cache --root . --name <label>` wypisuje ustawienia
 Bash. Z `--json` zwraca `unset` i `environment`. Opcja `--compiler-cache`
 w `jh example build` włącza ccache i podsumowanie statystyk.
 
-`jh tidy files --root . --build-dir <ścieżka> --profile host|stm32` odczytuje
-`compile_commands.json` i wypisuje pliki źródłowe dla clang-tidy. Opcja
-`--output <ścieżka>` zapisuje przefiltrowaną bazę kompilacji.
+`jh tidy files --root . --build-dir <ścieżka> --profile host|mock|stm32|tools`
+odczytuje `compile_commands.json` i wypisuje pliki źródłowe dla clang-tidy:
+przenośny kod HAL, backend mock, backend STM32G474 albo jh host CLI razem
+z `tools/quality`. Opcja `--output <ścieżka>` zapisuje przefiltrowaną bazę
+kompilacji.
 
 `jh ram check --file <ELF> --nm <ścieżka> --objdump <ścieżka>` sprawdza
 funkcje RP, które muszą działać z RAM. Śledzi skoki o znanym adresie docelowym.

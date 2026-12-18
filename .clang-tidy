@@ -41,6 +41,18 @@ Checks: >
 # Only diagnose headers under our own tree; never vendored or system headers.
 HeaderFilterRegex: 'src/(hal|utils)/(?!impl/arduino/(drivers|frameworks)|cJSON|lodepng).*'
 
+# The complexity stage of runalltests.sh runs only
+# readability-function-cognitive-complexity (SonarSource Cognitive
+# Complexity) and compares the results with
+# config/tooling/complexity_baseline.tsv; the check is deliberately not in
+# Checks above. The threshold is the SonarSource C/C++ default (rule S3776).
+# Increments inside macro expansions are ignored: in the source, a macro
+# call reads as one statement.
+CheckOptions:
+  readability-function-cognitive-complexity.Threshold: 25
+  readability-function-cognitive-complexity.IgnoreMacros: true
+  readability-function-cognitive-complexity.DescribeBasicIncrements: false
+
 # First-cut gate: report findings but do not yet hard-fail on every check.
 # (CI decides pass/fail; see ci.yml.) Leave empty here so the policy lives in
 # one place.

@@ -189,6 +189,7 @@ and the commit-gate checkouts of existing repositories.
 | `cppcheck` | The pinned cppcheck build (`scripts/run_cppcheck.sh`) |
 | `clang-tidy` | Host compile databases with and without the FreeRTOS POSIX tests, STM32 ARM and host-compiler databases, all below `.build/gate/` |
 | `cpd` | PMD CPD duplicate detection across owned C/C++ implementations and Python scripts |
+| `complexity` | Metrix++ cyclomatic and clang-tidy cognitive complexity of the project's own code against `config/tooling/complexity_baseline.tsv` |
 | `stm32` | STM32G474 host-compiler, ARM and SX1276/SX1278 static libraries |
 | `rp` | Pico SDK RP2040/RP2350 ARM/RP2350 RISC-V entry/core probes, six representative `01_core_runtime`/`18_freertos_suite` ELF/BIN/UF2 builds and the RP2040 feature profiles |
 | `esp-idf` | One clean compile-only `tests/fixtures/esp32s3_phase3` build with the pinned ESP-IDF and its validated multi-image manifest, the ESP32 Classic gamepad fixture, and the ESP32-S3 all-features `libJaszczurHAL.a` covering the whole target allowlist; the Phase 3 build must leave its `TMPDIR` empty |
@@ -233,6 +234,27 @@ duplicated token ranges and prints coverage globally and for mock, RP2040,
 STM32G474, shared, remaining portable code, and Python scripts. XML reports and
 deterministic file lists are written below `.build/gate/cpd/`. CPD `PASS` means
 zero groups at the configured language-specific thresholds.
+
+<a id="complexity-stage"></a>
+
+The complexity stage measures the project's own C/C++ code, which
+`config/tooling/complexity.json` selects. Metrix++, pinned in
+`third_party/metrixpp_version.conf`, counts the decision points of each
+function (McCabe's cyclomatic complexity minus one) and reports those above
+`cyclomaticLimit`. clang-tidy runs only
+`readability-function-cognitive-complexity`, which computes the SonarSource
+Cognitive Complexity, with the threshold set in `.clang-tidy`. It uses the
+databases of the clang-tidy stage plus the mock backend and the jh host CLI;
+the RP2040 and ESP32 backends have no host database, so only Metrix++
+measures them.
+
+Every function above a limit has a line in
+`config/tooling/complexity_baseline.tsv` with its highest value. The stage
+fails when a function newly exceeds a limit or grows more complex than its
+line. A function that became simpler or no longer exceeds the limit only
+appears in the report. To record the lower values, replace the baseline with
+`.build/gate/complexity/complexity_baseline.tsv`; that directory also holds
+the report, the selected files and the Metrix++ CSV export.
 
 Run `./runalltests.sh --commit` before pushing changes; Linux CI runs the same stages except the example builds.
 

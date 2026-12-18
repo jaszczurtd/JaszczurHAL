@@ -273,6 +273,11 @@ je stamtąd, niezależnie od zawartości `PATH`, i odrzucają inne wersje.
 Dla `cve-bin-tool` sprawdzają także skrót archiwum źródeł zapisany przez pip
 w metadanych instalacji; sam numer wersji nie potwierdza przypiętego commita.
 
+Metrix++, z którego korzysta etap `complexity`, jest przypięty tak samo
+w `metrixpp_version.conf` (archiwum źródeł commita upstream). Instalator
+umieszcza go przez pipx w `~/.local/bin`, a etap odrzuca instalację z inną
+wersją lub innym skrótem archiwum źródeł.
+
 picotool wymaga `libusb-1.0-0-dev` i `pkg-config`, aby uzyskać dostęp do USB.
 Jest budowany z Pico SDK w ustalonej wersji i używa zawartego w SDK submodułu
 Mbed TLS do obliczania skrótów oraz podpisywania obrazów RP2350. W Linuksie i

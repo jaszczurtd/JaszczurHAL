@@ -401,9 +401,11 @@ if(BUILD_TESTING)
   set_tests_properties(jh_clocks PROPERTIES TIMEOUT 300)
   if(JH_TEST_VALGRIND)
     # The in-process ESP-IDF manifest and Credentials configure cases took
-    # jh_cli_failures and jh_library_api past 120 s under Valgrind in CI;
-    # locally they took 55 s and 63 s. Leave room for slower CI hosts.
-    set_tests_properties(jh_cli_failures jh_library_api PROPERTIES TIMEOUT 600)
+    # jh_library_api past 120 s under Valgrind in CI; locally it took 63 s.
+    # With the upload, cache and editor cases, jh_cli_failures took 494 s
+    # locally and ran past 600 s in CI. Leave room for slower CI hosts.
+    set_tests_properties(jh_library_api PROPERTIES TIMEOUT 600)
+    set_tests_properties(jh_cli_failures PROPERTIES TIMEOUT 1500)
   endif()
   if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
     add_test(NAME jh_config_preprocessor COMMAND jh_config_test
