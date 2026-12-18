@@ -136,6 +136,7 @@ bool jh_ide_recommendations(jh_esp_t *env, jb_string_t *extensions,
 }
 
 static void templates(jh_cli_t *ctx, const char *root, bool library,
+                      const jh_hardware_registry_t *registry,
                       templates_t *out) {
   const jh_esp_options_t options = {.base = ctx->base};
   jh_vscode_t ide = {
@@ -144,13 +145,11 @@ static void templates(jh_cli_t *ctx, const char *root, bool library,
       .target = "rp2040",
       .board = "pico",
       .assembly = "",
-      .generated_build = JH_VSCODE_FOLDER "/.build"};
+      .generated_build = JH_VSCODE_FOLDER "/.build",
+      .registry = registry};
   jh_esp_t *e = &ide.env;
-  jh_hardware_registry_init(&ide.registry);
   jb_json_tree_t *contract = NULL, *manifest = NULL;
-  if (!esp_list_init(e, &e->strings) ||
-      jh_hardware_registry_load(&ide.registry, root, JH_ESP_MAX_BYTES,
-                                e->failure) != HAL_OK)
+  if (!esp_list_init(e, &e->strings))
     goto done;
   const char *tooling = esp_join(e, root, "config/tooling");
   jb_json_tree_view_t source = {0};
@@ -163,8 +162,8 @@ static void templates(jh_cli_t *ctx, const char *root, bool library,
     goto done;
   esp_json_t json = {0};
   if (library) {
-    const jh_board_descriptor_t *target = jh_board_registry_find(
-        &ide.registry.boards.targets, jh_span(ide.target));
+    const jh_board_descriptor_t *target =
+        jh_board_registry_find(&registry->boards.targets, jh_span(ide.target));
     if (target)
       ide.board = jh_ide_field(e, target->root, "defaultBoard");
     (void)jh_ide_format_json(e, jh_json_field(source, "settings"), 4, true,
@@ -191,13 +190,13 @@ static void templates(jh_cli_t *ctx, const char *root, bool library,
 done:
   jb_json_tree_destroy(manifest);
   jb_json_tree_destroy(contract);
-  jh_hardware_registry_destroy(&ide.registry);
   jh_list_destroy(&e->strings);
 }
 
 typedef struct {
   jh_cli_t *ctx;
   const char *root;
+  const jh_hardware_registry_t *registry;
   bool check, library;
   size_t files, changed;
 } batch_t;
@@ -284,7 +283,7 @@ static void generate_examples(batch_t *batch, const templates_t *docs) {
         ctx,
         JH_PARTS(jh_span(JH_VSCODE_FOLDER "/../../.build/examples/"), name));
     if (ctx->failure.status == HAL_OK)
-      jh_ide_example(ctx, path, build, project->documents);
+      jh_ide_example(ctx, batch->registry, path, build, project->documents);
   }
   for (size_t i = 0; i < jb_vector_size(&projects); ++i) {
     example_t *project = jb_vector_at(&projects, i);
@@ -307,12 +306,19 @@ int jh_cli_generate_vscode(jh_cli_t *ctx) {
   if (!jh_cli_require(ctx, ctx->json ? HAL_EINVAL : HAL_OK, 2,
                       "VS Code generation does not support --json"))
     return 0;
+  /* Load the registry once for the templates and every example. */
+  jh_hardware_registry_t registry = {0};
+  jh_hardware_registry_init(&registry);
   batch_t batch = {.ctx = ctx,
                    .root = root,
+                   .registry = &registry,
                    .library = library,
                    .check = ctx->args.present[opt_check]};
   templates_t docs = {0};
-  templates(ctx, root, library, &docs);
+  if (ctx->failure.status == HAL_OK &&
+      jh_hardware_registry_load(&registry, root, JH_ESP_MAX_BYTES,
+                                &ctx->failure) == HAL_OK)
+    templates(ctx, root, library, &registry, &docs);
   const char *directory = library ? ".vscode" : "vscode/examples";
   publish(&batch, directory, "settings.json", &docs.settings);
   publish(&batch, directory, "tasks.json", &docs.tasks);
@@ -329,6 +335,7 @@ int jh_cli_generate_vscode(jh_cli_t *ctx) {
   jb_string_destroy(&docs.launch);
   jb_string_destroy(&docs.keys);
   jb_string_destroy(&docs.extensions);
+  jh_hardware_registry_destroy(&registry);
   if (ctx->failure.status != HAL_OK) {
     if (!library && ctx->failure.exit_code != 130)
       ctx->failure.exit_code = 1;

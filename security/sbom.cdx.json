@@ -1676,9 +1676,9 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:lwip@2.2.1",
+      "bom-ref": "pkg:lwip@2.2.2",
       "name": "lwIP",
-      "version": "2.2.1",
+      "version": "2.2.2",
       "scope": "optional",
       "licenses": [
         {
@@ -2624,5 +2624,5 @@
       ]
     }
   ],
-  "serialNumber": "urn:uuid:c607d519-5344-e037-2979-be4295f4e42c"
+  "serialNumber": "urn:uuid:8219c9d6-6b9d-a592-efc0-1db324185a73"
 }

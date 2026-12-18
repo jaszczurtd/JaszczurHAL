@@ -237,11 +237,12 @@ typedef struct {
  */
 typedef struct {
   jh_json_location_t *where;
-  size_t max_bytes;      /**< Limit of one schema file. */
-  size_t schema_bytes;   /**< Bytes of the loaded documents. */
-  jb_vector_t documents; /**< jh_json_document_t pointers, the root first. */
-  jb_vector_t reports;   /**< jh_schema_report_t of the last validation. */
-  jb_vector_t scratch;   /**< Validator workspace, sized on first use. */
+  size_t max_bytes;       /**< Limit of one schema file. */
+  size_t schema_bytes;    /**< Bytes of the loaded documents. */
+  jb_vector_t documents;  /**< jh_json_document_t pointers, the root first. */
+  jb_vector_t reports;    /**< jh_schema_report_t of the last validation. */
+  unsigned char *scratch; /**< Validator workspace, allocated on first use. */
+  size_t scratch_size;
 } jh_schema_files_t;
 
 /** Start empty schema files reading through where. files must be zero or

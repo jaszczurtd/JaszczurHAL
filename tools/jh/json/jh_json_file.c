@@ -985,7 +985,6 @@ void jh_schema_files_init(jh_schema_files_t *files, jh_json_location_t *where,
   // Initialization only checks its arguments, which are valid here.
   (void)jb_vector_init(&files->documents, sizeof(jh_json_document_t *), heap);
   (void)jb_vector_init(&files->reports, sizeof(jh_schema_report_t), heap);
-  (void)jb_vector_init(&files->scratch, 1, heap);
 }
 
 void jh_schema_files_destroy(jh_schema_files_t *files) {
@@ -995,7 +994,8 @@ void jh_schema_files_destroy(jh_schema_files_t *files) {
     document_free(document_at(files, index));
   jb_vector_destroy(&files->documents);
   jb_vector_destroy(&files->reports);
-  jb_vector_destroy(&files->scratch);
+  if (files->scratch != NULL)
+    jb_heap_allocator()->release(jb_heap_allocator()->context, files->scratch);
   *files = empty;
 }
 
@@ -1190,15 +1190,23 @@ static hal_status_t validate_files(jh_schema_files_t *files,
     return jh_fail_arguments(failure);
   if (jb_vector_size(&files->documents) == 0)
     return jh_fail_text(failure, HAL_ESTATE, 3, "no root schema is loaded");
-  if (jb_vector_size(&files->scratch) == 0) {
+  if (files->scratch == NULL) {
     size_t needed;
     hal_status_t status = jh_require(
         failure, jh_json_schema_workspace_size(&schema_limits, &needed), 4,
         "schema workspace overflow");
-    if (status == HAL_OK)
-      status = zeroed(&files->scratch, needed, failure);
+    /* The validator writes its arenas before it reads them, so the workspace
+     * is not cleared. It is sized for the largest limits: clearing it would
+     * touch tens of MiB per set of schema files, mostly never used. */
+    const jb_allocator_t *heap = jb_heap_allocator();
+    if (status == HAL_OK) {
+      files->scratch = heap->allocate(heap->context, needed);
+      status = jh_fail_storage(failure,
+                               files->scratch != NULL ? HAL_OK : HAL_ENOMEM);
+    }
     if (status != HAL_OK)
       return status;
+    files->scratch_size = needed;
   }
   clear_reports(files);
   const jh_json_schema_source_t source = source_of(document_at(files, 0));
@@ -1218,7 +1226,7 @@ static hal_status_t validate_files(jh_schema_files_t *files,
   }
   const hal_status_t status = jh_json_schema_validate(
       &instance->doc, &source, load_schema, files, collect_report, files,
-      workspace_of(&files->scratch), &limits);
+      (jb_json_workspace_t){files->scratch, files->scratch_size}, &limits);
   if (status == HAL_OK || status == HAL_ECONFIG)
     return status;
   const bool file_error =

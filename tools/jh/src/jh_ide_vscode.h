@@ -14,7 +14,8 @@
 
 typedef struct {
   jh_esp_t env;
-  jh_hardware_registry_t registry;
+  /** Borrowed: one loaded registry serves a whole batch of projects. */
+  const jh_hardware_registry_t *registry;
   jh_project_config_t declarations;
   jb_vector_t builds;
   jb_json_tree_view_t manifest, assemblies, task_template, task_aliases,
@@ -36,7 +37,9 @@ bool jh_ide_format(jh_esp_t *e, jb_json_tree_view_t value, uint32_t indent,
                    jb_string_t *text);
 bool jh_ide_format_json(jh_esp_t *e, jb_json_tree_view_t value, uint32_t indent,
                         bool ascii, jb_string_t *text);
-void jh_ide_example(jh_cli_t *ctx, const char *project, const char *build,
+/** Render the documents of one example with the registry of the batch. */
+void jh_ide_example(jh_cli_t *ctx, const jh_hardware_registry_t *registry,
+                    const char *project, const char *build,
                     jb_string_t documents[3]);
 void jh_ide_create(jh_cli_t *ctx, jh_vscode_t *ide);
 void jh_ide_documents(jh_vscode_t *ide, jb_string_t documents[3]);

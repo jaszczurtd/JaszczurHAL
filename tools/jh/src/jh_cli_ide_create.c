@@ -87,7 +87,7 @@ static bool select_target(jh_cli_t *ctx, jh_vscode_t *ide) {
   jh_esp_t *e = &ide->env;
   ide->target = option(ctx, e, opt_target, "rp2040");
   const jh_board_descriptor_t *target = jh_board_registry_find(
-      &ide->registry.boards.targets, jh_span(ide->target));
+      &ide->registry->boards.targets, jh_span(ide->target));
   if (!target)
     return ESP_FAIL(e, jh_span("unknown target '"), jh_span(ide->target),
                     jh_span("'"));
@@ -96,8 +96,8 @@ static bool select_target(jh_cli_t *ctx, jh_vscode_t *ide) {
   if (!*ide->board)
     return ESP_FAIL(e, jh_span("no default board for target "),
                     jh_span(ide->target), jh_span(", pass --board"));
-  const jh_board_descriptor_t *board =
-      jh_board_registry_find(&ide->registry.boards.boards, jh_span(ide->board));
+  const jh_board_descriptor_t *board = jh_board_registry_find(
+      &ide->registry->boards.boards, jh_span(ide->board));
   return (board && jh_ide_applicable_board(board->root, ide->target)) ||
          ESP_FAIL(e, jh_span("unknown board '"), jh_span(ide->board),
                   jh_span("' for target '"), jh_span(ide->target),

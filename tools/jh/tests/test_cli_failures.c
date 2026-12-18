@@ -1350,18 +1350,20 @@ static void check_cross_volume(const char *root, const char *work) {
 #define ABSOLUTE_HAL "/HAL root#1"
 #define SCHEMA_BASE "file:///HAL%20root%231"
 #endif
+  jh_hardware_registry_t registry = {0};
+  jh_hardware_registry_init(&registry);
   jh_vscode_t ide = {.env = {.options = &host_options,
                              .failure = &ctx.failure,
                              .repo_root = root},
+                     .registry = &registry,
                      .hal_relative = ABSOLUTE_HAL,
                      .generated_build = JH_VSCODE_FOLDER "/.build"};
   jh_esp_t *e = &ide.env;
-  jh_hardware_registry_init(&ide.registry);
   jh_project_config_init(&ide.declarations);
   jb_json_tree_t *manifest = NULL, *settings = NULL;
   if (jh_cli_ok(&ctx, jh_list_init(&ctx.strings)) &&
       esp_list_init(e, &e->strings) &&
-      jh_hardware_registry_load(&ide.registry, root, JH_ESP_MAX_BYTES,
+      jh_hardware_registry_load(&registry, root, JH_ESP_MAX_BYTES,
                                 &ctx.failure) == HAL_OK) {
     ide.project = esp_join(e, work, "other volume project");
     ctx.args.present[opt_force] = true;
@@ -1391,7 +1393,7 @@ static void check_cross_volume(const char *root, const char *work) {
   jb_json_tree_destroy(settings);
   jb_json_tree_destroy(manifest);
   jh_project_config_destroy(&ide.declarations);
-  jh_hardware_registry_destroy(&ide.registry);
+  jh_hardware_registry_destroy(&registry);
   jh_list_destroy(&e->strings);
   jh_list_destroy(&ctx.strings);
   jh_failure_destroy(&ctx.failure);

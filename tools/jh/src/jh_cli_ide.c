@@ -85,7 +85,7 @@ static bool manifest_board(jh_vscode_t *ide, jb_json_tree_view_t layer,
     return true;
   const char *name = jh_ide_field(&ide->env, layer, "board");
   const jh_board_descriptor_t *board =
-      jh_board_registry_find(&ide->registry.boards.boards, jh_span(name));
+      jh_board_registry_find(&ide->registry->boards.boards, jh_span(name));
   if (!board || !jh_ide_applicable_board(board->root, target))
     return ESP_FAIL(&ide->env, jh_span("invalid manifest board '"),
                     jh_span(name), jh_span("' for target "), jh_span(target));
@@ -145,7 +145,7 @@ static bool select_board(jh_cli_t *ctx, jh_vscode_t *ide) {
   }
   if (*ide->target != '\0' && *ide->board == '\0') {
     const jh_board_descriptor_t *descriptor = jh_board_registry_find(
-        &ide->registry.boards.targets, jh_span(ide->target));
+        &ide->registry->boards.targets, jh_span(ide->target));
     if (descriptor != NULL)
       ide->board = jh_ide_field(e, descriptor->root, "defaultBoard");
   }
@@ -161,7 +161,7 @@ static jb_json_tree_t *load_assemblies(jh_vscode_t *ide,
   jb_string_t text = {0};
   jb_json_tree_t *tree = NULL;
   if (esp_storage(e, jb_string_init(&text, jb_heap_allocator())) &&
-      jh_hardware_load(&hardware, &ide->registry, device_tree, e->failure) ==
+      jh_hardware_load(&hardware, ide->registry, device_tree, e->failure) ==
           HAL_OK &&
       jh_hardware_list(&hardware, &text, e->failure) == HAL_OK)
     tree = esp_parse_text(e, jh_string_span(&text), &ide->assemblies);
@@ -471,7 +471,8 @@ static void write_outputs(jh_cli_t *ctx, jh_vscode_t *ide, const char *vscode,
 
 static void project_documents(jh_cli_t *ctx, const char *project, bool picker,
                               bool check, bool dry_run, bool templates_only,
-                              const char *build, jb_string_t *documents);
+                              const char *build, jb_string_t *documents,
+                              const jh_hardware_registry_t *shared);
 
 int jh_cli_ide_vscode(jh_cli_t *ctx) {
   if (!strcmp(ctx->command->second, "create-example")) {
@@ -480,7 +481,7 @@ int jh_cli_ide_vscode(jh_cli_t *ctx) {
                                 ? ctx->args.values[opt_output]
                                 : JH_STANDALONE_NAME;
       project_documents(ctx, project, false, false, false, true,
-                        JH_VSCODE_FOLDER "/.build", NULL);
+                        JH_VSCODE_FOLDER "/.build", NULL, NULL);
     }
     return 0;
   }
@@ -507,13 +508,15 @@ int jh_cli_ide_vscode(jh_cli_t *ctx) {
   const char *project =
       jh_cli_path(ctx, ctx->args.values[opt_project], ctx->base, true);
   project_documents(ctx, project, picker, check, dry_run, templates_only, NULL,
-                    NULL);
+                    NULL, NULL);
   return 0;
 }
 
-void jh_ide_example(jh_cli_t *ctx, const char *project, const char *build,
+void jh_ide_example(jh_cli_t *ctx, const jh_hardware_registry_t *registry,
+                    const char *project, const char *build,
                     jb_string_t documents[3]) {
-  project_documents(ctx, project, false, false, true, true, build, documents);
+  project_documents(ctx, project, false, false, true, true, build, documents,
+                    registry);
 }
 
 void jh_ide_documents(jh_vscode_t *ide, jb_string_t documents[3]) {
@@ -529,14 +532,18 @@ void jh_ide_documents(jh_vscode_t *ide, jb_string_t documents[3]) {
 
 static void project_documents(jh_cli_t *ctx, const char *project, bool picker,
                               bool check, bool dry_run, bool templates_only,
-                              const char *build, jb_string_t *documents) {
+                              const char *build, jb_string_t *documents,
+                              const jh_hardware_registry_t *shared) {
   const jh_esp_options_t options = {.base = ctx->base};
+  /* A batch passes the registry it loaded once from the same --root. */
+  jh_hardware_registry_t owned = {0};
+  jh_hardware_registry_init(&owned);
   jh_vscode_t ide = {.env = {.options = &options, .failure = &ctx->failure},
                      .picker_only = picker,
                      .generated_build = build,
-                     .project = project};
+                     .project = project,
+                     .registry = shared != NULL ? shared : &owned};
   jh_esp_t *e = &ide.env;
-  jh_hardware_registry_init(&ide.registry);
   jh_project_config_init(&ide.declarations);
   jb_json_tree_t *manifest = NULL, *tasks = NULL, *launch = NULL,
                  *assemblies = NULL, *tree_check = NULL, *settings = NULL,
@@ -611,8 +618,9 @@ static void project_documents(jh_cli_t *ctx, const char *project, bool picker,
       goto done;
   }
   if (!esp_ok(e) || !jh_ide_validate_task_aliases(&ide) ||
-      jh_hardware_registry_load(&ide.registry, e->repo_root, JH_ESP_MAX_BYTES,
-                                e->failure) != HAL_OK)
+      (shared == NULL &&
+       jh_hardware_registry_load(&owned, e->repo_root, JH_ESP_MAX_BYTES,
+                                 e->failure) != HAL_OK))
     goto done;
   if (create) {
     /* A new project ignores local settings and any unrelated files left in
@@ -646,7 +654,7 @@ static void project_documents(jh_cli_t *ctx, const char *project, bool picker,
   if (ide.assemblies.tree != NULL &&
       esp_storage(e, jb_vector_init(&ide.builds, sizeof(example_build_t),
                                     jb_heap_allocator())))
-    jh_project_matrix(ctx, &ide.registry, "", ide.project, false, &ide.builds);
+    jh_project_matrix(ctx, ide.registry, "", ide.project, false, &ide.builds);
   if (documents) {
     /* A batch validates and renders every project before publishing any. */
     jh_ide_documents(&ide, documents);
@@ -658,7 +666,7 @@ done:
     ctx->failure.exit_code = 3;
   jb_vector_destroy(&ide.builds);
   jh_project_config_destroy(&ide.declarations);
-  jh_hardware_registry_destroy(&ide.registry);
+  jh_hardware_registry_destroy(&owned);
   jb_json_tree_destroy(tree_check);
   jb_json_tree_destroy(additions);
   jb_json_tree_destroy(base_keys);

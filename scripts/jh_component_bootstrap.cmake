@@ -9,7 +9,12 @@ include("${CMAKE_CURRENT_LIST_DIR}/../cmake/jh_version_pins.cmake")
 # lock is below .build, which may itself be a link, for example to another
 # disk: path may name it or its real path. Nothing below it may be a link.
 function(jh_validate_component_lock path)
-    file(REAL_PATH "${root}/.build" real)
+    # A fresh checkout has no .build yet, and newer CMake warns about the
+    # real path of a missing one.
+    set(real "${root}/.build")
+    if(EXISTS "${real}")
+        file(REAL_PATH "${real}" real)
+    endif()
     set(parent "${path}")
     while(NOT parent STREQUAL "${root}/.build" AND NOT parent STREQUAL real)
         if(IS_SYMLINK "${parent}")

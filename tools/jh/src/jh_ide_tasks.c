@@ -24,7 +24,7 @@ bool jh_ide_applicable_board(jb_json_tree_view_t board, const char *target) {
 static void board_options(jh_vscode_t *ide, esp_json_t *json,
                           const char **selected, bool library) {
   jh_esp_t *e = &ide->env;
-  const jh_board_registry_t *registry = &ide->registry.boards;
+  const jh_board_registry_t *registry = &ide->registry->boards;
   for (int pass = 0; pass < (library ? 1 : 2); ++pass) {
     for (size_t i = 0; i < jb_vector_size(&registry->targets); ++i) {
       const jh_board_descriptor_t *target =

@@ -274,7 +274,7 @@ static void generated_cmake(jh_vscode_t *ide, esp_json_t *json,
                             const char *output) {
   jh_esp_t *e = &ide->env;
   const jh_board_descriptor_t *target = jh_board_registry_find(
-      &ide->registry.boards.targets, jh_span(ide->target));
+      &ide->registry->boards.targets, jh_span(ide->target));
   if (!target) {
     (void)ESP_FAIL(e, jh_span("unknown target "), jh_span(ide->target));
     return;
