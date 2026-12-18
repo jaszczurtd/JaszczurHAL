@@ -125,9 +125,8 @@ również pozostają w tym pliku.
 Przed przygotowaniem wydania sprawdź poprawność żądanych funkcji:
 
 ```bash
-python3 scripts/generate_hal_features.py --lint --input-root .
-python3 scripts/generate_hal_features.py \
-  --lint --effective --input-root . \
+scripts/jh feature lint --root . --input-root .
+scripts/jh feature lint --root . --effective --input-root . \
   --resolution-output .build/effective-feature-resolution.json
 ```
 
@@ -527,7 +526,7 @@ Domyślny profil to `rp2040:pico`. Dane platformy i płytki pochodzą z `boards/
 Profil może też pochodzić z katalogu konfiguracji z `device_tree.json`.
 Zadanie `Library: Select device tree configuration` pyta o katalog i wypisuje
 jego montaże z wariantami, a z terminala to samo robi
-`python3 scripts/vscode_library_workspace.py select --config-dir <katalog>
+`scripts/jh ide library --root . --action select --config-dir <katalog>
 --assembly <klucz> [--variant <id>]`. Stan lokalny przechowuje wtedy tylko
 katalog, montaż i wariant; platformę i płytkę ustala montaż. Taki profil
 buduje i instaluje do `<target>/<assembly>/<skrót>/`, gdzie skrót wynika
@@ -544,8 +543,8 @@ zapisany profil także wtedy, gdy nie da się go już rozwiązać.
 Pliki `.vscode` przechowywane w katalogu głównym repozytorium są generowane na podstawie rejestru płytek. Po zmianie rejestru lub zadań sprawdź albo odtwórz pliki generowane:
 
 ```bash
-python3 scripts/sync_generated.py --check
-python3 scripts/sync_generated.py --write
+scripts/jh generate all --root . --check
+scripts/jh generate all --root . --write
 ```
 
 Skróty wgrywania, monitora szeregowego i sondy debugowej dotyczą wyłącznie projektów firmware. Celowo nie są zdefiniowane dla otwartego katalogu głównego repozytorium.
@@ -555,7 +554,7 @@ Skróty wgrywania, monitora szeregowego i sondy debugowej dotyczą wyłącznie p
 Utwórz projekt, sprawdź jego konfigurację i skompiluj go następującymi poleceniami:
 
 ```bash
-./vscode/tools/create-vscode-example.py --output /path/to/project
+./scripts/jh ide create-example --root . --output /path/to/project
 ./vscode/entry/jh-vscode config-dump --project /path/to/project
 ./vscode/entry/jh-vscode build --project /path/to/project
 ```

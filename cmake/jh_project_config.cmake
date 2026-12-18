@@ -102,8 +102,10 @@ function(jh_project_config_tool OUT_VAR ROOT SCRATCH)
     endif()
     include("${ROOT}/cmake/jh_jhbase.cmake")
     jh_native_installer_enabled(_jh_native)
-    set(_jh_pt_result "${SCRATCH}/jh-tool.txt")
-    file(REMOVE "${_jh_pt_result}")
+    # Callers may share a generated-header directory. Keep the bootstrap
+    # reply private to this invocation and out of the published files.
+    string(RANDOM LENGTH 16 ALPHABET 0123456789abcdef _jh_pt_nonce)
+    set(_jh_pt_result "${SCRATCH}/jh-tool-${_jh_pt_nonce}.txt")
     execute_process(
         COMMAND "${CMAKE_COMMAND}" "-DJH_ROOT=${ROOT}" -DJH_VERIFY_ONLY=ON
             "-DJH_WITH_INSTALLER=${_jh_native}"
@@ -112,10 +114,12 @@ function(jh_project_config_tool OUT_VAR ROOT SCRATCH)
         OUTPUT_VARIABLE _jh_pt_output
         ERROR_VARIABLE _jh_pt_output)
     if(NOT _jh_pt_code EQUAL 0 OR NOT EXISTS "${_jh_pt_result}")
+        file(REMOVE "${_jh_pt_result}")
         string(STRIP "${_jh_pt_output}" _jh_pt_output)
         message(FATAL_ERROR "Project configuration needs the jh host CLI: ${_jh_pt_output}")
     endif()
     file(STRINGS "${_jh_pt_result}" _jh_pt_lines LIMIT_COUNT 1 ENCODING UTF-8)
+    file(REMOVE "${_jh_pt_result}")
     _jh_tool_configure_depends("${ROOT}" "${_jh_pt_lines}")
     set(${OUT_VAR} "${_jh_pt_lines}" PARENT_SCOPE)
 endfunction()
@@ -148,7 +152,8 @@ function(jh_verify_freertos_kernel ROOT DIRECTORY)
         endif()
         execute_process(
             COMMAND "${CMAKE_COMMAND}" -E env JH_WITH_INSTALLER=OFF
-                "${Python3_EXECUTABLE}" "${ROOT}/scripts/component_manager.py"
+                "JH_COMPONENT_PYTHON=${Python3_EXECUTABLE}"
+                "${CMAKE_COMMAND}" -P "${ROOT}/scripts/jh_components.cmake" --
                 component freertos --enable --repo-root "${ROOT}" ${_jh_kernel_args}
             RESULT_VARIABLE _jh_status)
         if(NOT _jh_status EQUAL 0)

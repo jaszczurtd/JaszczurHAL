@@ -36,6 +36,8 @@ entry point.
 |-----------|-----|------------------|---------|
 | jhbase | `jhbase_version.conf` | `jhbase/` | Basics library of the C tooling plan (UTF-8, JSON, exact numbers, writer); defines `hal_status_t` and `COUNTOF` for every HAL build, and its `third_party/*_version.conf` are the only pins of utf8proc, Unity, cppcheck, PMD and the RISC-V toolchain |
 | utf8proc | `jhbase/third_party/utf8proc_version.conf` | `utf8proc/` | Optional Unicode normalization and character properties in jhbase; kept outside its clean checkout |
+| libyaml | `libyaml_version.conf` | `libyaml/` | Parses the GitHub Actions workflow for the host tests |
+| tomlc17 | `tomlc17_version.conf` | `tomlc17/` | Parses vulnerability decisions for the scanners and their host tests |
 | PCRE2 | `pcre2_version.conf` | `pcre2/` | Host-only regex backend for `jh` schema validation; static PCRE2-8 without JIT |
 | BearSSL | `bearssl_version.conf` | `BearSSL/` | TLS engine used by host, RP and STM32 builds |
 | cJSON | `cjson_version.conf` | `cJSON/` | JSON parser and utility API |
@@ -226,7 +228,7 @@ the ignored installation so the updater can replace stale or modified content.
 The pin includes authenticated x86-64/AArch64 Linux assets and the native AMD64
 Windows ZIP. Native ARM targets continue to use `arm-none-eabi`; they do not
 consume this RISC-V toolchain. A bump of this pin in jhbase has to suit the
-Pico SDK pinned here: `tests/test_rp_sdk_support.py` checks that the SDK
+Pico SDK pinned here: `tests/test_rp_sdk_support.cmake` checks that the SDK
 detects the pinned triple and that the compiler accepts one of the Zcmp flag
 sets the SDK probes. jhbase also pins the Xtensa toolchain of its ESP32-S3
 profile. HAL takes its Xtensa compiler from ESP-IDF instead, and

@@ -283,12 +283,15 @@ static void collect_groups(jh_cli_t *ctx, example_runner_t *runner,
 }
 
 static bool build_environment(jh_cli_t *ctx, jb_vector_t *values,
-                              jb_vector_t *entries, size_t jobs) {
+                              jb_vector_t *entries, size_t jobs,
+                              const char *root) {
   const jh_esp_options_t options = {0};
   jh_esp_t environment = {.options = &options, .failure = &ctx->failure};
   const char *count = jh_cli_size(ctx, jobs);
   if (esp_list_init(&environment, &environment.strings) &&
       esp_environment_capture(&environment, values) &&
+      (!ctx->args.present[opt_compiler_cache] ||
+       jh_cache_environment(ctx, root, ctx->args.values[opt_target], values)) &&
       esp_environment_set(&environment, values, "CMAKE_BUILD_PARALLEL_LEVEL",
                           count) &&
       esp_environment_set(&environment, values, "JH_VSCODE_MEMORY_OVERVIEW",
@@ -336,7 +339,7 @@ void jh_example_build(jh_cli_t *ctx, const char *root, const char *examples,
              jh_cli_ok(ctx, jb_fs_mkdir(logs, true))) {
     const size_t workers = budget > 1 && groups > 1 ? 2 : 1;
     const size_t jobs = budget / workers;
-    if (build_environment(ctx, &values, &entries, jobs)) {
+    if (build_environment(ctx, &values, &entries, jobs, root)) {
       runner.environment = jb_vector_const_data(&entries);
       fprintf(runner.summary,
               "scheduler: %zu project worker(s), %zu compiler job(s) each\n",
@@ -359,6 +362,27 @@ void jh_example_build(jh_cli_t *ctx, const char *root, const char *examples,
             runner.summary,
             "built %zu configuration(s) from %zu example project(s) for %s\n",
             configurations, projects, target);
+      }
+      if (ctx->args.present[opt_compiler_cache] && !jh_cli_canceled(NULL)) {
+        const char *args[] = {"--show-log-stats", NULL};
+        const jb_process_options_t options = {
+            .executable =
+                esp_environment_get(&values, "CMAKE_C_COMPILER_LAUNCHER"),
+            .arguments = args,
+            .working_directory = root,
+            .environment = runner.environment,
+            .output = log_output,
+            .canceled = jh_cli_canceled,
+            .context = runner.summary};
+        jb_process_result_t result = {0};
+        const hal_status_t status = jb_process_run(&options, &result);
+        (void)jh_cli_require(ctx,
+                             status != HAL_OK ? status
+                             : result.exited && !result.exit_code &&
+                                     !result.term_signal
+                                 ? HAL_OK
+                                 : HAL_EIO,
+                             1, "cannot read compiler cache statistics");
       }
     }
   }

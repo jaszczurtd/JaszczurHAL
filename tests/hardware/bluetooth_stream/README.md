@@ -19,10 +19,13 @@ Build and upload all eight assembly and runtime combinations separately:
 | `nucleo-pim730` | `stm32g474` | NUCLEO-G474RE + PIM730/RM2 | bare-metal, FreeRTOS |
 
 This table is the fixture's hardware matrix. `device_tree.json` describes the
-hardware of every assembly, `nucleo-pim730` being the default;
-`hal_project_config.h` declares the `FREERTOS` variant, and
-`tests/test_hardware_fixture_files.py`, run explicitly, checks that all eight
-assembly/runtime combinations are listed; it does not compile the firmware. `pico-rm2` and `nucleo-pim730` are a plain Pico and a plain
+hardware of every assembly, with `nucleo-pim730` as the default.
+`hal_project_config.h` declares the `FREERTOS` variant. Enable
+`JH_ENABLE_HARDWARE_FIXTURE_CHECKS` to run `tests/test_hardware_fixture_files.cmake`
+through CTest. It checks all eight assembly and runtime combinations without
+compiling the firmware.
+
+`pico-rm2` and `nucleo-pim730` are a plain Pico and a plain
 NUCLEO-G474RE with an external PIM730/RM2 module; the table below repeats the
 module wiring. These names select assemblies, not board profiles;
 use `--assembly` even when an assembly shares an old profile name.

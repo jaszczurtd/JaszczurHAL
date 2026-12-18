@@ -11,7 +11,6 @@ set -euo pipefail
 
 THIRD_PARTY_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${THIRD_PARTY_DIR}/.." && pwd)"
-PYTHON="${JH_COMPONENT_PYTHON:-python3}"
 SBOM="${REPO_ROOT}/security/sbom.cdx.json"
 
 refresh_sbom=1
@@ -22,8 +21,7 @@ for arg in "$@"; do
             refresh_sbom=0
             continue
             ;;
-        # argparse also takes unambiguous prefixes, such as --verify for
-        # --verify-only. Another --repo-root synchronizes a different checkout,
+        # Also recognize --verify for --verify-only. Another --repo-root synchronizes a different checkout,
         # whose own launcher refreshes its SBOM.
         -h|--h*|--v*|--r*)
             refresh_sbom=0
@@ -32,7 +30,7 @@ for arg in "$@"; do
     manager_args+=("${arg}")
 done
 
-"${PYTHON}" "${REPO_ROOT}/scripts/component_manager.py" all \
+"${JH_BOOTSTRAP_CMAKE:-cmake}" -P "${REPO_ROOT}/scripts/jh_components.cmake" -- all \
     --repo-root "${REPO_ROOT}" ${manager_args[@]+"${manager_args[@]}"}
 
 if [[ "${refresh_sbom}" -eq 0 ]]; then

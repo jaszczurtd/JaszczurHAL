@@ -51,7 +51,7 @@ written there: each entry names its `*_version.conf` pin and the generator reads
 them from it. The CycloneDX SBOM is generated from that inventory:
 
 ```bash
-python3 scripts/sync_generated.py --write
+scripts/jh generate all --root . --write
 ```
 
 Optional vulnerability checks regenerate the SBOM and then run local scanners

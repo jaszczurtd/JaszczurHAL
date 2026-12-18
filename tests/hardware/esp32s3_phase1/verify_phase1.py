@@ -154,7 +154,10 @@ def wait_for_report(path: str, timeout_s: float) -> dict[str, int | str]:
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--port", required=True)
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--port")
+    source.add_argument("--report", type=Path,
+                        help="validate a captured report line instead of opening a serial port")
     parser.add_argument(
         "--assembly",
         help="assembly of device_tree.json the firmware was built for "
@@ -166,6 +169,19 @@ def main() -> int:
     assembly = fixture_hardware.select(FIXTURE_DIR, args.assembly)
     selection = fixture_hardware.assemblies(FIXTURE_DIR)[assembly]
     expected = load_expected_contract(selection["target"], selection["board"])
+    if args.report is not None:
+        report = parse_report(args.report.read_bytes())
+        if report is None:
+            parser.error("no ESP32-S3 Phase 1 report in the capture")
+        # A capture includes startup lines the live reader deliberately skips.
+        print(json.dumps({"expected": expected, "report": report,
+                          "heartbeat": is_task0_heartbeat(report)}, sort_keys=True))
+        try:
+            validate_report(report, expected)
+        except RuntimeError as error:
+            print(error, file=sys.stderr)
+            return 1
+        return 0
     report = wait_for_report(args.port, args.timeout)
     validate_report(report, expected)
     print(json.dumps(report, sort_keys=True))

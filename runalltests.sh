@@ -5,7 +5,7 @@
 # The JaszczurHAL quality gate. STAGES below is the one list of checks: a
 # local run executes every stage in order, and the Linux CI jobs run the same
 # stages with --stage and nothing else, except the LOCAL_ONLY_STAGES
-# (tests/test_ci_gate_stages.py keeps the workflow in step with both lists).
+# (test_ci_gate_stages keeps the workflow in step with both lists).
 # A local run thus checks everything Linux CI checks on the same commit;
 # Windows jobs cover what this host cannot run.
 #
@@ -24,7 +24,7 @@
 #                                       # projects leave, then exit
 #
 # Generated files are checked, never rewritten; refresh them with
-# python3 scripts/sync_generated.py --write (the pre-commit hook does it for
+# scripts/jh generate all --root . --write (the pre-commit hook does it for
 # the staged content).
 #
 # Prerequisites: ./runmefirst.sh once (CI: scripts/install_host_tools.sh).
@@ -227,7 +227,13 @@ run_on_commit() {
     if [[ -d "${worktree}/third_party/esp-idf" ]]; then
         # Only the checkout: ESP-IDF builds install the target tools for this
         # path themselves and verify the checkout again.
-        python3 - "${worktree}" <<'VERIFY_ESP_IDF'
+        if [[ -f "${worktree}/scripts/jh_component_build.cmake" || (
+              -f "${worktree}/scripts/jh_components.cmake" &&
+              "${JH_WITH_INSTALLER:-ON}" =~ ^([Oo][Nn]|[Tt][Rr][Uu][Ee]|[Yy]|[Yy][Ee][Ss]|1)$ ) ]]; then
+            "${worktree}/scripts/jh" esp setup --root "${worktree}" --check --sources-only
+        else
+            # A historical commit may lack this check.
+            python3 - "${worktree}" <<'VERIFY_ESP_IDF'
 import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(sys.argv[1]) / "scripts"))
@@ -237,6 +243,7 @@ try:
 except component_manager.ComponentError as error:
     sys.exit(f"[ERROR] {error}")
 VERIFY_ESP_IDF
+        fi
     fi
     exec "${worktree}/runalltests.sh" "${FORWARDED[@]}"
 }
@@ -307,19 +314,11 @@ STM32_TOOLCHAIN="${SCRIPT_DIR}/link_libraries/stm32_lib/toolchain_stm32g474.cmak
 
 # The minimum CMake version comes from the same pin as the gate binary.
 cmake_minimum_version() {
-    python3 - "${SCRIPT_DIR}" <<'PY'
-import sys
-from pathlib import Path
-root = Path(sys.argv[1])
-sys.path.insert(0, str(root / "scripts"))
-import component_manager
-pin = component_manager.supplied_pin(root, "cmake-minimum")[0]
-print(pin["CMAKE_MINIMUM_VERSION"].rsplit(".", 1)[0])
-PY
+    "${JH_BOOTSTRAP_CMAKE:-cmake}" -P "${SCRIPT_DIR}/scripts/jh_components.cmake" -- cmake-minimum-version
 }
 
 host_tool_path() {
-    python3 "${SCRIPT_DIR}/scripts/component_manager.py" tool-path "$1" --repo-root "${SCRIPT_DIR}"
+    "${JH_BOOTSTRAP_CMAKE:-cmake}" -P "${SCRIPT_DIR}/scripts/jh_components.cmake" -- tool-path "$1"
 }
 
 # with_minimum_cmake COMMAND...: run COMMAND with the oldest CMake first in PATH.
@@ -384,7 +383,7 @@ check_rp_ram_paths() {
             tools="$(dirname "${tools}")/riscv32-unknown-elf-"
             ;;
     esac
-    python3 "${SCRIPT_DIR}/scripts/check_rp_ram_paths.py" "${elf}" \
+    "${JH_EXECUTABLE}" ram check --file "${elf}" \
         --nm "${tools}nm" --objdump "${tools}objdump" --atomic-helpers "${atomics}"
 }
 
@@ -453,8 +452,8 @@ stage_tools() {
 
 stage_repository() {
     info "Checking tracked generated artifacts..."
-    if ! python3 scripts/sync_generated.py --check --report-file "${GENERATED_REPORT}"; then
-        fail "Generated artifacts are stale; refresh them with python3 scripts/sync_generated.py --write"
+    if ! "${JH_EXECUTABLE}" generate all --root "${SCRIPT_DIR}" --check --report-file "${GENERATED_REPORT}"; then
+        fail "Generated artifacts are stale; refresh them with scripts/jh generate all --root . --write"
         exit 1
     fi
     info "Checking release metadata..."
@@ -599,8 +598,8 @@ run_tidy_pass() {
     local files=()
     info "Running clang-tidy on ${label}..."
     mapfile -t files < <(
-        scripts/clang_tidy_files.py --build-dir "${build}" --repo-root "${SCRIPT_DIR}" --profile "${profile}" \
-            --output-compile-db "${tidy_db}/compile_commands.json"
+        "${JH_EXECUTABLE}" tidy files --build-dir "${build}" --root "${SCRIPT_DIR}" --profile "${profile}" \
+            --output "${tidy_db}/compile_commands.json"
     )
     if [[ "${#files[@]}" -eq 0 ]]; then
         fail "clang-tidy ${label} file list is empty"
@@ -910,7 +909,7 @@ stage_library() {
 
     info "Building the ${target} library for an application in a path with spaces..."
     rm -rf -- "${consumer}"
-    python3 vscode/tools/create-vscode-example.py \
+    "${JH_EXECUTABLE}" ide create-example --root "${SCRIPT_DIR}" \
         --output "${consumer}" \
         --name "Library consumer ${target}" \
         --target "${target}" \
@@ -987,7 +986,7 @@ if [[ -n "${STAGE_WORKER}" ]]; then
         exit 1
     fi
     info "$(stage_title "${STAGE_WORKER}")"
-    cache_environment="$(python3 scripts/compiler_cache.py "${STAGE_WORKER}")"
+    cache_environment="$("${JH_EXECUTABLE}" compiler-cache --root "${SCRIPT_DIR}" --name "${STAGE_WORKER}")"
     eval "${cache_environment}"
     run_stage "${STAGE_WORKER}"
     "${CMAKE_C_COMPILER_LAUNCHER}" --show-log-stats

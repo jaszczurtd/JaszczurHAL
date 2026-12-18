@@ -39,6 +39,8 @@ aktualizujący.
 |-----------|-------------|--------------------------------------|---------------|
 | jhbase | `jhbase_version.conf` | `jhbase/` | Biblioteka podstaw planu narzędzi w C (UTF-8, JSON, dokładne liczby, writer); definiuje `hal_status_t` i `COUNTOF` dla każdego buildu HAL, a jej `third_party/*_version.conf` są jedynymi pinami utf8proc, Unity, cppcheck, PMD i toolchainu RISC-V |
 | utf8proc | `jhbase/third_party/utf8proc_version.conf` | `utf8proc/` | Opcjonalna normalizacja Unicode i właściwości znaków w jhbase; poza jego czystym checkoutem |
+| libyaml | `libyaml_version.conf` | `libyaml/` | Odczytuje workflow GitHub Actions w testach hosta |
+| tomlc17 | `tomlc17_version.conf` | `tomlc17/` | Odczytuje decyzje o podatnościach dla skanerów i testów hosta |
 | PCRE2 | `pcre2_version.conf` | `pcre2/` | Regex dla hostowego walidatora schematów `jh`; statyczne PCRE2-8 bez JIT |
 | BearSSL | `bearssl_version.conf` | `BearSSL/` | Silnik TLS używany w kompilacjach dla hosta, RP i STM32 |
 | cJSON | `cjson_version.conf` | `cJSON/` | Parser JSON i pomocnicze API |
@@ -248,7 +250,7 @@ dystrybucyjne dla Linuksa x86-64/AArch64 oraz archiwum ZIP dla natywnego
 środowiska Windows na AMD64.
 Natywne targety ARM nadal używają `arm-none-eabi` i nie korzystają z tego
 toolchainu RISC-V. Podbicie tego pinu w jhbase musi pasować do przypiętego tu
-Pico SDK: `tests/test_rp_sdk_support.py` sprawdza, czy SDK wykrywa przypięty
+Pico SDK: `tests/test_rp_sdk_support.cmake` sprawdza, czy SDK wykrywa przypięty
 triple i czy kompilator przyjmuje któryś z zestawów flag Zcmp testowanych
 przez SDK. jhbase przypina też toolchain Xtensa dla swojego profilu ESP32-S3.
 HAL bierze kompilator Xtensa z ESP-IDF, a `tests/test_component_manager.py`

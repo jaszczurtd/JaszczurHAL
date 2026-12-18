@@ -138,18 +138,12 @@ każdy z nich, więc przejrzyj je w commicie. Commit zostaje zablokowany, gdy
 generator zgłosi błąd, gdy kopia odświeżanego pliku w drzewie roboczym ma
 własne, niedodane zmiany albo gdy commit wskazuje ścieżki (`git commit
 <ścieżka>`), bo jego tymczasowy indeks nie przyjmie dodatkowych plików.
-Wtedy uruchom `python3 scripts/sync_generated.py --write`, przejrzyj zmiany,
+Wtedy uruchom `scripts/jh generate all --root . --write`, przejrzyj zmiany,
 dodaj je do commita i spróbuj ponownie. Wartości domyślne typów urządzeń daje
 hostowe CLI jh, które hook buduje przy pierwszym użyciu z zawartości commita
 (CMake co najmniej 3.22, Git i hostowy kompilator C11/C++17) do
 `.build/host-tools` tego checkoutu, biorąc z niego zarządzane checkouty;
 kolejny commit z tymi samymi wejściami narzędzia używa gotowego programu.
-
-Do kroków w Pythonie hook wybiera interpreter ze zmiennej
-`JH_COMPONENT_PYTHON` lub `JH_VSCODE_PYTHON`, w tej kolejności. Gdy żadna
-z nich nie jest ustawiona, na Windows korzysta z
-`.build/windows/venv/Scripts/python.exe`, jeśli ten plik istnieje.
-W pozostałych środowiskach domyślnie używa `python3`.
 
 **`runalltests.sh`** - pełna kontrola jakości
 ```bash
@@ -164,8 +158,8 @@ Etapy z tabeli poniżej to jedyna lista kontroli. Lokalne uruchomienie wykonuje
 je wszystkie po kolei. Linuksowe joby CI instalują narzędzia tym samym
 skryptem i uruchamiają te same etapy przez `--stage`, każdy dokładnie raz,
 i nic poza nimi; tylko kompilacje przykładów (`examples-<target>`) działają
-wyłącznie lokalnie. `tests/test_ci_gate_stages.py` kończy się błędem, gdy
-workflow i lista się rozjadą. Lokalne uruchomienie sprawdza więc wszystko, co
+wyłącznie lokalnie. CTest uruchamia `test_ci_gate_stages`, aby porównać
+workflow z tą listą. Lokalne uruchomienie sprawdza więc wszystko, co
 sprawdza linuksowe CI na tym samym commicie. Nową kontrolę dodawaj do etapu,
 nigdy tylko do workflow.
 
@@ -180,7 +174,7 @@ instalowane z przypiętych archiwów, a cppcheck i picotool budowane na miejscu.
 Checkout, komponenty i narzędzia zostają na kolejny przebieg, więc pełne
 kopiowanie, instalacja i budowanie odbywają się tylko za pierwszym razem. Uruchamiaj go przed
 wysłaniem zmian. Kontrola tylko sprawdza artefakty
-generowane; odświeża je `python3 scripts/sync_generated.py --write`.
+generowane; odświeża je `scripts/jh generate all --root . --write`.
 
 Kompilacje i logi przebiegu zostają w `.build/gate/`, dopóki następne pełne
 uruchomienie nie usunie ich na starcie. `--clean-artifacts` usuwa je od razu,

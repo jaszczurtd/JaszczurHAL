@@ -287,6 +287,49 @@ bool jh_generated_path_relative(jb_json_span_t path) {
   return true;
 }
 
+hal_status_t jh_generated_destination(const char *root, const char *relative,
+                                      jh_failure_t *failure) {
+  if (!root || !relative || !jh_generated_path_relative(jh_span(relative)))
+    return jh_fail_arguments(failure);
+  jb_string_t path = {0};
+  const jb_json_span_t parts[] = {jh_span(root), jh_span("/"),
+                                  jh_span(relative)};
+  hal_status_t status =
+      jh_fail_storage(failure, jb_string_init(&path, jb_heap_allocator()));
+  if (status == HAL_OK)
+    status = jh_fail_storage(failure, jh_join(&path, parts, 3));
+  /* A staged symlink can point outside the temporary index export. Check
+   * each prefix without following the last component, including dangling
+   * links for which resolving the whole path would fail. */
+  for (size_t i = 0; status == HAL_OK; ++i) {
+    if (relative[i] && relative[i] != '/'
+#ifdef _WIN32
+        && relative[i] != '\\'
+#endif
+    )
+      continue;
+    char *end = jb_string_mutable_data(&path) + parts[0].length + 1 + i;
+    *end = '\0';
+    jb_fs_info_t info = {0};
+    status = jb_fs_status(jb_string_data(&path), false, &info);
+    if (status == HAL_ENOENT) {
+      status = HAL_OK;
+      break;
+    }
+    if (status == HAL_OK && info.kind == JB_FS_LINK)
+      status = jh_fail(failure, HAL_ECONFIG, 3,
+                       JH_PARTS(jh_span("symbolic link in generated path: "),
+                                jh_span(jb_string_data(&path))));
+    else if (status != HAL_OK)
+      status = jh_require(failure, status, 3, "cannot inspect generated path");
+    if (!relative[i])
+      break;
+    *end = relative[i];
+  }
+  jb_string_destroy(&path);
+  return status;
+}
+
 hal_status_t jh_write_generated_mode(const char *path, jb_json_span_t content,
                                      uint32_t mode, bool *changed,
                                      jh_failure_t *failure) {
@@ -545,6 +588,10 @@ hal_status_t jh_publish_generated(const char *output_root,
       break;
     if (!check) {
       bool file_changed = false;
+      status = jh_generated_destination(output_root, jb_string_data(&relative),
+                                        failure);
+      if (status != HAL_OK)
+        break;
       status = make_parent(jb_string_data(&path), failure);
       if (status == HAL_OK)
         status = mode == 0 ? jh_write_generated(jb_string_data(&path),

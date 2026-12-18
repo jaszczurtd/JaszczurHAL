@@ -707,8 +707,8 @@ invoke(2 compile --root "${root}" --project "${example}" --assembly esp32s3-zero
   --uf2-copy "${work}" --json)
 text_at("--uf2-copy applies to the firmware build of a CMake project" "ESP UF2 copy" message)
 
-# Stop at the feature dependency before the SDK is needed. A fallback to
-# python3 must fail locally as well, without running the component manager.
+# Stop in the native feature dependency before the SDK is needed. The
+# selected interpreter must reach the environment, but only the SDK uses it.
 if(NOT CMAKE_HOST_WIN32)
   set(esp_project "${work}/esp")
   file(MAKE_DIRECTORY "${esp_project}/.vscode")
@@ -721,9 +721,25 @@ if(NOT CMAKE_HOST_WIN32)
   file(WRITE "${esp_project}/hal_project_config.h" "#define HAL_ENABLE_TLS\n")
   set(esp_python "${work}/bin/esp-python")
   set(fallback_python "${work}/bin/python3")
-  file(WRITE "${esp_python}" "#!/bin/sh\nprintf '[ERROR] selected interpreter: %s\\n' \"$3\" >&2\nexit 1\n")
+  set(component_stub "${work}/bin/component-installer")
+  file(WRITE "${esp_python}" "#!/bin/sh\necho '[ERROR] unexpected Python' >&2\nexit 1\n")
   file(WRITE "${fallback_python}" "#!/bin/sh\necho '[ERROR] fallback interpreter' >&2\nexit 1\n")
-  file(CHMOD "${esp_python}" "${fallback_python}" PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE)
+  file(WRITE "${component_stub}" [=[#!/bin/sh
+[ "$1 $2 $3 $5" = "components ensure --root --name" ] || exit 64
+[ "$JH_COMPONENT_PYTHON" = "$JH_TEST_ESP_PYTHON" ] || exit 65
+printf '[ERROR] selected interpreter: %s\n' "$6" >&2
+exit 1
+]=])
+  file(CHMOD "${esp_python}" "${fallback_python}" "${component_stub}"
+    PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE)
+  foreach(key IN ITEMS JH_WITH_INSTALLER JH_COMPONENT_EXECUTABLE JH_COMPONENT_EXECUTABLE_ROOT)
+    set(saved_${key} "$ENV{${key}}")
+  endforeach()
+  file(REAL_PATH "${esp_python}" esp_python_real)
+  set(ENV{JH_TEST_ESP_PYTHON} "${esp_python_real}")
+  set(ENV{JH_WITH_INSTALLER} ON)
+  set(ENV{JH_COMPONENT_EXECUTABLE} "${component_stub}")
+  set(ENV{JH_COMPONENT_EXECUTABLE_ROOT} "${root}")
   set(saved_path "$ENV{PATH}")
   set(ENV{PATH} "${work}/bin:${saved_path}")
   invoke(5 compile --root "${root}" --project "${esp_project}" --python "${esp_python}"
@@ -754,6 +770,10 @@ if(NOT CMAKE_HOST_WIN32)
   string(JSON message GET "${stdout}" message)
   contains("${message}" "stage=prepare-feature-dependencies failed: selected interpreter: bearssl"
     "ESP backend accepts the buildRoot from the Windows host configuration")
+  unset(ENV{JH_TEST_ESP_PYTHON})
+  foreach(key IN ITEMS JH_WITH_INSTALLER JH_COMPONENT_EXECUTABLE JH_COMPONENT_EXECUTABLE_ROOT)
+    set(ENV{${key}} "${saved_${key}}")
+  endforeach()
   invoke(0 compile --root "${root}" --project "${esp_project}" --dry-run --json)
   text_at("${work}/winroot" "ESP managed root" plan buildEnvironment JH_MANAGED_BUILD_ROOT)
   file(WRITE "${work}/host-without-tools.json" "{\"buildRoot\":\"${work}/winroot\",\"tools\":{}}")

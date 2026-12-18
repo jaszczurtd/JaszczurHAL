@@ -48,8 +48,8 @@ profiles and share one reference-counted host runtime.
 
 Use the shared generator runner after changing the feature or board registry:
 
-    python3 scripts/sync_generated.py --write
-    python3 scripts/sync_generated.py --check
+    scripts/jh generate all --root . --write
+    scripts/jh generate all --root . --check
 
 `HAL_CONFIG_VERBOSE` reports the final active registered flags after generated
 and contextual propagation. `HAL_DISABLE_ASSERTS` is the compatibility opt-out

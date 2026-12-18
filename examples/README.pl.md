@@ -14,7 +14,7 @@ opisuje sprzęt każdego obsługiwanego montażu: platformę, płytkę, podłąc
 urządzenia z ich połączeniami, diodę statusu i drzewo zegara. Plik
 `hal_project_config.h` deklaruje funkcje HAL i warianty (`JH_PROJECT_VARIANTS`).
 Pisany ręcznie `.vscode/jaszczurhal.project.json` zawiera ustawienia narzędzi,
-np. domyślny montaż (`assembly`). Skrypt `scripts/examples_dispatcher.py`
+np. domyślny montaż (`assembly`). Skrypt `scripts/jh generate examples --root . --write`
 generuje na ich podstawie pozostałe pliki VS Code i kompiluje każdy montaż
 z każdym wariantem przez `jh compile`. Zasady opisują część
 [platformy i warianty](../doc/pl/FwProjectWorkflow.md#platformy-i-warianty)
@@ -133,14 +133,14 @@ konflikt zasobów lub wymagania sprzętowe, i opisz przyczynę w tym katalogu.
 Nowy przykład to katalog w `examples/` z ręcznie napisanym
 `.vscode/jaszczurhal.project.json`, plikiem `device_tree.json` z montażami
 i plikiem `hal_project_config.h`. Pozostałe pliki VS Code zapisze
-`scripts/examples_dispatcher.py generate`.
+`scripts/jh generate examples --root . --write`.
 
 Wariant dodawaj do `JH_PROJECT_VARIANTS` tylko wtedy, gdy zachowania nie można
 wybrać podczas działania programu. Ograniczenie wariantu do części platform
 zapisz w nagłówku przez `#error`. Wynikowe konfiguracje pokazuje
 `scripts/jh example list --root .`; po zmianie zaktualizuj liczby
 konfiguracji pełnej macierzy i bramki zapisane w
-`tests/test_vscode_native_workflow.py`.
+`tools/jh/tests/check_ide_workflow.cmake`.
 
 ## Polecenia kompilacji
 
@@ -155,7 +155,7 @@ scripts/jh example build --root . --target stm32g474 --jobs "$(nproc)"
 ```
 
 Przypiętego w jhbase wydania ccache używa polecenie
-`scripts/examples_dispatcher.py build --target rp2040 --compiler-cache`.
+`scripts/jh example build --root . --target rp2040 --compiler-cache`.
 Przygotuj ccache przez `scripts/ensure_ccache.sh` lub updater komponentów. Bramka
 stosuje wspólny cache do wszystkich buildów CMake: testów hosta i sanitizerów,
 firmware, bibliotek, przykładów oraz buildów uruchamianych wewnątrz testów.
@@ -208,11 +208,11 @@ po zmianie manifestu lub nagłówka:
 
 ```bash
 scripts/jh example list --root .
-scripts/examples_dispatcher.py generate
-scripts/examples_dispatcher.py check
+scripts/jh generate examples --root . --write
+scripts/jh generate examples --root . --check
 ```
 
-`python3 scripts/sync_generated.py --write` uruchamia `generate` razem
+`scripts/jh generate all --root . --write` uruchamia `generate` razem
 z pozostałymi generatorami repozytorium.
 
 Wszystko, co dotyczy jednego montażu, trafia do
@@ -298,7 +298,7 @@ przedstawia [praca z projektem firmware](../doc/pl/FwProjectWorkflow.md).
 Manifest pisze się ręcznie. Pliki `settings.json`, `tasks.json`,
 `launch.json`, `keybindings.reference.json` i `extensions.json` generuje
 na podstawie manifestu, nagłówka i `device_tree.json`
-`scripts/examples_dispatcher.py generate`.
+`scripts/jh generate examples --root . --write`.
 Trwałą zmianę opisu w tych plikach wprowadź w źródle generatora; ręczna
 edycja zostanie nadpisana przy kolejnym odświeżeniu.
 

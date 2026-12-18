@@ -8,11 +8,9 @@ import hashlib
 import http.server
 import importlib.util
 import io
-import json
 import os
 from pathlib import Path
 import py_compile
-import re
 import shlex
 import shutil
 import subprocess
@@ -1068,32 +1066,7 @@ class TrackedContractTests(unittest.TestCase):
         ):
             self.assertTrue(manager._component_enabled("freertos", arguments))
 
-    @unittest.skipIf(sys.platform == "win32", "fixture requires POSIX scripts")
-    def test_static_build_scripts_reject_disabled_feature_spelling(self) -> None:
-        for script in (
-            "build_rp_pico_lib.sh",
-            "build_stm32_lib.sh",
-            "build_esp32_lib.sh",
-        ):
-            for definition in (
-                "HAL_ENABLE_WIFI=0",
-                "$<1:HAL_$<1:ENABLE>_WIFI=0>",
-            ):
-                result = subprocess.run(
-                    [str(ROOT / "scripts" / script), "-D", definition],
-                    check=False,
-                    capture_output=True,
-                    text=True,
-                )
-                self.assertNotEqual(result.returncode, 0, script)
-                self.assertIn("[JH-CFG-VALUE]", result.stderr, script)
-
-    def test_windows_and_riscv_pins_are_complete(self) -> None:
-        windows = manager.parse_config(ROOT / "third_party/windows_tools_version.conf")
-        for prefix in ("PYTHON", "CMAKE", "NINJA", "GNU_ARM", "OPENOCD", "PICOTOOL"):
-            for suffix in ("VERSION", "URL", "SHA256", "EXECUTABLE"):
-                self.assertTrue(windows[f"WINDOWS_{prefix}_{suffix}"])
-            self.assertRegex(windows[f"WINDOWS_{prefix}_SHA256"], r"^[0-9a-f]{64}$")
+    def test_repository_and_snapshot_supplied_pins(self) -> None:
         # The tool pins come from the jhbase checkout; HAL adds only its directories.
         override = {"JH_JHBASE_DIR": _JHBASE_OVERRIDE} if _JHBASE_OVERRIDE else {}
         with mock.patch.dict(os.environ, override):
@@ -1106,16 +1079,6 @@ class TrackedContractTests(unittest.TestCase):
                 self.assertFalse(
                     (ROOT / "third_party" / pin.config).exists(), f"{name}: duplicate pin in HAL"
                 )
-        for suffix in ("X86_64_LIN", "AARCH64_LIN", "X64_WIN"):
-            self.assertRegex(
-                riscv[f"RISCV_TOOLCHAIN_SHA256_{suffix}"], r"^[0-9a-f]{64}$"
-            )
-        # Shape only: a bump in jhbase must not require editing this test.
-        self.assertRegex(riscv["RISCV_TOOLCHAIN_TAG"], r"^v\d+\.\d+\.\d+-\d+$")
-        self.assertRegex(riscv["RISCV_TOOLCHAIN_GCC_MAJOR"], r"^\d+$")
-        self.assertRegex(riscv["RISCV_TOOLCHAIN_ASSET_STEM"], r"^riscv-toolchain-\d+$")
-        # HAL policy, not a pin value: the pinned Pico SDK auto-detects this triple.
-        self.assertEqual("riscv32-unknown-elf", riscv["RISCV_TOOLCHAIN_TRIPLE"])
         # The pre-commit hook runs the generators on an index snapshot that
         # carries the pins but no managed checkouts; JH_DEPENDENCY_ROOT names
         # the checkout holding them, the pin stays the snapshot's.
@@ -1131,39 +1094,6 @@ class TrackedContractTests(unittest.TestCase):
                     os.environ.pop("JH_DEPENDENCY_ROOT", None)
                     with self.assertRaises(manager.ComponentError):
                         manager.supplied_pin(snapshot, "riscv-toolchain")
-
-    def test_jhbase_xtensa_pin_matches_the_esp_idf_tools(self) -> None:
-        # jhbase builds its ESP32-S3 device archive with its own Xtensa pin and
-        # links it into ESP-IDF firmware, so both must name one toolchain.
-        # HAL installs that compiler through ESP-IDF, not from this pin.
-        tools_json = ROOT / "third_party/esp-idf/tools/tools.json"
-        if not tools_json.is_file():
-            self.skipTest("pinned ESP-IDF checkout is not present")
-        override = {"JH_JHBASE_DIR": _JHBASE_OVERRIDE} if _JHBASE_OVERRIDE else {}
-        with mock.patch.dict(os.environ, override):
-            pin = manager.parse_config(
-                manager.jhbase_root(ROOT) / "third_party/xtensa_toolchain_version.conf"
-            )
-        tool = next(
-            item for item in json.loads(tools_json.read_text(encoding="utf-8"))["tools"]
-            if item["name"] == "xtensa-esp-elf"
-        )
-        version = next(item for item in tool["versions"] if item.get("status") == "recommended")
-        self.assertEqual(version["name"], pin["XTENSA_TOOLCHAIN_VERSION"])
-        self.assertEqual(
-            re.match(r"esp-(\d+)\.", version["name"]).group(1), pin["XTENSA_TOOLCHAIN_GCC_MAJOR"]
-        )
-        for platform, host, key in (
-            ("linux-amd64", "x86_64-linux-gnu", "X86_64_LIN"),
-            ("linux-arm64", "aarch64-linux-gnu", "AARCH64_LIN"),
-        ):
-            with self.subTest(platform=platform):
-                asset = f"{pin['XTENSA_TOOLCHAIN_ASSET_STEM']}-{host}.tar.xz"
-                self.assertEqual(
-                    f"{pin['XTENSA_TOOLCHAIN_RELEASE_BASE']}/{version['name']}/{asset}",
-                    version[platform]["url"],
-                )
-                self.assertEqual(version[platform]["sha256"], pin[f"XTENSA_TOOLCHAIN_SHA256_{key}"])
 
     def test_cli_keeps_legacy_flags_and_custom_directory(self) -> None:
         parser = manager.build_parser()
@@ -1202,22 +1132,6 @@ class TrackedContractTests(unittest.TestCase):
         ):
             with self.subTest(output=output):
                 self.assertFalse(manager._picotool_reports(output, "2.3.0"))
-
-    def test_windows_picotool_is_the_pinned_picotool_release(self) -> None:
-        # The native RP configure checks every host's picotool against
-        # PICOTOOL_VERSION, so the managed Windows archive must be that release.
-        picotool = manager.parse_config(ROOT / "third_party/picotool_version.conf")
-        windows = manager.parse_config(ROOT / "third_party/windows_tools_version.conf")
-        self.assertTrue(
-            manager._picotool_reports(
-                f"picotool v{picotool['PICOTOOL_VERSION']} (Windows)",
-                windows["WINDOWS_PICOTOOL_VERSION"],
-            ),
-            (picotool["PICOTOOL_VERSION"], windows["WINDOWS_PICOTOOL_VERSION"]),
-        )
-        self.assertIn(
-            windows["WINDOWS_PICOTOOL_VERSION"], windows["WINDOWS_PICOTOOL_URL"]
-        )
 
     def test_picotool_capabilities_are_symmetric_and_dependency_aware(self) -> None:
         def fake_run(command, **_kwargs):
@@ -1439,64 +1353,6 @@ class TrackedContractTests(unittest.TestCase):
         self.assertIn("-mthumb", commands[0])
         self.assertIn("-mfloat-abi=soft", commands[0])
 
-    def test_windows_bootstrap_is_consent_gated_and_read_only_on_verify(self) -> None:
-        bootstrap = (ROOT / "runmefirst.ps1").read_text(encoding="utf-8")
-        unix_bootstrap = (ROOT / "runmefirst.sh").read_text(encoding="utf-8")
-        # runmefirst.sh and Linux CI install through one script.
-        unix_tools = (ROOT / "scripts/install_host_tools.sh").read_text(encoding="utf-8")
-        inventory = (ROOT / "scripts/windows_host_inventory.ps1").read_text(
-            encoding="utf-8"
-        )
-        workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
-        self.assertLess(
-            bootstrap.index("JaszczurHAL native Windows setup plan"),
-            bootstrap.index("\nPrepare-HostSettings\n"),
-        )
-        self.assertIn("[switch]$VerifyOnly", bootstrap)
-        self.assertIn("[switch]$ConfigureHost", bootstrap)
-        self.assertIn("[switch]$InstallExtensions", bootstrap)
-        self.assertIn("[switch]$FirmwareOnly", bootstrap)
-        self.assertIn("$inventoryArguments += '--firmware-only'", bootstrap)
-        self.assertIn("configure_cortex_debug.py", bootstrap)
-        self.assertIn("if (-not $FirmwareOnly)", bootstrap)
-        self.assertIn("$cortexDebugArguments += '--check'", bootstrap)
-        self.assertIn("$cortexDebugArguments += '--yes'", bootstrap)
-        self.assertIn("The script never elevates itself", bootstrap)
-        self.assertIn("WSL UNC paths are not supported", bootstrap)
-        self.assertNotIn("-Verb RunAs", bootstrap)
-        self.assertIn("--require-hashes", bootstrap)
-        self.assertIn("source-components", bootstrap)
-        self.assertIn("windows-tools", bootstrap)
-        self.assertIn("--prefer-managed", bootstrap)
-        self.assertIn("config\\tooling\\artifacts.json", bootstrap)
-        self.assertIn("$ComponentVersionStamp", bootstrap)
-        self.assertNotIn("'.jaszczurhal-component-version'", bootstrap)
-        self.assertIn("$MIN_CMAKE       = [version]'3.20'", inventory)
-        self.assertIn("CurrentBuildNumber", inventory)
-        self.assertIn("[switch]$FirmwareOnly", inventory)
-        self.assertIn("$editorCategory", inventory)
-        self.assertIn('"${SCRIPT_DIR}/scripts/install_host_tools.sh"', unix_bootstrap)
-        self.assertIn("build-essential cmake ninja-build", unix_tools)
-        self.assertIn("COMMANDS=(\n    cmake ninja", unix_tools)
-        self.assertGreaterEqual(
-            workflow.count("-ConfigureHost -FirmwareOnly"),
-            2,
-        )
-        self.assertIn(
-            ".\\runmefirst.ps1 -VerifyOnly -Force -FirmwareOnly",
-            workflow,
-        )
-        self.assertIn("include-hidden-files: true", workflow)
-        self.assertIn("Enter-VsDevShell", workflow)
-        self.assertIn("-G Ninja", workflow)
-        self.assertIn("compile_commands.json", workflow)
-        self.assertIn("test_host_compiler_smoke.cpp", workflow)
-        self.assertIn("@('/W4', '/permissive-', '/WX')", workflow)
-        self.assertIn("--target test_host_compiler_smoke", workflow)
-        # The host network backend runs over Winsock only in this job.
-        self.assertIn("test_bsd_socket_headers_c test_hal_host_network", workflow)
-        self.assertIn("|test_hal_host_network)$'", workflow)
-
     def test_source_component_command_excludes_host_tool_archives(self) -> None:
         parser = manager.build_parser()
         arguments = parser.parse_args(
@@ -1504,6 +1360,55 @@ class TrackedContractTests(unittest.TestCase):
         )
         self.assertEqual(arguments.command, "source-components")
         self.assertTrue(arguments.verify_only)
+
+
+class InstallerContractTests(unittest.TestCase):
+    """Keep the Python installer's projections covered while it provides OFF."""
+
+    def test_contract_names_are_local(self) -> None:
+        from tooling_contract import ToolingContractError, load_tooling_contract
+        for name in ("", "artifacts", "../artifacts.json", "/artifacts.json"):
+            with self.subTest(name=name), self.assertRaises(ToolingContractError):
+                load_tooling_contract(name)
+
+    def test_artifact_layout(self) -> None:
+        import repository_layout as layout
+        from tooling_contract import load_tooling_contract
+        document = load_tooling_contract("artifacts.json")
+        archive = document["archiveMetadata"]
+        generated = document["generatedArtifacts"]
+        self.assertEqual(layout.ARCHIVE_PIN_FILE, archive["pinFile"])
+        self.assertEqual(layout.COMPONENT_VERSION_STAMP, archive["versionStamp"])
+        self.assertEqual(layout.FEATURE_OUTPUTS,
+                         (Path(generated["featureHeader"]), Path(generated["featureCmake"])))
+        self.assertEqual(layout.BOARD_COMPONENTS_CMAKE_OUTPUT,
+                         Path(generated["boardComponentsCmake"]))
+
+    def test_installer_catalogs(self) -> None:
+        from project_config import run_jh
+        from tooling_contract import load_tooling_contract
+        catalog = load_tooling_contract("managed_components.json")
+        self.assertEqual({item["id"] for item in catalog["gitComponents"]}, set(manager.GIT_COMPONENTS))
+        self.assertEqual(tuple(catalog["toolComponents"]), manager.TOOL_COMPONENTS)
+        self.assertEqual(tuple(catalog["defaultOrder"]), manager.SOURCE_COMPONENT_ORDER)
+        self.assertEqual(catalog["launchers"], manager.COMPONENT_LAUNCHERS)
+        boards = load_tooling_contract("board_components.json")
+        status, registry = run_jh(["board", "list", "--root", str(ROOT)])
+        self.assertEqual(status, 0, registry)
+        self.assertEqual(tuple(item["id"] for item in boards["components"]),
+                         tuple(item["id"] for item in registry["components"]))
+
+    def test_pin_reader(self) -> None:
+        with tempfile.TemporaryDirectory() as work:
+            path = Path(work) / "sample.conf"
+            path.write_text("# comment line\nSAMPLE_REF=0123abcd\n"
+                            'SAMPLE_SUBMODULES="lib/tinyusb lib/mbedtls"\n'
+                            "SAMPLE_QUOTED='v1.2.3'\nSAMPLE_REPEATED=first\nSAMPLE_REPEATED=second\n",
+                            encoding="utf-8")
+            self.assertEqual(manager.parse_config(path), {
+                "SAMPLE_REF": "0123abcd", "SAMPLE_SUBMODULES": "lib/tinyusb lib/mbedtls",
+                "SAMPLE_QUOTED": "v1.2.3", "SAMPLE_REPEATED": "second",
+            })
 
 
 if __name__ == "__main__":

@@ -1,0 +1,303 @@
+{
+  "tasks": [
+    {
+      "label": "Project: Build",
+      "detail": "Build firmware for the selected board.",
+      "args": [
+        "build"
+      ],
+      "group": {
+        "kind": "build",
+        "isDefault": true
+      },
+      "problemMatcher": "$gcc"
+    },
+    {
+      "label": "Project: Build (Debug)",
+      "detail": "Build firmware with debug settings.",
+      "args": [
+        "build-debug"
+      ],
+      "group": "build",
+      "problemMatcher": "$gcc"
+    },
+    {
+      "label": "Project: Upload",
+      "detail": "Upload firmware to the selected board.",
+      "args": [
+        "upload"
+      ],
+      "problemMatcher": "$gcc"
+    },
+    {
+      "label": "Project: Upload (UF2 / BOOTSEL)",
+      "detail": "RP2040 only: build firmware and copy its UF2 file to the only detected BOOTSEL drive.",
+      "args": [
+        "upload-uf2"
+      ],
+      "problemMatcher": []
+    },
+    {
+      "label": "Project: Upload (OTA)",
+      "detail": "Build firmware, authenticate, and upload it to one RP device discovered on the network.",
+      "args": [
+        "upload-ota",
+        "--interactive"
+      ],
+      "problemMatcher": []
+    },
+    {
+      "label": "Project: Discover OTA devices",
+      "detail": "List JaszczurHAL devices available for native OTA updates.",
+      "args": [
+        "ota-discover"
+      ],
+      "problemMatcher": []
+    },
+    {
+      "label": "Project: List ports",
+      "detail": "List serial ports, matching device identities, and possible BOOTSEL drives.",
+      "args": [
+        "list-ports"
+      ],
+      "problemMatcher": []
+    },
+    {
+      "label": "Project: Change port",
+      "detail": "Select and save the serial port used for uploads and monitoring.",
+      "args": [
+        "change-port"
+      ],
+      "problemMatcher": []
+    },
+    {
+      "label": "Project: Serial Monitor",
+      "detail": "Open the project's persistent serial monitor.",
+      "args": [
+        "monitor",
+        "--lock-policy",
+        "replace-own"
+      ],
+      "isBackground": true,
+      "problemMatcher": []
+    },
+    {
+      "label": "Project: Debug Probe Monitor",
+      "detail": "Monitor serial output through the Debug Probe.",
+      "args": [
+        "monitor-probe",
+        "--lock-policy",
+        "replace-own"
+      ],
+      "isBackground": true,
+      "problemMatcher": []
+    },
+    {
+      "label": "Project: Serial Monitor (Any)",
+      "detail": "Monitor output from any serial port.",
+      "args": [
+        "monitor-any",
+        "--lock-policy",
+        "wait"
+      ],
+      "isBackground": true,
+      "problemMatcher": []
+    },
+    {
+      "label": "Project: Refresh IntelliSense",
+      "detail": "Update IntelliSense data for this project's sources.",
+      "args": [
+        "refresh-intellisense"
+      ],
+      "problemMatcher": []
+    },
+    {
+      "label": "Project: Clean",
+      "detail": "Remove the project's build files.",
+      "args": [
+        "clean"
+      ],
+      "problemMatcher": []
+    },
+    {
+      "label": "Project: Clear USB Identity",
+      "detail": "Replace the installed application with neutral firmware after verifying the USB device identity.",
+      "args": [
+        "clear-identity"
+      ],
+      "problemMatcher": []
+    },
+    {
+      "label": "Project: Config Dump",
+      "detail": "Show the effective project configuration.",
+      "args": [
+        "config-dump"
+      ],
+      "problemMatcher": []
+    },
+    {
+      "label": "Project: Select board",
+      "detail": "Choose a target architecture and board in the interactive selector.",
+      "args": [
+        "select-board",
+        "--interactive"
+      ],
+      "presentation": {
+        "echo": true,
+        "reveal": "always",
+        "focus": true,
+        "panel": "shared",
+        "showReuseMessage": false,
+        "clear": true
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "Project: Select board (GUI)",
+      "detail": "Choose a target architecture and board from the VS Code menu.",
+      "args": [
+        "select-board",
+        "--selection",
+        "${input:boardSelection}"
+      ],
+      "problemMatcher": []
+    },
+    {
+      "label": "Project: Sync board picker",
+      "detail": "Update the board-selection list and managed debug configurations.",
+      "args": [
+        "sync-board-picker"
+      ],
+      "runOptions": {
+        "runOn": "folderOpen",
+        "instanceLimit": 1
+      },
+      "presentation": {
+        "reveal": "never",
+        "panel": "shared",
+        "showReuseMessage": false
+      },
+      "problemMatcher": []
+    }
+  ],
+  "launch": {
+    "version": "0.2.0",
+    "configurations": [
+      {
+        "name": "Project: Debug Firmware",
+        "type": "cortex-debug",
+        "request": "launch",
+        "cwd": "${workspaceFolder}",
+        "executable": "${workspaceFolder}/.build/firmware.elf",
+        "servertype": "openocd",
+        "device": "RP2040",
+        "configFiles": [
+          "interface/cmsis-dap.cfg",
+          "target/rp2040.cfg"
+        ],
+        "runToEntryPoint": "main",
+        "preLaunchTask": "Project: Build (Debug)",
+        "openOCDLaunchCommands": [
+          "adapter speed 5000"
+        ]
+      },
+      {
+        "name": "Project: Debug Firmware (RP2350 ARM)",
+        "type": "cortex-debug",
+        "request": "launch",
+        "cwd": "${workspaceFolder}",
+        "executable": "${workspaceFolder}/.build/firmware.elf",
+        "servertype": "openocd",
+        "device": "RP2350",
+        "configFiles": [
+          "interface/cmsis-dap.cfg",
+          "target/rp2350.cfg"
+        ],
+        "runToEntryPoint": "main",
+        "preLaunchTask": "Project: Build (Debug)",
+        "openOCDLaunchCommands": [
+          "adapter speed 2000"
+        ]
+      },
+      {
+        "name": "Project: Debug Firmware (STM32G474 / ST-Link)",
+        "type": "cortex-debug",
+        "request": "launch",
+        "cwd": "${workspaceFolder}",
+        "executable": "${workspaceFolder}/.build/firmware.elf",
+        "servertype": "openocd",
+        "device": "STM32G474RE",
+        "configFiles": [
+          "board/st_nucleo_g4.cfg"
+        ],
+        "runToEntryPoint": "main",
+        "preLaunchTask": "Project: Build (Debug)",
+        "openOCDLaunchCommands": [
+          "reset_config srst_only srst_nogate connect_assert_srst"
+        ]
+      }
+    ]
+  },
+  "keybindings": [
+    {
+      "key": "ctrl+shift+1",
+      "command": "workbench.action.tasks.runTask",
+      "args": "Project: Build"
+    },
+    {
+      "key": "ctrl+shift+2",
+      "command": "workbench.action.tasks.runTask",
+      "args": "Project: Upload"
+    },
+    {
+      "key": "ctrl+shift+3",
+      "command": "workbench.action.tasks.runTask",
+      "args": "Project: Serial Monitor"
+    },
+    {
+      "key": "ctrl+shift+4",
+      "command": "workbench.action.tasks.runTask",
+      "args": "Project: Upload (UF2 / BOOTSEL)"
+    },
+    {
+      "key": "ctrl+shift+5",
+      "command": "workbench.action.tasks.runTask",
+      "args": "Project: Debug Probe Monitor"
+    },
+    {
+      "key": "ctrl+shift+6",
+      "command": "workbench.action.tasks.runTask",
+      "args": "Project: Refresh IntelliSense"
+    },
+    {
+      "key": "ctrl+shift+7",
+      "command": "workbench.action.tasks.runTask",
+      "args": "Project: Clean"
+    },
+    {
+      "key": "ctrl+shift+8",
+      "command": "workbench.action.tasks.runTask",
+      "args": "Project: Upload (OTA)"
+    },
+    {
+      "key": "ctrl+shift+9",
+      "command": "workbench.action.tasks.runTask",
+      "args": "Project: Config Dump"
+    },
+    {
+      "key": "ctrl+shift+alt+1",
+      "command": "workbench.action.tasks.runTask",
+      "args": "Project: Select board (GUI)"
+    },
+    {
+      "key": "ctrl+shift+alt+2",
+      "command": "workbench.action.tasks.runTask",
+      "args": "Project: Select board"
+    },
+    {
+      "key": "ctrl+shift+alt+3",
+      "command": "workbench.action.tasks.runTask",
+      "args": "Project: Discover OTA devices"
+    }
+  ]
+}

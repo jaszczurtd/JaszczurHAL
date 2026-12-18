@@ -567,9 +567,10 @@ bool esp_search(jh_esp_t *e, const char *pattern, jb_json_span_t subject,
 
 /* ---- Version pins ---- */
 
-/* shlex.split(raw, comments=True, posix=True) of one value: the words of
- * raw, quotes and escapes removed, a comment ending it. */
-static bool config_words(jh_esp_t *e, const char *raw, jb_vector_t *words) {
+/* POSIX shell words. A # starts a comment in a version pin but is literal
+ * in a compiler invocation from compile_commands.json. */
+bool esp_shell_words(jh_esp_t *e, const char *raw, bool comments,
+                     jb_vector_t *words) {
   jb_string_t word = {0};
   if (!esp_storage(e, jb_string_init(&word, jb_heap_allocator())))
     return false;
@@ -582,7 +583,7 @@ static bool config_words(jh_esp_t *e, const char *raw, jb_vector_t *words) {
       jb_string_clear(&word);
       active = false;
       ++c;
-    } else if (*c == '#') {
+    } else if (comments && *c == '#') {
       break;
     } else if (*c == '\\') {
       if (c[1] == '\0') {
@@ -674,7 +675,7 @@ bool esp_read_pins(jh_esp_t *e, const char *path, jb_vector_t *keys,
     jh_failure_init(&error);
     jh_failure_t *saved = e->failure;
     e->failure = &error;
-    (void)config_words(e, value, &words);
+    (void)esp_shell_words(e, value, true, &words);
     e->failure = saved;
     if (error.status != HAL_OK)
       (void)ESP_FAIL(e, jh_span("Invalid config value "), jh_span(where),
@@ -841,20 +842,14 @@ const char *esp_find_program(jh_esp_t *e, const jb_vector_t *environment,
   return NULL;
 }
 
-const char *esp_host_python(jh_esp_t *e) {
+static const char *host_program(jh_esp_t *e, const char *name,
+                                const char *variable, const char *override) {
   jb_string_t value = {0}, found = {0};
   bool present = false;
-#ifdef _WIN32
-  const char *name = "python";
-#else
-  const char *name = "python3";
-#endif
-  const char *override = e->options->component_python;
   if (override != NULL && override[0] != '\0')
     name = override;
   else if (esp_storage(e, jb_string_init(&value, jb_heap_allocator())) &&
-           esp_storage(e, jh_process_environment("JH_COMPONENT_PYTHON", &value,
-                                                 &present)) &&
+           esp_storage(e, jh_process_environment(variable, &value, &present)) &&
            present && jb_string_size(&value) != 0)
     name = ESP_TEXT(e, jh_string_span(&value));
   jb_string_destroy(&value);
@@ -866,6 +861,22 @@ const char *esp_host_python(jh_esp_t *e) {
   jb_string_destroy(&found);
   return result;
 }
+
+const char *esp_host_python(jh_esp_t *e) {
+#ifdef _WIN32
+  const char *name = "python";
+#else
+  const char *name = "python3";
+#endif
+  return host_program(e, name, "JH_COMPONENT_PYTHON",
+                      e->options->component_python);
+}
+
+#ifdef _WIN32
+const char *esp_component_cmake(jh_esp_t *e) {
+  return host_program(e, "cmake", "JH_BOOTSTRAP_CMAKE", NULL);
+}
+#endif
 
 /* ---- Processes ---- */
 

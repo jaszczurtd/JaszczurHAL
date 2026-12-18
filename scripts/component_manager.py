@@ -40,6 +40,8 @@ from repository_layout import (
     ARCHIVE_MANIFEST_FILE,
     ARCHIVE_PIN_FILE,
     COMPONENT_VERSION_STAMP,
+    installer_enabled,
+    shared_tools_root,
 )
 from tooling_contract import (
     ToolingContractError,
@@ -2150,21 +2152,6 @@ def ensure_windows_tools(
     return resolved
 
 
-def installer_enabled(environment: Mapping[str, str] | None = None) -> bool:
-    env = os.environ if environment is None else environment
-    return env.get("JH_WITH_INSTALLER", "").lower() in {"", "on", "true", "1", "yes", "y"}
-
-
-def shared_tools_root(repo_root: Path) -> Path:
-    override = os.environ.get("JHBASE_TOOLS_ROOT")
-    if override:
-        return Path(override).resolve()
-    source = "managed_components.json"
-    directory = require_string(load_tooling_contract(source, root=repo_root).get("sharedToolsDirectory"),
-                               "sharedToolsDirectory", source=source)
-    return Path(os.environ.get("JH_DEPENDENCY_ROOT") or repo_root).resolve() / directory
-
-
 def _native_checkout(repo_root: Path) -> bool:
     if repo_root == SCRIPT_DIR.parent:
         return True
@@ -2457,6 +2444,24 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = build_parser()
     arguments = parser.parse_args(argv)
     try:
+        # Share the entry used by ensure_*.sh. Keep the compatibility archive
+        # extractor available when invoked by that adapter.
+        native = arguments.command in ("source-components", "all")
+        if arguments.command == "component":
+            native = arguments.name in GIT_COMPONENTS or (
+                sys.platform.startswith("linux") and arguments.name in ("cppcheck", "picotool")
+            ) or (
+                arguments.directory is None and arguments.build_dir is None
+                and not arguments.rebuild
+            )
+        root = Path(arguments.repo_root).resolve()
+        if native and installer_enabled() and (root / "scripts/jh_components.cmake").is_file():
+            return subprocess.run(
+                [os.environ.get("JH_BOOTSTRAP_CMAKE") or "cmake",
+                 "-P", str(SCRIPT_DIR / "jh_components.cmake"),
+                 "--", *(sys.argv[1:] if argv is None else argv)],
+                env={**os.environ, "JH_COMPONENT_PYTHON": sys.executable}, check=False,
+            ).returncode
         if arguments.command == "component":
             ensure_component(arguments)
         elif arguments.command in ("source-components", "all"):

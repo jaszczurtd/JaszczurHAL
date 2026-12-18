@@ -1,8 +1,7 @@
 include_guard(GLOBAL)
 
-# Reader for the tracked third_party/*_version.conf pin files. It follows
-# scripts/component_manager.py parse_config(): KEY=value lines, optional
-# single or double quotes around the value, and the last assignment wins.
+# Reader for the tracked third_party/*_version.conf pin files. KEY=value
+# lines allow single or double quotes around the value. The last assignment wins.
 
 # jh_read_version_pin(CONF KEY OUT_VAR [DEFAULT <value>])
 # Without DEFAULT a missing file, key or empty value is a configure error.

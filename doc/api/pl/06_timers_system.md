@@ -219,7 +219,7 @@ obsługiwane.
   dodanie z odczytem i podobne) oraz 64-bitowe odczyty i zapisy, na RP2350
   operacje 64-bitowe. Wyrównane odczyty i zapisy do 32 bitów nie potrzebują
   funkcji pomocniczych. Skrypt
-  `scripts/check_rp_ram_paths.py` sprawdza te funkcje HAL w zlinkowanym
+  `jh ram check` sprawdza te funkcje HAL w zlinkowanym
   obrazie. Callback wrażliwy na czas również oznacz `HAL_RAM_FUNC` i sprawdź
   wywoływane z niego funkcje w ELF/map.
 - **Obsługa błędów:** funkcje `_ex` zwracają szczegółowy wynik typu
@@ -1374,7 +1374,7 @@ HAL, który definiuje strukturę albo unię, dołącza przed swoimi definicjami
 `hal/core/hal_layout_check.h`. Ten plik nie ma strażnika include'ów: przy
 każdym dołączeniu porównuje bieżące pakowanie z pakowaniem przy pierwszym
 nagłówku HAL i przerywa kompilację, gdy się różnią. Test
-`tests/test_layout_check_headers.py` pilnuje, żeby nowy nagłówek go nie
+`tests/test_layout_check_headers.cmake` pilnuje, żeby nowy nagłówek go nie
 pominął.
 
 `HAL_NO_STACK_PROTECTOR` wyłącza dodawanie canary do funkcji przez GCC/Clang;

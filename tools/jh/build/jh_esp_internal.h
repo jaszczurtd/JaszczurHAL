@@ -74,6 +74,8 @@ jb_json_span_t esp_repr_list(jh_esp_t *e, const jb_vector_t *list);
 const char *esp_decimal(jh_esp_t *e, uint64_t value);
 const char *esp_hex(jh_esp_t *e, uint64_t value);
 bool esp_list_init(jh_esp_t *e, jb_vector_t *list);
+bool esp_shell_words(jh_esp_t *e, const char *raw, bool comments,
+                     jb_vector_t *words);
 bool esp_push(jh_esp_t *e, jb_vector_t *list, jb_json_span_t text);
 /* Append text unless the list holds it (dict.fromkeys order). */
 bool esp_push_unique(jh_esp_t *e, jb_vector_t *list, jb_json_span_t text);
@@ -176,6 +178,9 @@ bool esp_environment_set(jh_esp_t *e, jb_vector_t *environment,
 const char *esp_find_program(jh_esp_t *e, const jb_vector_t *environment,
                              const char *name);
 const char *esp_host_python(jh_esp_t *e);
+#ifdef _WIN32
+const char *esp_component_cmake(jh_esp_t *e);
+#endif
 
 /* Child processes through jb_process_run. When both streams reach one
  * destination (MERGE, or FORWARD with the log stream on stderr), whole lines

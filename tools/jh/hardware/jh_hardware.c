@@ -1,4 +1,5 @@
 #include "jh_hardware_internal.h"
+#include <jb/json_pointer.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -259,6 +260,56 @@ static void load_types(jh_hw_t *h) {
     jh_hw_declarations(h);
 }
 
+void jh_hardware_locate(jh_failure_t *failure, size_t max_bytes) {
+  if (failure->line) {
+    if (!failure->column)
+      failure->column = 1;
+    return;
+  }
+  failure->line = failure->column = 1;
+  if (!jb_string_size(&failure->source))
+    return;
+  jh_json_document_t file = {0};
+  jh_json_location_t where;
+  jh_json_location_init(&where);
+  jh_failure_t error;
+  jh_failure_init(&error);
+  if (jh_json_read_document(&where, jb_string_data(&failure->source), max_bytes,
+                            true, &file, &error) == HAL_OK) {
+    jb_json_span_t at = jh_string_span(&failure->pointer);
+    jb_json_node_t node = {0};
+    while (jb_json_pointer_get(&file.doc, at, &node) != HAL_OK && at.length) {
+      do {
+        --at.length;
+      } while (at.length && at.data[at.length] != '/');
+    }
+    const jb_json_token_t *token = &file.doc.tokens[node.index];
+    /* A key's offset excludes the quote, a value's includes it. */
+    const size_t offset =
+        token->has_key ? token->key_offset - 1 : token->offset;
+    (void)jb_json_locate(file.doc.input, offset, &failure->line,
+                         &failure->column);
+    const size_t start = offset + 1 - failure->column;
+    for (size_t i = start; i < offset; ++i)
+      if (((unsigned char)file.doc.input.data[i] & 0xc0u) == 0x80u)
+        --failure->column;
+  }
+  jh_json_document_destroy(&file);
+  jh_failure_destroy(&error);
+  jh_json_location_destroy(&where);
+}
+
+hal_status_t jh_hardware_assembly_names(const jh_hardware_t *hardware,
+                                        jb_vector_t *names,
+                                        jh_failure_t *failure) {
+  if (!hardware || !hardware->state || !names || !failure)
+    return jh_fail_arguments(failure);
+  jh_hw_t *h = hardware->state;
+  h->failure = h->memory.failure = failure;
+  jh_hw_keys(h, jh_json_field(h->data, "assemblies"), names);
+  return h->memory.status;
+}
+
 hal_status_t jh_hardware_list(const jh_hardware_t *hardware, jb_string_t *out,
                               jh_failure_t *failure) {
   if (hardware == NULL || hardware->state == NULL || out == NULL ||
@@ -270,7 +321,7 @@ hal_status_t jh_hardware_list(const jh_hardware_t *hardware, jb_string_t *out,
   const jb_json_tree_view_t assemblies = jh_json_field(h->data, "assemblies");
   jb_vector_t names = {0};
   jh_node_storage(&h->memory, jh_list_init(&names));
-  jh_hw_keys(h, assemblies, &names);
+  (void)jh_hardware_assembly_names(hardware, &names, failure);
   for (size_t i = 0; h->memory.status == HAL_OK && i < jb_vector_size(&names);
        ++i) {
     const char *name = jb_string_data(jh_list_at(&names, i));

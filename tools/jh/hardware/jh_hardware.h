@@ -48,6 +48,15 @@ hal_status_t jh_hardware_load(jh_hardware_t *hardware,
                               jh_failure_t *failure);
 /** Release inputs and resolution state; a zero object is harmless. */
 void jh_hardware_destroy(jh_hardware_t *hardware);
+/** Complete a diagnostic with the one-based line and character column of
+ * its JSON member, or of its nearest existing ancestor. Preserve explicit
+ * locations (e.g. syntax errors) and fall back to 1:1 for unreadable files. */
+void jh_hardware_locate(jh_failure_t *failure, size_t max_bytes);
+/** Collect the sorted names of schema-checked assemblies in an initialized
+ * empty string list. Each can then be checked in a fresh resolution. */
+hal_status_t jh_hardware_assembly_names(const jh_hardware_t *hardware,
+                                        jb_vector_t *names,
+                                        jh_failure_t *failure);
 /** Write the sorted list of {name,target,board} assemblies into out. */
 hal_status_t jh_hardware_list(const jh_hardware_t *hardware, jb_string_t *out,
                               jh_failure_t *failure);

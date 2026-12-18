@@ -188,12 +188,12 @@ static bool decode_base64_icon_rgb565(const char *png_base64,
 
 ## Preparing a Base64 PNG asset
 
-`scripts/image_to_base64.py` converts a PNG file to a C string declaration. Embed it in firmware and decode it with `HAL_ENABLE_PNG_AS_BASE64` enabled.
+`scripts/jh artifact image-base64` converts a PNG file to a C string declaration. Embed it in firmware and decode it with `HAL_ENABLE_PNG_AS_BASE64` enabled.
 
 Print the C declaration to the console:
 
 ```bash
-./scripts/image_to_base64.py icon.png
+./scripts/jh artifact image-base64 --file icon.png
 ```
 
 Default output:
@@ -206,14 +206,13 @@ static const char image[] =
 Write the declaration to a file:
 
 ```bash
-./scripts/image_to_base64.py icon.png --output icon_base64.txt
+./scripts/jh artifact image-base64 --file icon.png --output icon_base64.txt
 ```
 
-`--otput` is accepted as a compatibility alias for the same option. Use
-`--name` to choose the C variable name:
+Use `--name` to choose the C variable name:
 
 ```bash
-./scripts/image_to_base64.py icon.png --name kBase64PngImage
+./scripts/jh artifact image-base64 --file icon.png --name kBase64PngImage
 ```
 
 <a id="example-base64-png-to-ili9341"></a>

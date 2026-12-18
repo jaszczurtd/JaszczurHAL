@@ -820,53 +820,25 @@ if(NOT EXISTS "$ENV{JH_CLI_PROCESS_READY}")
 endif()
 unset(ENV{JH_CLI_PROCESS_READY})
 if(UNIX)
-  find_package(Python3 REQUIRED COMPONENTS Interpreter)
-  file(WRITE "${JH_WORK}/cancel.py" [=[
-import json, os, signal, subprocess, sys, time
-from pathlib import Path
-jh, child, root, work = sys.argv[1:]
-ready = Path(work) / "cancel-ready"
-env = dict(os.environ, JH_CLI_PROCESS_READY=str(ready))
-command = [jh, "repository", "files", "--root", root, "--git", child, "--json"]
-with subprocess.Popen(command, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
-    try:
-        deadline = time.monotonic() + 10
-        while not ready.exists() or ready.stat().st_size == 0:
-            if process.poll() is not None or time.monotonic() >= deadline:
-                raise AssertionError("child did not start")
-            time.sleep(0.01)
-        child_pid = int(ready.read_text())
-        process.send_signal(signal.SIGINT)
-        output, errors = process.communicate(timeout=10)
-        assert process.returncode == 130, (process.returncode, output, errors)
-        assert json.loads(output)["status"] == "HAL_ECANCELED", output
-        try:
-            os.kill(child_pid, 0)
-        except ProcessLookupError:
-            pass
-        else:
-            raise AssertionError("SIGINT left the child alive")
-    finally:
-        if process.poll() is None:
-            process.kill()
-            process.communicate()
-# Invalid UTF-8 and LF in POSIX filenames remain exact bytes in raw mode.
-raw_name = os.fsencode(root) + b"/raw-\xff\n"
-with open(raw_name, "wb") as stream:
-    stream.write(b"x")
-try:
-    expected = subprocess.check_output([os.environ["JH_CLI_GIT"],
-        "-C", root, "ls-files", "--cached", "--others", "--exclude-standard", "-z"])
-    actual = subprocess.check_output([jh, 'repository', 'files', '--root', root, '--git', os.environ['JH_CLI_GIT']])
-    assert actual == expected, (actual, expected)
-finally:
-    os.unlink(raw_name)
-]=])
-  set(ENV{JH_CLI_GIT} "${git}")
-  execute_process(COMMAND "${Python3_EXECUTABLE}" "${JH_WORK}/cancel.py"
-      "${JH}" "${process_fixture}" "${repository}" "${JH_WORK}"
-    COMMAND_ERROR_IS_FATAL ANY)
-  unset(ENV{JH_CLI_GIT})
+  set(ENV{JH_CLI_PROCESS_READY} "${JH_WORK}/cancel-ready")
+  execute_process(COMMAND "${JH_INTERRUPT}" launcher "$ENV{JH_CLI_PROCESS_READY}" "${JH}"
+      repository files --root "${repository}" --git "${process_fixture}" --json
+    OUTPUT_VARIABLE stdout ERROR_VARIABLE stderr RESULT_VARIABLE code TIMEOUT 50)
+  unset(ENV{JH_CLI_PROCESS_READY})
+  if(NOT code STREQUAL "0")
+    message(FATAL_ERROR "SIGINT while reading repository files: ${code}\n${stdout}\n${stderr}")
+  endif()
+  status(HAL_ECANCELED)
+  # Invalid UTF-8 and LF in POSIX filenames remain exact bytes in raw mode.
+  string(ASCII 255 10 raw)
+  file(WRITE "${repository}/raw-${raw}" "x")
+  execute_process(COMMAND "${git}" -C "${repository}" ls-files --cached --others --exclude-standard -z
+    OUTPUT_FILE "${JH_WORK}/git-files.raw" COMMAND_ERROR_IS_FATAL ANY)
+  execute_process(COMMAND "${JH}" repository files --root "${repository}" --git "${git}"
+    OUTPUT_FILE "${JH_WORK}/jh-files.raw" COMMAND_ERROR_IS_FATAL ANY)
+  file(REMOVE "${repository}/raw-${raw}")
+  execute_process(COMMAND "${CMAKE_COMMAND}" -E compare_files
+    "${JH_WORK}/git-files.raw" "${JH_WORK}/jh-files.raw" COMMAND_ERROR_IS_FATAL ANY)
 endif()
 file(MAKE_DIRECTORY "${checkout}/cmake" "${checkout}/third_party")
 file(COPY "${JH_HAL_SOURCE}/cmake/jh_verify_pcre2.cmake" "${JH_HAL_SOURCE}/cmake/jh_jhbase.cmake"
@@ -1071,7 +1043,7 @@ string(JSON cpd_policy SET "${cpd_policy}" minimumTokens cpp 109)
 string(JSON cpd_policy SET "${cpd_policy}" minimumTokens python 53)
 string(JSON cpd_policy SET "${cpd_policy}" excludedPathParts 1 "\"cache\"")
 file(WRITE "${cpd_repo}/config/tooling/cpd.json" "${cpd_policy}")
-set(cpd_production "src/public.C;tools/jh/cli.c")
+set(cpd_production "src/public.C;tools/jh/cli.c;tools/quality/triage.c")
 set(cpd_tests "examples/example.cpp;tests/test.c;tools/jh/tests/cli_test.c")
 set(cpd_scripts "scripts/tool.py")
 set(cpd_ignored
@@ -1212,7 +1184,7 @@ if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux")
   execute_process(COMMAND id -u OUTPUT_VARIABLE uid OUTPUT_STRIP_TRAILING_WHITESPACE)
   set(firewall_bin "${JH_WORK}/firewall-bin")
   file(MAKE_DIRECTORY "${firewall_bin}")
-  foreach(tool IN ITEMS env yes tr head sleep)
+  foreach(tool IN ITEMS env yes tr head sleep bash dirname mktemp rm)
     find_program(firewall_${tool} NAMES ${tool} REQUIRED)
     file(CREATE_LINK "${firewall_${tool}}" "${firewall_bin}/${tool}" SYMBOLIC)
   endforeach()
@@ -1239,6 +1211,20 @@ exec "$@"
   set(ENV{JH_TEST_SUDO_LOG} "${JH_WORK}/interactive-sudo")
   set(ENV{JH_TEST_SUDO_READY} 1)
   set(ENV{JH_TEST_FIREWALL_RULES} "${JH_WORK}/firewall-rules")
+  # Run the same launcher as runmefirst.sh, isolating the bootstrap and all
+  # firewall utilities so this test always uses the binary under test.
+  set(saved_bootstrap "$ENV{JH_BOOTSTRAP_CMAKE}")
+  file(WRITE "${firewall_bin}/bootstrap" [=[#!/bin/sh
+for arg in "$@"; do
+  case "$arg" in
+    -DJH_RESULT_FILE=*) printf '%s\n' "$JH_TEST_BINARY" > "${arg#*=}" && exit 0 ;;
+  esac
+done
+exit 1
+]=])
+  file(CHMOD "${firewall_bin}/bootstrap" PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE)
+  set(ENV{JH_BOOTSTRAP_CMAKE} "${firewall_bin}/bootstrap")
+  set(ENV{JH_TEST_BINARY} "${JH}")
   set(firewall_args ota firewall --interface fixture0 --network 192.168.22.0/24)
   invoke(0 ${firewall_args} --dry-run)
   contains("${stdout}" "package:   iptables-persistent" "firewall package consent")
@@ -1318,21 +1304,13 @@ family=\"ipv4\" source address=\"192.168.22.0/24\" port port=\"8266\" protocol=\
     endif()
     contains("${stdout}" "iptables-persistent" "package consent before confirmation")
     contains("${stderr}" "sudo -v" "uncached sudo guidance before confirmation")
-    set(saved_jh "$ENV{JH_EXECUTABLE}")
-    set(saved_jh_root "$ENV{JH_EXECUTABLE_ROOT}")
-    set(ENV{JH_EXECUTABLE} "${JH}")
-    set(ENV{JH_EXECUTABLE_ROOT} "")
-    execute_process(COMMAND "${Python3_EXECUTABLE}"
-      "${JH_HAL_SOURCE}/scripts/configure_ota_firewall.py"
-      --interface fixture0 --network 192.168.22.0/24 --yes
+    execute_process(COMMAND "${JH_HAL_SOURCE}/scripts/jh" ${firewall_args} --yes
       WORKING_DIRECTORY "${JH_WORK}/cwd" RESULT_VARIABLE code
       OUTPUT_VARIABLE stdout ERROR_VARIABLE stderr TIMEOUT 20)
     if(NOT code STREQUAL "2")
-      message(FATAL_ERROR "The OTA adapter did not propagate the native exit status: ${code}\n${stderr}")
+      message(FATAL_ERROR "The OTA launcher did not propagate the native exit status: ${code}\n${stderr}")
     endif()
-    contains("${stderr}" "sudo -v" "uncached sudo guidance through the OTA adapter")
-    set(ENV{JH_EXECUTABLE} "${saved_jh}")
-    set(ENV{JH_EXECUTABLE_ROOT} "${saved_jh_root}")
+    contains("${stderr}" "sudo -v" "uncached sudo guidance through the OTA launcher")
   endif()
   set(ENV{JH_TEST_SUDO_READY} 1)
   file(WRITE "${JH_WORK}/firewall-answer" "yes                                                                 no\n")
@@ -1366,67 +1344,27 @@ exit 42
   if(NOT EXISTS "$ENV{JH_TEST_APT_RESULT}" OR package_diagnostic GREATER 18000)
     message(FATAL_ERROR "Package output aborted apt-get or escaped the diagnostic limit")
   endif()
-  # Ctrl+C during the package installation started through the Python
-  # adapter (runmefirst.sh): jh waits for apt-get, which runs as root, and the
-  # adapter returns its 130 instead of killing jh and orphaning apt-get. The
-  # interrupt reaches the process group as from a terminal, or the adapter
-  # alone as from a calling script, which the adapter passes on to jh.
+  # A terminal interrupts the process group. A calling script can also
+  # interrupt just the launcher. In either case jh must wait for apt-get.
   file(WRITE "${firewall_bin}/apt-get" [=[#!/bin/sh
 [ "$1" != update ] || exit 0
 printf '%s' "$$" > "$JH_TEST_APT_STARTED"
 sleep 1
 printf 'completed\n' > "$JH_TEST_APT_RESULT"
 ]=])
-  file(WRITE "${JH_WORK}/interrupt.py" [=[
-import os, signal, subprocess, sys, time
-from pathlib import Path
-started = Path(os.environ["JH_TEST_APT_STARTED"])
-result = Path(os.environ["JH_TEST_APT_RESULT"])
-send = os.killpg if sys.argv[1] == "group" else os.kill
-with subprocess.Popen(sys.argv[2:], start_new_session=True,
-                      stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
-    try:
-        deadline = time.monotonic() + 20
-        while not started.exists() or started.stat().st_size == 0:
-            if process.poll() is not None or time.monotonic() >= deadline:
-                raise AssertionError("apt-get did not start")
-            time.sleep(0.01)
-        apt = int(started.read_text())
-        send(process.pid, signal.SIGINT)
-        output, errors = process.communicate(timeout=20)
-        assert process.returncode == 130 and b"Traceback" not in errors, (
-            process.returncode, errors)
-        assert result.exists(), "the adapter returned before apt-get finished"
-        try:
-            os.kill(apt, 0)
-        except ProcessLookupError:
-            pass
-        else:
-            raise AssertionError("apt-get outlived the adapter")
-    finally:
-        if process.poll() is None:
-            os.killpg(process.pid, signal.SIGKILL)
-            process.communicate()
-]=])
   set(ENV{JH_TEST_APT_STARTED} "${JH_WORK}/apt-started")
-  set(saved_jh "$ENV{JH_EXECUTABLE}")
-  set(saved_jh_root "$ENV{JH_EXECUTABLE_ROOT}")
-  set(ENV{JH_EXECUTABLE} "${JH}")
-  set(ENV{JH_EXECUTABLE_ROOT} "")
   foreach(target IN ITEMS group launcher)
     file(REMOVE "$ENV{JH_TEST_APT_RESULT}" "$ENV{JH_TEST_APT_STARTED}")
-    execute_process(COMMAND "${Python3_EXECUTABLE}" "${JH_WORK}/interrupt.py"
-        ${target} "${Python3_EXECUTABLE}"
-        "${JH_HAL_SOURCE}/scripts/configure_ota_firewall.py"
-        --interface fixture0 --network 192.168.22.0/24 --yes
+    execute_process(COMMAND "${JH_INTERRUPT}" ${target} "$ENV{JH_TEST_APT_STARTED}"
+        "${JH_HAL_SOURCE}/scripts/jh" ${firewall_args} --yes
       WORKING_DIRECTORY "${JH_WORK}/cwd" RESULT_VARIABLE code
       OUTPUT_VARIABLE stdout ERROR_VARIABLE stderr TIMEOUT 60)
-    if(NOT code STREQUAL "0")
+    if(NOT code STREQUAL "0" OR NOT EXISTS "$ENV{JH_TEST_APT_RESULT}")
       message(FATAL_ERROR "Ctrl+C (${target}) during apt-get: ${code}\n${stdout}\n${stderr}")
     endif()
   endforeach()
-  set(ENV{JH_EXECUTABLE} "${saved_jh}")
-  set(ENV{JH_EXECUTABLE_ROOT} "${saved_jh_root}")
+  set(ENV{JH_BOOTSTRAP_CMAKE} "${saved_bootstrap}")
+  unset(ENV{JH_TEST_BINARY})
   unset(ENV{JH_TEST_APT_STARTED})
   unset(ENV{JH_TEST_APT_RESULT})
   file(REMOVE "${firewall_bin}/apt-get")
@@ -1788,58 +1726,41 @@ foreach(alias IN ITEMS [=[{"Project: Clean":"Project: Serial Monitor"}]=]
   contains("${stderr}" "invalid VS Code task alias" "alias ${alias}")
 endforeach()
 
-# The Python adapters run on every host with this jh, never with one the
-# bootstrap would build for the checkout.
-find_package(Python3 REQUIRED COMPONENTS Interpreter)
 set(ide_saved_jh "$ENV{JH_EXECUTABLE}")
 set(ide_saved_jh_root "$ENV{JH_EXECUTABLE_ROOT}")
 set(ENV{JH_EXECUTABLE} "${JH}")
 set(ENV{JH_EXECUTABLE_ROOT} "")
 set(fresh "${JH_WORK}/Fresh IDE project")
-execute_process(COMMAND "${Python3_EXECUTABLE}"
-  "${JH_HAL_SOURCE}/vscode/tools/create-vscode-example.py" --output "${fresh}"
-  RESULT_VARIABLE generated OUTPUT_QUIET ERROR_VARIABLE diagnostic TIMEOUT 120)
-if(NOT generated STREQUAL "0")
-  message(FATAL_ERROR "VS Code project generator failed: ${diagnostic}")
-endif()
+invoke(0 ide create-example --root "${JH_HAL_SOURCE}" --output "${fresh}")
 invoke(0 ide vscode check --root "${JH_HAL_SOURCE}" --project "${fresh}")
 
-# examples_dispatcher.py on a small checkout: after a task rename with its
+# Native generation on a small checkout: after a task rename with its
 # alias one generate leaves nothing for check, and check finds an example
 # task the template does not generate.
 set(dispatcher_hal "${JH_WORK}/Dispatcher checkout")
 file(MAKE_DIRECTORY "${dispatcher_hal}/vscode" "${dispatcher_hal}/examples")
-file(COPY "${JH_HAL_SOURCE}/scripts" "${JH_HAL_SOURCE}/config"
+file(COPY "${JH_HAL_SOURCE}/config"
   "${JH_HAL_SOURCE}/boards" DESTINATION "${dispatcher_hal}"
   PATTERN "__pycache__" EXCLUDE)
-file(COPY "${JH_HAL_SOURCE}/vscode/runtime" "${JH_HAL_SOURCE}/vscode/examples"
+file(COPY "${JH_HAL_SOURCE}/vscode/examples"
   DESTINATION "${dispatcher_hal}/vscode" PATTERN "__pycache__" EXCLUDE)
 file(COPY "${JH_HAL_SOURCE}/examples/13_adc"
   "${JH_HAL_SOURCE}/examples/01_core_runtime"
   DESTINATION "${dispatcher_hal}/examples")
-function(dispatcher expected)
-  execute_process(COMMAND "${Python3_EXECUTABLE}"
-      "${dispatcher_hal}/scripts/examples_dispatcher.py" ${ARGN}
-    RESULT_VARIABLE result OUTPUT_VARIABLE out ERROR_VARIABLE err TIMEOUT 300)
-  if(NOT result STREQUAL "${expected}")
-    message(FATAL_ERROR "examples_dispatcher.py ${ARGN}: expected exit ${expected}, got ${result}\n${out}\n${err}")
-  endif()
-  set(stderr "${err}" PARENT_SCOPE)
-endfunction()
-set(task_config "${dispatcher_hal}/scripts/vscode_task_config.py")
+set(task_config "${dispatcher_hal}/config/tooling/vscode_project.json")
 file(READ "${task_config}" task_source)
-string(REPLACE [=[label="Project: Config Dump",]=]
-  [=[label="Project: Config Dump (effective)",]=] renamed_source "${task_source}")
+string(REPLACE [=["label": "Project: Config Dump"]=]
+  [=["label": "Project: Config Dump (effective)"]=] renamed_source "${task_source}")
 if(renamed_source STREQUAL task_source)
   message(FATAL_ERROR "The rename fixture no longer finds Project: Config Dump")
 endif()
 file(WRITE "${task_config}" "${renamed_source}")
 file(WRITE "${dispatcher_hal}/config/tooling/vscode_task_aliases.json"
   [=[{"Project: Config Dump":"Project: Config Dump (effective)"}]=])
-dispatcher(1 check)
+invoke(1 generate examples --root "${dispatcher_hal}" --check)
 contains("${stderr}" "vscode/examples/tasks.json" "template drift before generate")
-dispatcher(0 generate)
-dispatcher(0 check)
+invoke(0 generate examples --root "${dispatcher_hal}" --write)
+invoke(0 generate examples --root "${dispatcher_hal}" --check)
 set(example_tasks "${dispatcher_hal}/examples/13_adc/.vscode/tasks.json")
 file(READ "${example_tasks}" example_text)
 contains("${example_text}" "Project: Config Dump (effective)" "renamed example task")
@@ -1854,7 +1775,7 @@ if(NOT actual_end STREQUAL tasks_end)
   message(FATAL_ERROR "Unexpected end of ${example_tasks}")
 endif()
 file(WRITE "${example_tasks}" "${example_text},\n        {\n            \"label\": \"Foreign task\"\n        }${tasks_end}")
-dispatcher(1 check)
+invoke(1 generate examples --root "${dispatcher_hal}" --check)
 contains("${stderr}" "examples/13_adc/.vscode/tasks.json" "foreign example task")
 # An argument error after the examples were read names no manifest.
 invoke(2 example build --root "${JH_HAL_SOURCE}" --input-root
@@ -1862,64 +1783,44 @@ invoke(2 example build --root "${JH_HAL_SOURCE}" --input-root
 status(HAL_EINVAL)
 lacks("${stdout}" "\"source\"" "source of an argument error")
 if(UNIX)
-  # A second Ctrl+C ends a jh that ignores the interrupts and returns 130.
+  # An interrupt must end a compiler that ignores SIGINT and reap it before
+  # the native scheduler returns. Use a disposable checkout for its log.
   set(hanging_jh "${JH_WORK}/hanging-jh")
-  file(WRITE "${hanging_jh}" "#!${Python3_EXECUTABLE}\n" [=[
-import os, signal, time
-from pathlib import Path
-log = Path(os.environ["JH_TEST_HANG_LOG"])
-def record(number, frame):
-    with log.open("a") as stream:
-        stream.write(f"{number}\n")
-signal.signal(signal.SIGINT, record)
-signal.signal(signal.SIGTERM, record)
-log.write_text(f"{os.getpid()}\n")
-while True:
-    time.sleep(1)
+  file(WRITE "${hanging_jh}" [=[#!/bin/sh
+test "$1" = compile || exit 3
+trap '' INT TERM
+echo $$ > "$JH_TEST_HANG_LOG"
+exec sleep 50
 ]=])
   file(CHMOD "${hanging_jh}" PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE)
-  file(WRITE "${JH_WORK}/interrupt.py" [=[
-import os, signal, subprocess, sys, time
-from pathlib import Path
-python, dispatcher, fake, log = sys.argv[1:]
-log = Path(log)
-env = dict(os.environ, JH_EXECUTABLE=fake, JH_EXECUTABLE_ROOT="",
-           JH_TEST_HANG_LOG=str(log))
-def lines(count):
-    deadline = time.monotonic() + 20
-    while not log.exists() or len(log.read_text().split()) < count:
-        if time.monotonic() >= deadline:
-            raise AssertionError("jh did not get the interrupt")
-        time.sleep(0.05)
-    return log.read_text().split()
-pid = None
-with subprocess.Popen([python, dispatcher, "build", "--target", "rp2040"],
-                      env=env) as process:
-    try:
-        pid = int(lines(1)[0])
-        process.send_signal(signal.SIGINT)
-        lines(2)
-        process.send_signal(signal.SIGINT)
-        assert process.wait(timeout=20) == 130, process.returncode
-        try:
-            os.kill(pid, 0)
-        except ProcessLookupError:
-            pid = None
-        else:
-            raise AssertionError("a second Ctrl+C left jh running")
-    finally:
-        if process.poll() is None:
-            process.kill()
-            process.wait()
-        if pid is not None:
-            os.kill(pid, signal.SIGKILL)
+  file(WRITE "${JH_WORK}/interrupt.sh" [=[
+set -eu
+export JH_EXECUTABLE="$3" JH_EXECUTABLE_ROOT="" JH_TEST_HANG_LOG="$4"
+rm -f -- "$JH_TEST_HANG_LOG"
+"$1" example build --root "$2" --target rp2040 --jobs 1 &
+parent=$!
+trap 'kill -KILL "$parent" 2>/dev/null || true' EXIT
+for i in {1..300}; do
+    test ! -s "$JH_TEST_HANG_LOG" || break
+    sleep 0.05
+done
+child=$(cat "$JH_TEST_HANG_LOG")
+kill -INT "$parent"
+status=0
+wait "$parent" || status=$?
+trap - EXIT
+if kill -0 "$child" 2>/dev/null; then
+    kill -KILL "$child"
+    echo 'interrupt left the child running' >&2
+    exit 1
+fi
+test "$status" = 130
 ]=])
-  execute_process(COMMAND "${Python3_EXECUTABLE}" "${JH_WORK}/interrupt.py"
-      "${Python3_EXECUTABLE}" "${dispatcher_hal}/scripts/examples_dispatcher.py"
-      "${hanging_jh}" "${JH_WORK}/hanging-jh.log"
-    RESULT_VARIABLE interrupted ERROR_VARIABLE diagnostic TIMEOUT 60)
+  execute_process(COMMAND bash "${JH_WORK}/interrupt.sh"
+      "${JH}" "${dispatcher_hal}" "${hanging_jh}" "${JH_WORK}/hanging-jh.log"
+    RESULT_VARIABLE interrupted ERROR_VARIABLE diagnostic TIMEOUT 45)
   if(NOT interrupted STREQUAL "0")
-    message(FATAL_ERROR "The dispatcher did not stop a hanging jh: ${diagnostic}")
+    message(FATAL_ERROR "The example runner did not stop a hanging child: ${diagnostic}")
   endif()
 endif()
 set(ENV{JH_EXECUTABLE} "${ide_saved_jh}")

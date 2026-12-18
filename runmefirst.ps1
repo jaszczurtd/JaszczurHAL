@@ -43,7 +43,6 @@ $ErrorActionPreference = 'Stop'
 
 $RepoRoot = $PSScriptRoot
 $ComponentManager = Join-Path $RepoRoot 'scripts\component_manager.py'
-$CortexDebugSettings = Join-Path $RepoRoot 'vscode\tools\configure_cortex_debug.py'
 $ToolConfig = Join-Path $RepoRoot 'third_party\windows_tools_version.conf'
 $Requirements = Join-Path $RepoRoot 'third_party\windows_requirements.txt'
 $VenvRoot = Join-Path $RepoRoot '.build\windows\venv'
@@ -496,11 +495,12 @@ $UseNativeInstaller = -not $env:JH_WITH_INSTALLER -or $env:JH_WITH_INSTALLER -ma
 if ($UseNativeInstaller) {
     $BootstrapCMake = Find-BootstrapCMake
     $env:Path = "$(Split-Path -Parent $BootstrapCMake);$env:Path"
+    $componentEntry = @('-P', (Join-Path $RepoRoot 'scripts\jh_components.cmake'), '--')
     foreach ($component in @('jhbase', 'utf8proc', 'pcre2')) {
         if ($component -eq 'jhbase' -and $env:JH_JHBASE_DIR) { continue }
-        $bootstrapSource = @($ComponentManager, 'component', $component, '--repo-root', $RepoRoot)
+        $bootstrapSource = $componentEntry + @('component', $component, '--repo-root', $RepoRoot)
         if ($VerifyOnly) { $bootstrapSource += '--verify-only' } else { $bootstrapSource += '--force' }
-        Invoke-Checked $VenvPython $bootstrapSource "Preparing bootstrap input $component"
+        Invoke-Checked $BootstrapCMake $bootstrapSource "Preparing bootstrap input $component"
     }
     $Jh = Initialize-Jh $BootstrapCMake
     $env:JH_COMPONENT_EXECUTABLE = $Jh
@@ -509,7 +509,11 @@ if ($UseNativeInstaller) {
 
 $componentArguments = @('source-components', '--repo-root', $RepoRoot)
 if ($VerifyOnly) { $componentArguments += '--verify-only' } else { $componentArguments += '--force' }
-Invoke-Checked $VenvPython (@($ComponentManager) + $componentArguments) 'Synchronizing source components'
+if ($UseNativeInstaller) {
+    Invoke-Checked $BootstrapCMake ($componentEntry + $componentArguments) 'Synchronizing source components'
+} else {
+    Invoke-Checked $VenvPython (@($ComponentManager) + $componentArguments) 'Synchronizing source components'
+}
 
 # The example matrix and its cache tests use the compiler cache pinned by jhbase.
 if ($UseNativeInstaller) {
@@ -545,14 +549,14 @@ if ($UseNativeInstaller) {
 }
 if (-not $FirmwareOnly) {
     $cortexDebugArguments = @(
-        $CortexDebugSettings, '--host-environment', $HostEnvironment
+        'ide', 'configure-debug', '--root', $RepoRoot, '--host-environment', $HostEnvironment
     )
     if ($VerifyOnly) {
         $cortexDebugArguments += '--check'
     } else {
         $cortexDebugArguments += '--yes'
     }
-    Invoke-Checked $VenvPython $cortexDebugArguments `
+    Invoke-Checked $Jh $cortexDebugArguments `
         'Configuring VS Code Cortex-Debug tools'
 }
 if ($InstallExtensions) {

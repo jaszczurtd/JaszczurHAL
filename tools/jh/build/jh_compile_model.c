@@ -438,15 +438,11 @@ static jb_json_tree_t *board_view(jh_compile_ctx_t *c,
   return view;
 }
 
-static jb_json_tree_t *target_view(jh_compile_ctx_t *c,
-                                   const jh_board_descriptor_t *target,
-                                   const char *provider) {
+static jb_json_tree_t *target_cache(jh_compile_ctx_t *c,
+                                    const jh_board_descriptor_t *target,
+                                    const char *provider) {
   const char *id = jb_string_data(&target->id);
-  jb_json_tree_t *view = cc_object(c);
-  jb_json_tree_t *cache = cc_object(c), *upload = cc_object(c);
-  const char *toolchain = "cmake";
-  cc_set_text(c, view, "id", id);
-  cc_set_text(c, view, "provider", provider);
+  jb_json_tree_t *cache = cc_object(c);
   if (strcmp(provider, "pico-sdk") == 0) {
     cc_set_text(c, cache, "JH_TARGET", id);
     cc_set_text(c, cache, "PICO_SDK_PATH", "${jhRoot}/third_party/pico-sdk");
@@ -472,11 +468,27 @@ static jb_json_tree_t *target_view(jh_compile_ctx_t *c,
 #endif
       cc_set_text(c, cache, "PICO_TOOLCHAIN_PATH", path);
     }
-    cc_set_text(c, upload, "strategy", "uf2");
   } else if (strcmp(provider, "jh-stm32-baremetal") == 0) {
     cc_set_text(c, cache, "JH_TARGET", id);
     cc_set_text(c, cache, "CMAKE_TOOLCHAIN_FILE",
                 "${jhRoot}/link_libraries/stm32_lib/toolchain_stm32g474.cmake");
+  }
+  return cache;
+}
+
+static jb_json_tree_t *target_view(jh_compile_ctx_t *c,
+                                   const jh_board_descriptor_t *target,
+                                   const char *provider) {
+  const char *id = jb_string_data(&target->id);
+  jb_json_tree_t *view = cc_object(c);
+  jb_json_tree_t *cache = target_cache(c, target, provider);
+  jb_json_tree_t *upload = cc_object(c);
+  const char *toolchain = "cmake";
+  cc_set_text(c, view, "id", id);
+  cc_set_text(c, view, "provider", provider);
+  if (strcmp(provider, "pico-sdk") == 0) {
+    cc_set_text(c, upload, "strategy", "uf2");
+  } else if (strcmp(provider, "jh-stm32-baremetal") == 0) {
     jb_json_tree_t *openocd = cc_object(c);
     cc_set_text(c, upload, "strategy", "openocd");
     cc_set_text(c, openocd, "interface", "interface/stlink.cfg");
@@ -725,6 +737,62 @@ static const char *replace_all(jh_compile_ctx_t *c, const char *text,
       cc_storage(c, status) ? CC_TEXT(c, jh_string_span(&out)) : "";
   jb_string_destroy(&out);
   return result;
+}
+
+/* A tracked workspace uses registry defaults and the checked-in manifest,
+ * without local IDE selections. Keep the insertion order of overridden keys. */
+jb_json_tree_t *
+jh_compile_workspace_cache(jh_esp_t *env, const jh_board_descriptor_t *target,
+                           jb_json_tree_view_t manifest, const char *board,
+                           const char *assembly, const char *hal,
+                           const char *project, const char *build) {
+  jh_compile_ctx_t c = {.base = env->options->base, .root = env->repo_root};
+  c.e.options = env->options;
+  c.e.failure = env->failure;
+  if (!esp_list_init(&c.e, &c.e.strings))
+    return NULL;
+  const char *id = jb_string_data(&target->id);
+  const char *provider =
+      cc_str(&c, cc_get(cc_get(target->root, "build"), "provider"));
+  jb_json_tree_t *cache = target_cache(&c, target, provider ? provider : "");
+  if (cc_has(cc_root(cache), "JH_TARGET"))
+    cc_set_text(&c, cache, "JH_BOARD", board);
+  const jb_json_tree_view_t overrides =
+      cc_get(cc_get(manifest, "cmake"), "cache");
+  cc_merge(&c, cache, overrides);
+  const char *const tokens[] = {"${jhRoot}", "${project}", "${projectDir}",
+                                "${buildDir}"};
+  const char *const values[] = {hal, project, project, build};
+  for (size_t i = 0; i < jh_json_count(cc_root(cache)) && cc_ok(&c); ++i) {
+    const jb_json_tree_view_t item = jh_json_item(cc_root(cache), i);
+    const char *value = cc_str(&c, item);
+    if (!value)
+      continue;
+    for (size_t k = 0; k < COUNTOF(tokens); ++k)
+      value = replace_all(&c, value, tokens[k], values[k]);
+    cc_set_text(&c, cache, CC_TEXT(&c, jh_json_key(item)), value);
+  }
+  cc_set_text(&c, cache, "JH_ROOT", hal);
+  cc_set_text(&c, cache, "JH_PROJECT_DIR", project);
+  cc_set(&c, cache, "JH_MODULE_NAME", cc_get(manifest, "module"));
+  cc_set_text(&c, cache, "JH_TARGET", id);
+  if (*assembly) {
+    cc_erase(&c, cache, "JH_BOARD");
+    cc_set_text(&c, cache, "JH_ASSEMBLY", assembly);
+    const jb_json_tree_view_t artifacts = cc_get(overrides, "JH_ARTIFACT_DIR");
+    if (!cc_truthy(artifacts))
+      cc_set_text(&c, cache, "JH_ARTIFACT_DIR", build);
+    else if (!strstr(cc_pystr(&c, artifacts), "${buildDir}")) {
+      const char *path =
+          cc_pystr(&c, cc_get(cc_root(cache), "JH_ARTIFACT_DIR"));
+      cc_set_text(&c, cache, "JH_ARTIFACT_DIR",
+                  CC_TEXT(&c, jh_span(path), jh_span("/"), jh_span(id),
+                          jh_span("/"), jh_span(assembly)));
+    }
+  } else
+    cc_set_text(&c, cache, "JH_BOARD", board);
+  jh_list_destroy(&c.e.strings);
+  return cache;
 }
 
 static const char *name_of(const char *path) {
@@ -1454,21 +1522,30 @@ static bool identity_settings(jh_compile_ctx_t *c, jb_json_tree_t *config,
   return cc_ok(c);
 }
 
+/* Keep embedded NULs in saved paths so the device actions can reject a
+ * malformed selection instead of operating on a truncated COM name. */
+static void local_path(jh_compile_ctx_t *c, jb_json_tree_t *object,
+                       const char *key, jb_json_tree_view_t value) {
+  if (cc_is(value, JB_JSON_STRING))
+    cc_set(c, object, key, value);
+  else
+    cc_set_text(c, object, key, cc_pystr(c, value));
+}
+
 static void local_upload(jh_compile_ctx_t *c, jb_json_tree_t *config,
                          jb_json_tree_view_t local) {
   const jb_json_tree_view_t port = cc_get(local, "uploadPort");
   if (cc_truthy(port)) {
-    const char *text = cc_pystr(c, port);
-    cc_set_text(c, config, "uploadPort", text);
+    local_path(c, config, "uploadPort", port);
     jb_json_tree_t *upload = cc_section(c, cc_root(config), "upload");
-    cc_set_text(c, upload, "port", text);
+    local_path(c, upload, "port", port);
     set_tree(c, config, "upload", upload);
     cc_source(c, "uploadPort", LOCAL_LABEL);
   }
   const jb_json_tree_view_t volume = cc_get(local, "bootselVolume");
   if (cc_truthy(volume)) {
     jb_json_tree_t *upload = cc_section(c, cc_root(config), "upload");
-    cc_set_text(c, upload, "bootselVolume", cc_pystr(c, volume));
+    local_path(c, upload, "bootselVolume", volume);
     set_tree(c, config, "upload", upload);
     cc_source(c, "upload.bootselVolume", LOCAL_LABEL);
   }

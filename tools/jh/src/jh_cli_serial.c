@@ -423,8 +423,10 @@ void jh_cli_ide_list_ports(jh_cli_t *ctx, jb_json_tree_view_t config) {
       !jh_cli_ok(ctx, jb_string_init(&identity, jb_heap_allocator())) ||
       (show_identity &&
        !jh_cli_ok(ctx, identity_display(&expected, &identity))) ||
-      !jh_cli_ok(ctx, jh_serial_records_init(&records)) ||
-      !jh_cli_require(ctx, jh_serial_list(NULL, &records), 3,
+      !jh_cli_ok(ctx, jh_serial_records_init(&records)))
+    goto done;
+  const hal_status_t listed = jh_serial_list(NULL, &records);
+  if (!jh_cli_require(ctx, listed, listed == HAL_EUNSUPPORTED ? 8 : 3,
                       "cannot list serial ports") ||
       !jh_cli_ok(ctx,
                  jh_serial_choices(&records, &expected, false, &choices)) ||

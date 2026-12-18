@@ -21,10 +21,10 @@ Po zmianie targetów, profili, możliwości lub ról urządzeń odśwież artefa
 przechowywane w repozytorium:
 
 ```bash
-python3 scripts/sync_generated.py --write
+scripts/jh generate all --root . --write
 ```
 
 CI sprawdza wszystkie wygenerowane artefakty przechowywane w repozytorium
-poleceniem `python3 scripts/sync_generated.py --check`. Nie edytuj ręcznie
+poleceniem `scripts/jh generate all --root . --check`. Nie edytuj ręcznie
 `src/hal/generated/jh_board_registry.h` ani
 `src/hal/generated/jh_board_fallback_config.h`.

@@ -1,6 +1,5 @@
 /* Reads one file with jh_json_read_settings and prints the compact tree, or
- * ERROR <status> <exit code>. settings_compat.py compares this result with
- * load_json_file of the Python tools. */
+ * ERROR <status> <exit code>. */
 #include "jh_json_file.h"
 #include <stdio.h>
 

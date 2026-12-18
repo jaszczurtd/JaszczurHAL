@@ -35,6 +35,11 @@ hal_status_t jh_write_generated_mode(const char *path, jb_json_span_t content,
  */
 bool jh_generated_path_relative(jb_json_span_t path);
 
+/** Reject symbolic links below the caller-selected root before making
+ * directories or writing an artifact. The last component is included. */
+hal_status_t jh_generated_destination(const char *root, const char *relative,
+                                      jh_failure_t *failure);
+
 /** Read the relative paths of the count keys of generatedArtifacts in
  * <root>/config/tooling/artifacts.json into paths[0..count), strings the
  * caller started. An unreadable file fails with its status and exit code 3,

@@ -1,7 +1,7 @@
 # third_party/update_components.sh refreshes security/sbom.cdx.json after a
 # successful synchronization, rewriting it only when its content changes, and
 # scripts/install_host_tools.sh, which every Linux CI job runs, keeps the
-# committed SBOM. The fixture supplies a component manager interpreter and a
+# committed SBOM. The fixture supplies a CMake stand-in and a
 # separate jh launcher. The paths contain spaces on purpose.
 foreach(_required JH_ROOT WORK_DIR)
     if(NOT DEFINED ${_required})
@@ -16,8 +16,8 @@ file(REMOVE_RECURSE "${WORK_DIR}")
 set(repo "${WORK_DIR}/repo")
 set(sbom "${repo}/security/sbom.cdx.json")
 set(log "${WORK_DIR}/calls.log")
-set(fake_python "${WORK_DIR}/fake python")
-set(manager "${repo}/scripts/component_manager.py all --repo-root ${repo}")
+set(fake_cmake "${WORK_DIR}/fake cmake")
+set(manager "-P ${repo}/scripts/jh_components.cmake -- all --repo-root ${repo}")
 set(generator "${repo}/scripts/jh sbom --root ${repo} --output ")
 set(old_mtime 1000000000)
 
@@ -30,10 +30,11 @@ function(write_executable path text)
     file(CHMOD "${path}" PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE)
 endfunction()
 
-# The interpreter accepts only the component manager.
-write_executable("${fake_python}" [=[#!/bin/sh
+# The CMake stand-in accepts only the component manager.
+write_executable("${fake_cmake}" [=[#!/bin/sh
 printf '%s\n' "$*" >> "${FAKE_LOG}"
-[ "$1" = "${FAKE_REPO}/scripts/component_manager.py" ] || exit 65
+[ "$1" = -P ] && [ "$2" = "${FAKE_REPO}/scripts/jh_components.cmake" ] &&
+    [ "$3" = -- ] || exit 65
 exit "${FAKE_MANAGER_STATUS}"
 ]=])
 
@@ -73,7 +74,8 @@ function(run_launcher)
     file(REMOVE "${log}")
     execute_process(
         COMMAND "${CMAKE_COMMAND}" -E env
-            "JH_COMPONENT_PYTHON=${fake_python}"
+            "JH_BOOTSTRAP_CMAKE=${fake_cmake}"
+            "JH_COMPONENT_PYTHON=${WORK_DIR}/no Python"
             "FAKE_REPO=${repo}"
             "FAKE_LOG=${log}"
             "FAKE_MANAGER_STATUS=${RUN_MANAGER_STATUS}"

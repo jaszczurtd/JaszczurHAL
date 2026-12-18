@@ -6,7 +6,7 @@
     "tools": [
       {
         "vendor": "JaszczurHAL",
-        "name": "scripts/generate_sbom.py",
+        "name": "jh sbom",
         "version": "1"
       }
     ],
@@ -1690,7 +1690,17 @@
       "supplier": {
         "name": "lwIP contributors"
       },
-      "purl": "pkg:github/lwip-tcpip/lwip@77dcd25a72509eb83f72b033d219b1d40cd8eb95",
+      "purl": "pkg:github/lwip-tcpip/lwip@af676ca4fc19cdd4f2950a0ec3c8c2828ee7ef75",
+      "pedigree": {
+        "ancestors": [
+          {
+            "type": "library",
+            "name": "lwIP",
+            "version": "2.2.1",
+            "purl": "pkg:github/lwip-tcpip/lwip@77dcd25a72509eb83f72b033d219b1d40cd8eb95"
+          }
+        ]
+      },
       "externalReferences": [
         {
           "type": "website",
@@ -1715,11 +1725,11 @@
       "properties": [
         {
           "name": "jaszczurhal:commit",
-          "value": "77dcd25a72509eb83f72b033d219b1d40cd8eb95"
+          "value": "af676ca4fc19cdd4f2950a0ec3c8c2828ee7ef75"
         },
         {
           "name": "jaszczurhal:notes",
-          "value": "Git-ignored exact-commit lwIP checkout with tracked JaszczurHAL architecture and options port files. Native RP and STM32 CYW43 networking compile this managed source tree."
+          "value": "Git-ignored exact-commit lwIP checkout with tracked JaszczurHAL architecture and options port files. Native RP and STM32 CYW43 networking compile this managed source tree. Pinned to master after the 2.2.1 release for its security fixes; see security/vulnerability_log.md."
         },
         {
           "name": "jaszczurhal:pin",
@@ -2223,6 +2233,110 @@
     },
     {
       "type": "library",
+      "bom-ref": "pkg:libyaml@0.2.7",
+      "name": "libyaml",
+      "version": "0.2.7",
+      "scope": "development",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "supplier": {
+        "name": "yaml"
+      },
+      "purl": "pkg:generic/libyaml@0.2.7",
+      "externalReferences": [
+        {
+          "type": "website",
+          "url": "https://github.com/yaml/libyaml"
+        },
+        {
+          "type": "other",
+          "url": "third_party/libyaml",
+          "comment": "repository path"
+        },
+        {
+          "type": "other",
+          "url": "third_party/libyaml_version.conf",
+          "comment": "repository path"
+        }
+      ],
+      "properties": [
+        {
+          "name": "jaszczurhal:commit",
+          "value": "1ebd83d894d4fc476a23977e85a2164c28aadf6b"
+        },
+        {
+          "name": "jaszczurhal:notes",
+          "value": "YAML parser for the CI workflow checks."
+        },
+        {
+          "name": "jaszczurhal:pin",
+          "value": "third_party/libyaml_version.conf"
+        },
+        {
+          "name": "jaszczurhal:paths",
+          "value": "third_party/libyaml,third_party/libyaml_version.conf"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:tomlc17@R261116",
+      "name": "tomlc17",
+      "version": "R261116",
+      "scope": "development",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "supplier": {
+        "name": "cktan"
+      },
+      "purl": "pkg:generic/tomlc17@R261116",
+      "externalReferences": [
+        {
+          "type": "website",
+          "url": "https://github.com/cktan/tomlc17"
+        },
+        {
+          "type": "other",
+          "url": "third_party/tomlc17",
+          "comment": "repository path"
+        },
+        {
+          "type": "other",
+          "url": "third_party/tomlc17_version.conf",
+          "comment": "repository path"
+        }
+      ],
+      "properties": [
+        {
+          "name": "jaszczurhal:commit",
+          "value": "bfc5b9cd953daa07d095dc7e893954b2115ee8e0"
+        },
+        {
+          "name": "jaszczurhal:notes",
+          "value": "TOML parser for recorded vulnerability decisions and their tests."
+        },
+        {
+          "name": "jaszczurhal:pin",
+          "value": "third_party/tomlc17_version.conf"
+        },
+        {
+          "name": "jaszczurhal:paths",
+          "value": "third_party/tomlc17,third_party/tomlc17_version.conf"
+        }
+      ]
+    },
+    {
+      "type": "library",
       "bom-ref": "pkg:pcre2@10.49",
       "name": "PCRE2",
       "version": "10.49",
@@ -2510,5 +2624,5 @@
       ]
     }
   ],
-  "serialNumber": "urn:uuid:293573ea-bd3c-28cf-7ce3-b79d74b7d3d6"
+  "serialNumber": "urn:uuid:c607d519-5344-e037-2979-be4295f4e42c"
 }

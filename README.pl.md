@@ -81,7 +81,7 @@ działa na różnych platformach, zacznij od
 Aby rozpocząć własny projekt w VS Code, użyj generatora:
 
 ```bash
-JaszczurHAL/vscode/tools/create-vscode-example.py \
+JaszczurHAL/scripts/jh ide create-example --root JaszczurHAL \
   --output your-example-project-name
 ```
 

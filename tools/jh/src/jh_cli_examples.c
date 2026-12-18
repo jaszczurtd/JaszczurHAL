@@ -41,6 +41,18 @@ static hal_status_t collect_examples(void *context, const char *name,
              : HAL_OK;
 }
 
+bool jh_example_directories(jh_cli_t *ctx, const char *directory,
+                            jb_vector_t *names) {
+  example_list_t list = {.directory = directory, .names = names};
+  if (jh_cli_ok(ctx, jb_string_init(&list.path, jb_heap_allocator())) &&
+      jh_cli_ok(ctx, jh_list_init(names)) &&
+      jh_cli_require(ctx, jb_fs_list(directory, collect_examples, &list), 1,
+                     "cannot enumerate example directories"))
+    jh_list_sort(names);
+  jb_string_destroy(&list.path);
+  return ctx->failure.status == HAL_OK;
+}
+
 static const char *example_text(jh_cli_t *ctx, jb_json_tree_view_t field) {
   jb_json_span_t text = {0};
   return jh_json_string(field, &text) ? jh_cli_text(ctx, JH_PARTS(text)) : "";
@@ -378,21 +390,17 @@ int jh_cli_examples(jh_cli_t *ctx) {
   jb_string_t text = {0};
   jb_vector_t names = {0}, builds = {0}, selection = {0};
   const jb_vector_t *requested = &ctx->args.lists[opt_example];
-  example_list_t list = {.directory = examples, .names = &names};
   if (jh_cli_ok(ctx, jb_string_init(&text, jb_heap_allocator())) &&
-      jh_cli_ok(ctx, jb_string_init(&list.path, jb_heap_allocator())) &&
-      jh_cli_ok(ctx, jh_list_init(&names)) &&
+      jh_example_directories(ctx, examples, &names) &&
       jh_cli_ok(ctx, jh_list_init(&selection)) &&
       jh_cli_ok(ctx, jb_vector_init(&builds, sizeof(example_build_t),
                                     jb_heap_allocator())) &&
-      jh_cli_ok(ctx, jb_fs_list(examples, collect_examples, &list)) &&
       jh_cli_ok(ctx, jh_hardware_registry_load(
                          &registry, root, jh_cli_limit(ctx), &ctx->failure))) {
     if (building &&
         jh_board_registry_find(&registry.boards.targets,
                                jh_span(ctx->args.values[opt_target])) == NULL)
       (void)jh_cli_require(ctx, HAL_EINVAL, 2, "unknown example build target");
-    jh_list_sort(&names);
     for (size_t i = 0;
          i < jb_vector_size(requested) && ctx->failure.status == HAL_OK; ++i) {
       const jb_json_span_t name = jh_string_span(jh_list_at(requested, i));
@@ -439,7 +447,6 @@ int jh_cli_examples(jh_cli_t *ctx) {
       (void)jh_cli_stdout(ctx, jh_string_span(&text));
   }
   jb_vector_destroy(&builds);
-  jb_string_destroy(&list.path);
   jh_list_destroy(&selection);
   jh_list_destroy(&names);
   jb_string_destroy(&text);

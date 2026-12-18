@@ -858,6 +858,23 @@ static bool check_pin(git_component_t *g, const git_pin_t *pin,
          read_version(g, pin, directory);
 }
 
+static bool ensure_external(git_component_t *g, const git_pin_t *pin,
+                            bool initialize, bool exact, bool *changed,
+                            const char **problem) {
+  if (check_pin(g, pin, pin->path, SUBMODULE_CHECK, exact, problem))
+    return true;
+  if (!initialize || !esp_ok(&g->env))
+    return false;
+  /* Verify .gitmodules and all present sources before asking Git to
+   * initialize missing modules. An empty gitlink is valid here. */
+  *problem = NULL;
+  if (!clean_checkout(g, pin->path, pin->repo, pin->ref, 0, problem) ||
+      !check_pin(g, pin, pin->path, SUBMODULE_INITIALIZE, true, problem))
+    return false;
+  *changed = true;
+  return true;
+}
+
 static bool prepare(git_component_t *g, const git_pin_t *pin,
                     const char *staging, const char **problem) {
   const bool local = checkout_revision(g, pin->path, pin->ref);
@@ -1735,8 +1752,9 @@ bool jh_git_component(jh_cli_t *ctx, const char *root, const char *dependencies,
       if (g.git == NULL)
         (void)ESP_FAIL(e, jh_span("Git executable is required"));
       else if (check || pin.external
-                   ? check_pin(&g, &pin, pin.path, SUBMODULE_CHECK,
-                               checkout == NULL || pin.clean, &problem)
+                   ? ensure_external(
+                         &g, &pin, ctx->args.present[opt_init_submodules],
+                         checkout == NULL || pin.clean, changed, &problem)
                    : replace_checkout(&g, &pin, changed, &problem))
         *path = pin.path;
       else if (esp_ok(e))

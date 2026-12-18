@@ -19,7 +19,7 @@
     CMake generator for the tool build; empty selects Visual Studio.
 
 .PARAMETER ManagedEnvironment
-    Load CMake and Ninja paths saved by runmefirst.ps1 for this checkout.
+    Load the host tools saved by runmefirst.ps1 for this checkout.
 
 .PARAMETER Arguments
     Everything else is passed to jh unchanged.
@@ -50,14 +50,19 @@ if ($ManagedEnvironment) {
     }
     if (Test-Path -LiteralPath $HostEnvironmentPath -PathType Leaf) {
         try {
-            $HostTools = (Get-Content -LiteralPath $HostEnvironmentPath -Raw -Encoding UTF8 |
-                ConvertFrom-Json -ErrorAction Stop).tools
+            $HostState = Get-Content -LiteralPath $HostEnvironmentPath -Raw -Encoding UTF8 |
+                ConvertFrom-Json -ErrorAction Stop
+            $HostTools = $HostState.tools
         } catch {
             [Console]::Error.WriteLine("jh: cannot read the Windows host environment at $HostEnvironmentPath")
             exit 3
         }
-        if ($HostTools.ninja) {
-            $env:Path = (Split-Path -Parent $HostTools.ninja) + ';' + $env:Path
+        $ToolDirs = $HostTools.PSObject.Properties |
+            Where-Object { $_.Value -is [string] -and $_.Value } |
+            ForEach-Object { Split-Path -Parent $_.Value } |
+            Where-Object { $_ } | Select-Object -Unique
+        if ($ToolDirs) {
+            $env:Path = ($ToolDirs -join ';') + ';' + $env:Path
         }
         if ($HostTools.cmake -and !$env:JH_BOOTSTRAP_CMAKE) {
             $CMake = $HostTools.cmake
@@ -85,6 +90,20 @@ try {
 if (-not (Test-Path -LiteralPath $Executable -PathType Leaf)) {
     [Console]::Error.WriteLine("jh: the bootstrap published no executable at $Executable")
     exit 3
+}
+# Set the library generator after the host bootstrap. Native Windows builds
+# need a compile database and may use a different generator from jh itself.
+if ($ManagedEnvironment -and $Arguments[0] -eq 'ide' -and $Arguments[1] -eq 'library') {
+    if (!$env:CMAKE_GENERATOR) { $env:CMAKE_GENERATOR = 'Ninja' }
+    if (!$env:JH_COMPONENT_PYTHON -and $HostState.python) {
+        $env:JH_COMPONENT_PYTHON = $HostState.python
+    }
+    if (!$env:JH_MANAGED_BUILD_ROOT -and $HostState.buildRoot) {
+        $env:JH_MANAGED_BUILD_ROOT = $HostState.buildRoot
+    }
+    if (!$env:JH_RISCV_TOOLCHAIN_DIR -and $HostTools.riscv) {
+        $env:JH_RISCV_TOOLCHAIN_DIR = Split-Path -Parent (Split-Path -Parent $HostTools.riscv)
+    }
 }
 & $Executable @Arguments
 exit $LASTEXITCODE

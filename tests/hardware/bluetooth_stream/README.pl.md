@@ -20,10 +20,13 @@ wykonawczego:
 | `nucleo-pim730` | `stm32g474` | NUCLEO-G474RE + PIM730/RM2 | bare-metal, FreeRTOS |
 
 Ta tabela jest macierzą sprzętową stanowiska. `device_tree.json` opisuje
-sprzęt każdego montażu, a domyślnym jest `nucleo-pim730`;
-`hal_project_config.h` deklaruje wariant `FREERTOS`, a
-jawnie uruchamiany `tests/test_hardware_fixture_files.py` sprawdza obecność
-wszystkich ośmiu par montaż/tryb działania na liście; nie kompiluje firmware. `pico-rm2` i `nucleo-pim730` to zwykłe Pico
+sprzęt każdego montażu. Domyślny montaż to `nucleo-pim730`.
+`hal_project_config.h` deklaruje wariant `FREERTOS`. Włącz
+`JH_ENABLE_HARDWARE_FIXTURE_CHECKS`, aby uruchomić `tests/test_hardware_fixture_files.cmake`
+przez CTest. Test sprawdza wszystkie osiem kombinacji montażu i trybu
+działania bez kompilowania firmware.
+
+`pico-rm2` i `nucleo-pim730` to zwykłe Pico
 i zwykła NUCLEO-G474RE z zewnętrznym modułem PIM730/RM2; tabela poniżej
 powtarza połączenia modułu. Te nazwy wybierają montaże, a nie profile
 płytek; używaj `--assembly` także wtedy, gdy montaż ma nazwę dawnego profilu.

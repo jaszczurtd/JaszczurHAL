@@ -92,6 +92,12 @@ typedef struct {
 void jh_compile_init(jh_compile_t *compile);
 void jh_compile_destroy(jh_compile_t *compile);
 
+/** Read the managed host environment used by the build. The caller owns
+ * the returned object (empty on hosts without managed tools). */
+hal_status_t jh_compile_host_environment(const char *root, const char *base,
+                                         jb_json_tree_t **out,
+                                         jh_failure_t *failure);
+
 /** Resolve the project's CMake tree under the configured Windows buildRoot.
  * root, base and project are resolved absolute directories. out must be
  * initialized and is left empty if the host has no managed build root.

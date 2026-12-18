@@ -5,6 +5,5 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PYTHON="${JH_COMPONENT_PYTHON:-python3}"
-CPPCHECK="$("${PYTHON}" "${SCRIPT_DIR}/component_manager.py" tool-path cppcheck)"
+CPPCHECK="$("${JH_BOOTSTRAP_CMAKE:-cmake}" -P "${SCRIPT_DIR}/jh_components.cmake" -- tool-path cppcheck)"
 exec "${CPPCHECK}" "$@"

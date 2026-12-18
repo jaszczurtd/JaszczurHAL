@@ -18,8 +18,8 @@ Uruchamiaj polecenia z katalogu głównego repozytorium, chyba że instrukcja ws
 | Przygotowanie natywnej stacji roboczej Windows | `powershell -NoProfile -ExecutionPolicy Bypass -File .\runmefirst.ps1` | Przygotowuje zarządzane środowisko Pythona w wersji wskazanej przez repozytorium, natywne toolchainy, komponenty źródłowe i ścieżki użytkownika Cortex-Debug, a następnie sprawdza konfigurację hosta Windows. |
 | Synchronizacja zarządzanych zależności | `./third_party/update_components.sh` | Pobiera brakujące komponenty, zastępuje zarządzane instalacje niezgodne z wersjami zapisanymi w repozytorium i uaktualnia SBOM, gdy piny zmieniają jego treść. |
 | Weryfikacja zależności bez ich zmiany | `./third_party/update_components.sh --verify-only` | Sprawdza wersje wszystkich zarządzanych komponentów, commity, wymagane pliki, brak lokalnych zmian w przypiętych checkoutach (także w submodułach), stan archiwum PMD, zbudowane picotool i cppcheck oraz stempel łańcucha narzędzi RISC-V. |
-| Odświeżenie wszystkich wersjonowanych plików generowanych | `python3 scripts/sync_generated.py --write` | Uruchamia generatory funkcji, płytek, wartości domyślnych urządzeń, przykładów, głównego VS Code oraz SBOM i wypisuje każdy plik zmieniony podczas synchronizacji. |
-| Weryfikacja wszystkich wersjonowanych plików generowanych | `python3 scripts/sync_generated.py --check` | Uruchamia każdy generator w trybie weryfikacji tylko do odczytu i zgłasza błąd, gdy pliku wynikowego brakuje lub jest on nieaktualny. |
+| Odświeżenie wszystkich wersjonowanych plików generowanych | `scripts/jh generate all --root . --write` | Uruchamia generatory funkcji, płytek, wartości domyślnych urządzeń, przykładów, głównego VS Code oraz SBOM i wypisuje każdy plik zmieniony podczas synchronizacji. |
+| Weryfikacja wszystkich wersjonowanych plików generowanych | `scripts/jh generate all --root . --check` | Uruchamia każdy generator w trybie weryfikacji tylko do odczytu i zgłasza błąd, gdy pliku wynikowego brakuje lub jest on nieaktualny. |
 | Pełna kontrola jakości repozytorium | `./runalltests.sh`; przed wysłaniem zmian `./runalltests.sh --commit` | Czyści katalogi robocze bramki i uruchamia wszystkie etapy: testy, kontrole Clang ASan/UBSan/TSan/libFuzzer, Valgrind, analizę statyczną, CPD, kompilacje targetów, bibliotek i przykładów oraz skan podatności. Linuksowe CI wykonuje te same etapy poza kompilacją przykładów. |
 | Testy z sanitizerami i fuzzingiem | `scripts/run_sanitizer_fuzz.sh` | Odtwarza konfigurację testów na komputerze i CLI jh z instrumentacją Clang, uruchamia wszystkie testy hosta i natywne testy CLI jh pod ASan/UBSan, natywne testy hosta pod TSan i wykonuje krótkie fuzzowanie parserów sieciowych. |
 | Obsługa projektu firmware | `vscode/entry/jh-vscode <action> --project <dir>` w Uniksie lub `vscode/entry/jh-vscode.cmd ...` w Windows | Udostępnia stały interfejs poleceń do kompilacji, wgrywania, monitorowania, wyboru płytki, konfiguracji IntelliSense i czyszczenia używany przez projekty VS Code. |
@@ -56,8 +56,8 @@ Skrypty Pythona odczytują tę konfigurację przez `scripts/tooling_contract.py`
 Po zmianie konfiguracji komponentów płytki lub innych danych wejściowych generatora odśwież pliki generowane, a następnie sprawdź ich aktualność:
 
 ```bash
-python3 scripts/sync_generated.py --write
-python3 scripts/sync_generated.py --check
+scripts/jh generate all --root . --write
+scripts/jh generate all --root . --check
 ```
 
 Stałe tekstowe protokołu i formatu przechowuj blisko operacji, których dotyczą. W
@@ -98,7 +98,7 @@ sieciowej to `scripts/jh ota firewall`; obsługuje `--check`, jawne
 ### `scripts/install_host_tools.sh`
 
 Instaluje narzędzia kontroli jakości i generowanych projektów: kompilatory,
-CMake, Ninja, Python z PyYAML, Java, Valgrind, narzędzia Clang do sanitizerów
+CMake, Ninja, Python, Java, Valgrind, narzędzia Clang do sanitizerów
 i fuzzowania, clang-tidy, clang-format, toolchain Arm z newlib, OpenOCD,
 `gdb-multiarch`, obsługę portu szeregowego, libusb, rsync, `osv-scanner` oraz
 `cve-bin-tool`. Potem uruchamia `third_party/update_components.sh --no-sbom`,
@@ -167,7 +167,7 @@ diagnostyczne.
 ### `third_party/update_components.sh`
 
 Główny punkt wejścia do zarządzania zależnościami. Jest to adapter zgodności
-dla `scripts/component_manager.py all`, który przetwarza szesnaście
+dla `cmake -P scripts/jh_components.cmake -- all`, który przetwarza szesnaście
 komponentów bazowych w kolejności zależności zadeklarowanej przez
 `config/tooling/managed_components.json`:
 
@@ -228,8 +228,8 @@ linuksowe joby CI uruchamiają te same etapy przez
 `scripts/install_host_tools.sh`. Wyjątkiem są kompilacje przykładów:
 wypisuje je `--list-local-stages` i działają wyłącznie lokalnie. Przed
 pierwszym etapem bramka przygotowuje CLI hosta `jh`, które configure firmware
-i bibliotek w etapach tylko sprawdza. `tests/test_ci_gate_stages.py` kończy się
-błędem, gdy workflow i lista się rozjadą. `--commit [REV]` uruchamia kontrolę
+i bibliotek w etapach tylko sprawdza. W CTest `test_ci_gate_stages` porównuje
+workflow z tą listą. `--commit [REV]` uruchamia kontrolę
 na czystym checkoucie `REV` (domyślnie `HEAD`) w
 `~/.cache/jaszczurhal/commit-gate/<id>`, poza repozytorium, żeby narzędzia
 uwzględniające `.gitignore` katalogów nadrzędnych go widziały;
@@ -248,7 +248,7 @@ i checkouty `commit-gate` istniejących repozytoriów zostają. Opcje `-j N`, `-
 liczbę równoległych zadań kompilacji. Kontrola sprawdza wersjonowane pliki
 modułów, płytek, wartości domyślnych urządzeń, przykładów, głównej
 konfiguracji VS Code i SBOM przez
-`scripts/sync_generated.py --check` i nigdy ich nie przepisuje. Etapy:
+`scripts/jh generate all --root . --check` i nigdy ich nie przepisuje. Etapy:
 
 1. `tools`: weryfikacja wymaganych narzędzi i zarządzanych komponentów;
 2. `repository`: artefakty generowane, metadane wydania i efektywna
@@ -369,16 +369,12 @@ narzędzia.
 
 ### `vscode/entry/jh-vscode` oraz `jh-vscode.cmd`
 
-Skrypty startowe dla Uniksa i Windows uruchamiają ten sam publiczny punkt
-wejścia w Pythonie i wspólny interfejs CLI projektu firmware. Wersja dla
-Windows sprawdza dostępność Pythona 3 i przekazuje argumenty CLI oraz kod
-wyjścia. Konfiguracja firmware domyślnie używa Ninja, przekazuje
-aktywny interpreter Python, eksportuje bazę poleceń kompilacji oraz ustala
-ścieżki picotool i toolchainu właściwe dla platformy. Przed configure
-przygotowuje CLI hosta `jh` przez bootstrap, tym samym CMake i w tym samym
-środowisku, i przekazuje je do configure w `JH_EXECUTABLE`. Natywne drzewa CMake na
-Windows używają krótkiego katalogu kompilacji przygotowanego podczas konfiguracji
-hosta, a artefakty końcowe zachowują ścieżki zapisane w manifeście.
+Na Uniksie i Windows oba skrypty uruchamiają `jh vscode` i przekazują
+argumenty oraz kod wyjścia. Bootstrap przygotowuje `jh` dla tego checkoutu.
+Konfiguracja firmware używa domyślnie Ninja, eksportuje bazę poleceń
+kompilacji i przekazuje CMake ścieżkę do CLI w `JH_EXECUTABLE`. Narzędzia
+SDK mogą nadal wymagać Pythona. W Windows CMake używa krótkiego katalogu
+kompilacji hosta, a gotowe artefakty zachowują ścieżki z manifestu.
 
 `debug-tools` podaje zweryfikowany OpenOCD, GDB obsługujący ARM,
 katalog główny skryptów oraz konfigurację targetu używaną przez
@@ -410,9 +406,8 @@ Każdy runner przyjmuje `--target`, `--board`, `--all-features`,
 `--library-only`, `--freertos`, `--project-config`, powtarzalne `-D`,
 `--output`, `--clean` oraz `--jobs`; domyślny katalog wyjściowy to
 `.build/static/<target>/<board>/`. `--project-config` wskazuje jeden katalog.
-Jego `hal_project_config.h` i definicje `-D` przetwarza `jh config build`
-przez adapter `scripts/project_config.py`. CMake używa `jh config cmake`
-z tym samym ewaluatorem.
+Do odczytu `hal_project_config.h` i definicji `-D` służy ten sam mechanizm
+co w poleceniach `jh config build` i `jh config cmake`.
 
 Gdy w tym katalogu leży `device_tree.json`, runner buduje z niego bibliotekę
 tak jak projekt firmware: wybór należy do `--assembly` i `--variant`,
@@ -586,14 +581,17 @@ zobacz [Kompilacja biblioteki JaszczurHAL](../../pl/lib_compilation.md).
 
 ## Zarządzanie zależnościami
 
-`scripts/component_manager.py` zawiera wieloplatformową implementację operacji
-Git `clone`/`fetch` oraz sprawdzania ref, origin i submodułów. Obsługuje również
-pobieranie i weryfikację SHA-256 archiwów, rozpakowywanie ZIP/`tar.gz`, atomową
-wymianę instalacji, manifesty zawartości i znaczniki wersji. Pliki
-`ensure_*.sh` są uniksowymi adapterami zgodności, które przekazują dotychczasowe
-argumenty CLI do tego menedżera w Pythonie. Metadane walidacji komponentów,
-domyślna kolejność i przypisanie adapterów znajdują się w wersjonowanym modelu
-`config/tooling/managed_components.json`.
+Skrypty `ensure_*.sh`, aktualizator i instalator Windows przekazują opcje
+do `scripts/jh_components.cmake`. CMake i Git przygotowują jhbase, utf8proc
+i PCRE2 przed zbudowaniem `jh`. Następnie `jh components ensure` weryfikuje
+repozytoria Git, wersje, archiwa i sumy SHA-256. Kolejność i nazwy określa
+`config/tooling/managed_components.json`. Przy `JH_WITH_INSTALLER=OFF`
+polecenie `jh components source` nadal przygotowuje źródła z Gita,
+a `jh esp setup` obsługuje ESP-IDF. Na Linuksie CMake może przebudować
+prywatne instalacje cppcheck i picotool. Starszy instalator wywołuje
+`scripts/component_manager.py` do pobrania i rozpakowania nowych lub
+wymienianych archiwów, przy instalacji na Windows w tym trybie oraz
+w razie braku natywnego CLI.
 
 Dedykowane skrypty wczytują wersje zapisane w
 `third_party/*_version.conf`. Normalnie używaj
@@ -605,9 +603,15 @@ konkretnej kompilacji lub do diagnostyki.
 ### Zasady pracy z kopiami źródeł
 
 Katalog zarządzany przez Git zawsze odpowiada dokładnie wskazanemu commitowi.
-Jeśli go brakuje, repozytorium jest klonowane ze wskazanego ref. Katalog z innym
-commitem albo katalog niebędący repozytorium Git w zarządzanej lokalizacji jest
-zastępowany. `--verify-only` zgłasza niezgodność bez wprowadzania zmian.
+Skrypt klonuje brakujący lub pusty katalog ze wskazanego ref i zastępuje
+checkout z innym commitem. Katalog z plikami, który nie jest repozytorium Git,
+zastępuje tylko dla komponentów oznaczonych `clean`, z wyjątkiem jhbase,
+utf8proc i PCRE2; przy pozostałych kończy pracę błędem. `--verify-only`
+zgłasza niezgodność bez wprowadzania zmian.
+
+Zastąpiony checkout, w którym mogą być lokalne zmiany, zostaje w
+`third_party/.jh-component-state/`, a skrypt wypisuje jego ścieżkę. Usuń go,
+gdy nie jest już potrzebny.
 
 Zarządzane katalogi oparte na archiwach używają dokładnie określonego skrótu
 SHA-256 oraz deterministycznego manifestu wyodrębnionych plików.
@@ -699,14 +703,14 @@ checkout bezpośrednio. Opcje są takie same jak w skrypcie BearSSL.
 ### `scripts/ensure_btstack.sh`
 
 Synchronizuje `third_party/BTstack` z `third_party/btstack_version.conf`
-przez `python3 scripts/component_manager.py component btstack`. Opcje
+przez `cmake -P scripts/jh_components.cmake -- component btstack`. Opcje
 są takie same jak w skrypcie BearSSL.
 
 ### `scripts/ensure_sx126x.sh`
 
 Synchronizuje `third_party/sx126x_driver` z
 `third_party/sx126x_driver_version.conf` przez
-`python3 scripts/component_manager.py component sx126x`. Weryfikuje czysty,
+`cmake -P scripts/jh_components.cmake -- component sx126x`. Weryfikuje czysty,
 dokładny commit, licencję Clear BSD, zestaw źródeł bazowego sterownika i
 wersji oraz nagłówki HAL/status/rejestry. Opcje odzwierciedlają skrypt
 BearSSL.
@@ -723,10 +727,9 @@ Uruchamia się, gdy:
 
 `--kernel-dir` oraz `JH_FREERTOS_KERNEL_DIR` wybierają zewnętrzny checkout,
 który jest weryfikowany, ale nie zastępowany. Zarządzane submoduły oraz
-wersja jądra są również sprawdzane. Natywne, bezpośrednie integracje CMake
-RP i STM32G474 wywołują `scripts/component_manager.py` bezpośrednio; ten
-skrypt shell jest punktem wejścia zgodności używanym przez skrypty
-kompilacji biblioteki statycznej.
+wersja jądra są również sprawdzane. Zwykłe uruchomienie inicjalizuje tam
+brakujące przypięte submoduły, a `--verify-only` tylko je zgłasza. Integracje
+CMake dla RP i STM32G474 korzystają z `jh components ensure`.
 
 ### `scripts/ensure_pico_sdk.sh`
 
@@ -801,19 +804,17 @@ natywnego Windows AMD64.
 
 ## Przykłady i integracja z VS Code
 
-### `scripts/examples_dispatcher.py`
+### `jh example` i `jh generate examples`
 
-Traktuje każdy katalog w `examples/` jak zwykły projekt: jego
-`hal_project_config.h` deklaruje platformy, funkcje i warianty, a pisany
-ręcznie `.vscode/jaszczurhal.project.json` zawiera ustawienia narzędzi.
-Skrypt udostępnia cztery subpolecenia:
+Każdy przykład określa konfigurację w `hal_project_config.h` i ustawienia
+narzędzi w `.vscode/jaszczurhal.project.json`. Generator pozostawia manifest bez zmian.
 
 | Polecenie | Zachowanie |
 |---|---|
-| `generate` | Zapisuje `settings.json`, `tasks.json`, `launch.json`, `keybindings.reference.json` i `extensions.json` każdego przykładu oraz `vscode/examples`. Nigdy nie zapisuje manifestu. |
-| `check` | Kończy się niepowodzeniem, gdy któryś z tych plików różni się od wyniku `generate` albo gdy manifest zawiera konfigurację projektu. |
-| `list` | Wypisuje każdy przykład z platformami i wariantami, dla których się kompiluje. |
-| `build` | Kompiluje przez `jh compile` wszystkie konfiguracje wybranych przykładów dla jednej platformy. |
+| `scripts/jh generate examples --root . --write` | Odświeża ustawienia, zadania, debugowanie, skróty i rozszerzenia VS Code w przykładach i `vscode/examples`. |
+| `scripts/jh generate examples --root . --check` | Wykrywa rozbieżności lub konfigurację projektu w manifeście. |
+| `scripts/jh example list --root .` | Wypisuje platformy, montaże i warianty. |
+| `scripts/jh example build --root . --target rp2040` | Buduje wybrane konfiguracje przez `jh compile`. |
 
 `build` wymaga `--target` z jedną z wartości `rp2040`, `rp2350-arm`,
 `rp2350-riscv`, `stm32g474` lub `esp32s3`. Powtarzalne `--example` ogranicza
@@ -835,53 +836,33 @@ RP2350 RISC-V + CYW43 jest nieobsługiwane.
 Macierz targetów, interfejs aplikacji i polecenia kompilacji opisano w dokumencie
 [Przykłady JaszczurHAL](../../../examples/README.pl.md).
 
-### `scripts/sync_generated.py`
+### `scripts/jh generate all --root .`
 
-Jeden skrypt obsługuje wszystkie wersjonowane pliki generowane. `--write`
-odświeża rejestr funkcji, statyczny rejestr płytek, wartości domyślne typów
-urządzeń, pliki VS Code przykładów, główne pliki VS Code oraz SBOM repozytorium.
-Trzy pierwsze dają `jh generate features`, `jh generate boards`
-i `jh generate device-defaults`, uruchamiane przez launcher `scripts/jh`
-(`scripts/jh.ps1` na Windows), który najpierw buduje narzędzie, gdy zmieniły
-się jego wejścia; pozostałe kroki to skrypty Pythona. `--check` wywołuje ich tryby weryfikacji tylko do odczytu
-i kończy się niepowodzeniem, jeśli brakuje pliku wyjściowego albo jest on
-nieaktualny. Przed uruchomieniem skrypt zapisuje stan plików wersjonowanych oraz
-nieignorowanych, a po zakończeniu wypisuje wykryte zmiany.
-`--report-file <path>` zapisuje tę końcową listę również do pliku dla skryptów,
-takich jak `runalltests.sh`.
+Opcja `--write` odświeża rejestry funkcji i płytek, wartości domyślne typów
+urządzeń, pliki VS Code przykładów i głównego katalogu oraz SBOM.
+Opcja `--check` sprawdza te same wyniki bez zapisu. Brak pliku lub rozbieżność
+kończy się błędem. Polecenia `generate examples` i `generate workspace`
+pozwalają sprawdzić lub odświeżyć każdą z grup plików VS Code osobno.
 
-Wyliczanie plików również przechodzi przez launcher: `jh repository files`
-otrzymuje bezwzględną ścieżkę Gita znalezioną w PATH. Wyjście rozdzielane NUL
-zachowuje bajty nazw, wybór plików wersjonowanych i niewersjonowanych oraz
-reguły ignorowania Gita.
+Narzędzie porównuje przed operacją i po niej pliki śledzone przez Git oraz
+nowe pliki, których Git nie ignoruje. Opcja `--report-file <path>` zapisuje
+listę zmian dla `runalltests.sh` i hooka pre-commit.
 
-### `scripts/generate_board_config.py`
+### `scripts/jh board list`
 
-Udostępnia importującym go narzędziom Pythona deskryptory targetów, płytek
-i ich cech w `boards/` w postaci sprawdzonej przez `jh board list`, każdy
-rejestr czytany raz na proces, dopóki jego pliki się nie zmienią, oraz pliki
-jednej kompilacji z `jh board config`
-([README jh](../../../tools/jh/README.pl.md#rejestr-płytek)). `build_outputs()`
-zwraca te pliki dla targetu i płytki; `generate()` zapisuje je dla kompilacji
-ESP-IDF bez device tree. Buildy z device tree używają bezpośrednio
-`jh hardware resolve` i `finalize`. Skrypt nie ma wiersza poleceń:
-CMake i `scripts/sync_generated.py`
-wołają `jh` bezpośrednio.
+`scripts/jh board list --root . --json` zwraca sprawdzone profile platform
+i płytek oraz ich cechy. Pliki dla jednej kompilacji tworzy `jh board config`
+([README jh](../../../tools/jh/README.pl.md#rejestr-płytek)).
 
-### `scripts/generate_hal_features.py`
+### `scripts/jh feature lint`
 
-Daje importującym go narzędziom Pythona zamkniętą przestrzeń nazw
-`HAL_ENABLE_*` / `HAL_DISABLE_*` i niezależny od targetu graf zależności pod
-`config/features/` w postaci sprawdzonej przez `jh feature list` oraz
-rozwiązania żądań z `jh feature resolve`
-([README jh](../../../tools/jh/README.pl.md#rejestr-funkcji)); każdy rejestr
-czyta raz na proces, dopóki jego pliki się nie zmienią. Jego `--lint`
-uruchamia `jh feature lint` i dodaje lint efektywny. Wersjonowany, produkcyjny
-nagłówek C i mechanizm rozwiązywania zależności w CMake generuje
-`jh generate features`
-([README jh](../../../tools/jh/README.pl.md#rejestr-funkcji)), uruchamiany
-przez `scripts/sync_generated.py`. Wywołanie wymaga `--lint`, który akceptuje
-powtarzalne argumenty `--input-root`. `jh feature lint` sprawdza definicje modułów w każdym
+`jh feature list` czyta symbole `HAL_ENABLE_*` i `HAL_DISABLE_*` oraz ich
+zależności z `config/features/`. `jh feature resolve` rozwiązuje listę żądań.
+`jh generate features` tworzy przechowywany w repozytorium nagłówek C oraz
+plik CMake ([README jh](../../../tools/jh/README.pl.md#rejestr-funkcji)).
+
+`scripts/jh feature lint --root .` przyjmuje wiele argumentów `--input-root`.
+Polecenie sprawdza definicje modułów w każdym
 `hal_project_config.h`, we wszystkich gałęziach i wariantach, pod kątem
 nieznanych symboli, nieobsługiwanych wartości `=0` oraz bezpośrednich żądań
 symboli pochodnych. Zgłasza też nagłówki, których mechanizm odczytu
@@ -890,7 +871,7 @@ konfigurację projektu jest zgłaszany z diagnostyką `[JH-CFG-MANIFEST]`.
 Wykryte problemy domyślnie kończą polecenie niepowodzeniem; `--report-only`
 jest jawnym, ręcznym trybem diagnostycznym.
 
-`--effective` wywołuje `jh feature lint --effective`. Implementacja C
+Z opcją `--effective` polecenie
 rozwiązuje każdą konfigurację, dla której projekt się kompiluje, współdzieląc
 rejestry funkcji, płytek i sprzętu w jednym procesie. Sprawdza każdy
 zadeklarowany target z kompilacją bazową i każdym wariantem, pomijając pary
@@ -905,9 +886,9 @@ Niepowiązany z manifestem `hal_project_config.h`, który żąda co najmniej jed
 `--resolution-output <path>` zapisuje deterministyczne `requestedFeatures`,
 `resolvedFeatures`, skróty pełnego zbioru zależności oraz pochodzenie żądań
 bezpośrednich dla każdej efektywnej konfiguracji. Test rejestru zamraża skrót macierzy w
-`config/effective-features-baseline.json`. Każdy rekord opisuje sprawdzoną,
-unikalną krotkę target/płytka/żądanie dla preprocesorów C oraz sprawdzony,
-unikalny zestaw żądań dla niezależnego od targetu mechanizmu CMake.
+`config/effective-features-baseline.json`. Test sprawdza każdą konfigurację
+w CMake, a z GCC i Clang dodatkowo przetwarza preprocesorem oba nagłówki,
+`hal_config.h` i `jh_hal_features.h`, z ustawieniami tej konfiguracji.
 
 Generowany nagłówek C jest dołączany przez `hal_config.h` i rozwija każdą
 niezależną od targetu, przechodnią implikację. Jego generowana sekcja
@@ -930,7 +911,7 @@ CMake.
 
 Warunkowe wartości domyślne, wybór providera, sprawdzanie cech płytki
 oraz ograniczenia targetu pozostają w `hal_config.h`. Etap `repository`
-sprawdza oba artefakty przez `scripts/sync_generated.py --check` i uruchamia
+sprawdza oba artefakty przez `scripts/jh generate all --root . --check` i uruchamia
 ścisłą analizę konfiguracji źródłowej i wynikowej,
 a CI publikuje deterministyczny raport. Zainstalowane pakiety RP i STM32G474 zawierają
 generowane nagłówki modułów i płytki, rozwiązany JSON płytki, nagłówek sygnatury
@@ -939,16 +920,15 @@ kompilatora może skompilować i zlinkować te artefakty bez wywoływania Python
 
 ### `scripts/project_config.py`
 
-Udostępnia narzędziom Pythona natywne polecenia konfiguracji projektu.
-Nagłówek oblicza `jh config inspect`, tak jak zrobiłby to preprocesor C;
-`jh config build` wybiera target i wariant oraz zbiera żądania funkcji
-wraz z ich źródłami. Czytnik i jego 64-bitową arytmetykę opisuje
-[README jh](../../../tools/jh/README.pl.md#konfiguracja-projektu). Moduł
-zamienia wyniki na obiekty dla `jh-vscode`, lintera funkcji, skryptu ESP-IDF,
-generatora zadań VS Code i dispatchera przykładów. Narzędzie bierze
-z `JH_EXECUTABLE` (chyba że `JH_EXECUTABLE_ROOT`
-wskazuje inny checkout) albo przygotowuje przez bootstrap i udostępnia obie
-zmienne uruchamianym procesom.
+Skrypty Pythona ustalają ścieżkę do `jh` przez `jh_executable()`. Funkcja
+używa `JH_EXECUTABLE`, chyba że `JH_EXECUTABLE_ROOT` wskazuje inny checkout.
+W razie potrzeby bootstrap przygotowuje `jh`, a moduł ustawia obie zmienne
+dla procesów potomnych. `run_jh()` zwraca kod zakończenia i wynik w JSON.
+
+`jh config inspect` odczytuje nagłówek projektu. `jh config build` wybiera
+platformę i wariant oraz zbiera żądania funkcji wraz z ich źródłami.
+[README jh](../../../tools/jh/README.pl.md#konfiguracja-projektu) opisuje
+czytnik i jego 64-bitową arytmetykę.
 
 Podpolecenie `cmake` przekazuje argumenty do `jh config cmake`. To natywne
 polecenie sprawdza żądane funkcje i zapisuje funkcje, definicje, targety,
@@ -964,28 +944,27 @@ Zasady dotyczące nagłówka opisuje część
 
 ### `scripts/device_tree_project.py`
 
-Moduł odczytuje listę montaży z katalogu konfiguracji z `device_tree.json`
-i wybiera jeden według zasad z części
-[projekty z device_tree.json](../../pl/FwProjectWorkflow.md#projekty-z-device-tree).
-Odczytuje konfigurację projektu z `jh_hardware.h` wybranego montażu i udostępnia
-macierz kompilacji montaż × wariant zwracaną przez `project_config.py`.
-Korzystają z niego `jh-vscode`, dispatcher przykładów, linter funkcji
-oraz obsługa bibliotek w VS Code.
+Skrypty testów sprzętowych odczytują listę montaży z pliku
+[`device_tree.json`](../../pl/FwProjectWorkflow.md#projekty-z-device-tree)
+przez `jh hardware list`. Moduł wywołuje `jh hardware resolve`, aby odczytać
+opis sprzętu wybranego montażu i opcjonalnie numery pinów na jego płytce.
+Nie zapisuje przy tym plików kompilacji.
 
 Runnery bibliotek pobierają nazwę katalogu kompilacji z `jh library key`.
 
-### `scripts/device_tree_check.py`
+### `jh ide check-hardware`
 
-Moduł importowany przez `jh-vscode check-hardware`. Rozwiązuje każdy montaż
+Polecenie natywne wywoływane przez `jh-vscode check-hardware` rozwiązuje każdy montaż
 z `device_tree.json` projektu tak jak build, zachowuje pierwszy błąd każdego
 z nich, błąd wspólny dla kilku montaży zgłasza raz i umieszcza każdy błąd
 w linii i kolumnie elementu JSON wskazanego przez jego JSON Pointer. Podaje też
 pliki, które obserwuje kontrola w trybie `--watch`: `device_tree.json`
 i wymienione w nim bindingi projektu.
 
-### `scripts/board_registry.py`
+### `jh target`
 
-Udostępnia innym skryptom sprawdzone dane platform i płytek z `boards/`. Korzystają z niego `jh-vscode`, generatory projektów i narzędzia obsługujące przykłady. Moduł nie ma własnego rejestru; źródłem danych pozostają deskryptory.
+`jh-vscode`, generatory projektów i narzędzia obsługujące przykłady czytają
+sprawdzone deskryptory platform i płytek z `boards/` przez natywny rejestr.
 
 `build_link_library.sh` wybiera runner przez `jh target facts`, a dostępne
 targety wyświetla przez `jh target list`.
@@ -1053,28 +1032,28 @@ oddzielnymi dokumentami JSON zamiast jednego globalnego modułu tekstowego.
 Wykaz danych, polecenia generujące pliki oraz zasady utrzymania formatu są
 zdefiniowane w [Interfejsach narzędziowych](#interfejsy-narzędziowe).
 
-### `scripts/vscode_task_config.py`
+### `jh ide vscode`
 
-Generatory projektów i testy aktualności plików importują ten moduł do
-obsługi rozszerzeń VS Code, skrótów klawiszowych, zadań, wyboru płytki
-i profili Cortex-Debug. Po otwarciu zaufanego katalogu polecenie
+HAL generuje
+zadania i skróty w C na podstawie `config/tooling/vscode_project.json`.
+Po otwarciu zaufanego katalogu polecenie
 `jh ide sync-board-picker` odświeża selektor, jego automatyczne zadanie
 i zarządzane wpisy debugowania bezpośrednio w C. Opis każdego generowanego
 zadania znajduje się w
 [Generowanych zadaniach VS Code](../../../vscode/README.pl.md#generowane-zadania-vs-code).
 
-Przy zmianie nazwy zadania zarządzanego zmień jego etykietę w tym module,
+Przy zmianie nazwy zadania zarządzanego zmień jego etykietę w tym pliku JSON,
 zapisz starą etykietę w `config/tooling/vscode_task_aliases.json` i
 wpisz aktualną etykietę jako jej wartość. Skieruj też wszystkie wcześniejsze
 aliasy tego zadania bezpośrednio na aktualną etykietę. Jedno wywołanie
-`scripts/examples_dispatcher.py generate` przepisuje najpierw
+`scripts/jh generate examples --root . --write` przepisuje najpierw
 `vscode/examples/tasks.json`, a potem workspace'y przykładów.
 `jh ide vscode sync` zastępuje stare zadanie i aktualizuje odwołania do niego
 w zależnościach zadań oraz w konfiguracjach uruchamiania, także odwołania
 zapisane jako obiekty `{"type": ..., "task": ...}` i te w sekcjach
 `windows`, `linux` oraz `osx`.
 
-### `vscode/tools/create-vscode-example.py`
+### `scripts/jh ide create-example --root .`
 
 Generuje samodzielny projekt firmware obsługiwany przez wspólny mechanizm
 kompilacji, wraz z manifestem,
@@ -1087,7 +1066,7 @@ co pozwala CMake Tools bezpośrednio skonfigurować ten mechanizm.
 zastępuje wyłącznie pliki zarządzane przez generator w żądanym
 katalogu projektu; `--dry-run` wypisuje ścieżki bez ich zapisywania.
 
-### `vscode/tools/manage_vscode_extensions.py`
+### `scripts/jh ide extensions --root .`
 
 Odczytuje współdzieloną listę rekomendacji rozszerzeń i sprawdza wybrany
 profil VS Code przy pomocy `code --list-extensions`. Tryb domyślny jest
@@ -1097,7 +1076,7 @@ wywołaniem `code --install-extension`. `--install --yes` zapisuje jawną,
 nieinteraktywną zgodę. Polecenie weryfikuje kompletną listę po instalacji.
 `--code` oraz `JH_VSCODE_CODE` wybierają konkretne polecenie VS Code.
 
-### `vscode/tools/configure_cortex_debug.py`
+### `scripts/jh ide configure-debug --root .`
 
 Odczytuje zweryfikowany `host-environment.json` dla Windows, sprawdza, czy
 istnieją pliki wykonywalne OpenOCD, GNU Arm GCC oraz sąsiadującego GDB, i
@@ -1173,40 +1152,30 @@ według adresów. Każdy plik UF2 może mieć do 128 MiB. Wyniki kompilacji
 trafiają pod skonfigurowany katalog `.build/`.
 Zobacz [Natywny proces OTA](../../pl/OTAWorkflow.md).
 
-### `scripts/vscode_library_workspace.py`
+### `scripts/jh ide library --root . --action <action>`
 
-Obsługuje bibliotekę statyczną z poziomu głównego katalogu repozytorium w VS
-Code. Akcja `select` sprawdza pary target/płytka
-względem `boards/` i zapisuje aktywny profil w lokalnym stanie ignorowanym
-przez git. `select --config-dir <katalog> [--assembly <klucz>]
-[--variant <id>]` zapisuje zamiast tego profil z device tree, a `--interactive`
-razem z `--config-dir` wypisuje montaże i warianty katalogu. `build`,
-`refresh-intellisense`, `install`, `clean` oraz `config-dump` używają
-następnie tych samych ścieżek kompilacji i instalacji z tego profilu; te same
-trzy opcje podane tym poleceniom zastępują zapisany profil w jednym wywołaniu.
+Zadania VS Code w głównym katalogu budują bibliotekę. Polecenie
+`select --selection rp2040:pico` sprawdza wpisy w `boards/` i zapisuje wybór
+w lokalnym `.vscode/jaszczurhal.library.local.json`. Dla projektu z drzewem
+urządzeń podaj `select --config-dir <dir> [--assembly <key>] [--variant <id>]`.
+Opcja `--interactive` wyświetla płytki lub, z `--config-dir`, montaże i warianty.
 
-Profile sprzętowe wywołują `build_link_library.sh --library-only`, który
-wybiera runner rodziny z rejestru, a kompilacje mock wybierają główny target
-CMake `hal_mock`. Profil ESP-IDF buduje i odświeża IntelliSense, ale nie ma
-akcji instalacji. Każda kompilacja eksportuje
-`compile_commands.json`; akcje IntelliSense zapisują lokalny
-`.vscode/c_cpp_properties.json` bez zmiany wersjonowanych ustawień. Clean usuwa
-wyłącznie zarządzane drzewa kompilacji/instalacji aktywnego profilu.
+Akcje `build` i `refresh-intellisense` budują archiwum przez ten sam kod co
+`jh library build --library-only` lub przez cel `hal_mock` dla hosta.
+Zapisują lokalny `.vscode/c_cpp_properties.json` z bazą kompilacji profilu.
+`config-dump` wypisuje ścieżki, `clean` usuwa katalogi aktywnego profilu,
+a `install` instaluje pakiet dla RP i STM32. Parametry drzewa podane przy
+tych akcjach mają pierwszeństwo przed zapisanym wyborem tylko na czas wywołania.
+Pliki wersjonowane odświeża `scripts/jh generate workspace --root . --write`.
 
-`sync-vscode` deterministycznie zapisuje wersjonowane zadania, ustawienia,
-rekomendacje rozszerzeń oraz opis skrótów klawiszowych katalogu
-głównego z rejestru płytek. Użyj `sync-vscode --check`, aby wykryć nieaktualne pliki bez
-ich zmieniania.
-
-Projekty firmware są obsługiwane osobno przez
-`jh-vscode <action> --project <dir>`.
+Projekty firmware obsługuje `jh-vscode <action> --project <dir>`.
 
 ### `scripts/vscode_refresh_intellisense.sh`
 
 Adapter zgodności dla wcześniejszego punktu wejścia IntelliSense
 repozytorium. Przypisuje `mock`, `rp2040`, `rp2350-arm`, `rp2350-riscv`, `stm32`
 lub `stm32g474` do domyślnej płytki, wybiera odpowiedni profil biblioteki i przekazuje obsługę
-do `vscode_library_workspace.py refresh-intellisense`.
+do `jh ide library --root . --action refresh-intellisense`.
 
 ### `scripts/vscode_clear_build_artifacts.sh`
 
@@ -1227,7 +1196,7 @@ które go naprawi. Projekty korzystające z JaszczurHAL wywołują go zamiast
 <JaszczurHAL>/scripts/cppcheck.sh --version
 ```
 
-`python3 scripts/component_manager.py tool-path cppcheck` po tym samym
+`cmake -P scripts/jh_components.cmake -- tool-path cppcheck` po tym samym
 sprawdzeniu wypisuje ścieżkę gotowego pliku wykonywalnego.
 
 ### `scripts/run_cppcheck.sh`
@@ -1237,11 +1206,12 @@ Etap cppcheck skryptu `runalltests.sh` dla własnego kodu JaszczurHAL. Skanuje `
 `config/tooling/cppcheck-atomics.cfg`; kod zewnętrzny jest pominięty. Każde
 zgłoszenie zatrzymuje bramkę.
 
-### `scripts/run_cpd.py`
+### `jh cpd gate`
 
-Uruchamia zarządzany PMD Copy/Paste Detector poza bramką. Zakres bierze
-z `config/tooling/cpd.json`, którego używa też `jh cpd gate`. Obejmuje
-źródła C/C++ utrzymywane w repozytorium i pliki Pythona w `scripts/`. Skan produkcyjny obejmuje `src/` i CLI hosta `jh` w `tools/jh/`,
+Polecenie `scripts/jh cpd gate --root .` uruchamia zarządzany PMD Copy/Paste
+Detector. Aplikacje mogą sprawdzić własne listy plików przez `jh cpd scan`.
+Zakres z `config/tooling/cpd.json` obejmuje
+źródła C/C++ utrzymywane w repozytorium i pliki Pythona w `scripts/`. Skan produkcyjny obejmuje `src/` i narzędzia hosta w `tools/jh/` i `tools/quality/`,
 a skan testów `tests/`, `examples/` i `tools/jh/tests/`. Każda grupa duplikatów C/C++ produkcyjnych, testowych lub
 przykładowych od 100 tokenów oraz każda grupa skryptów Python od 50 tokenów
 powoduje niepowodzenie kontroli; nie ma listy bazowej ani akceptowanego długu. Implementacje
@@ -1253,36 +1223,34 @@ się zakresy tokenów są liczone tylko raz. Deterministyczne listy źródeł or
 raporty XML są zapisywane do żądanego katalogu wyjściowego poniżej
 `.build/`.
 
-### `scripts/clang_tidy_files.py`
+### `jh tidy files`
 
 Odczytuje plik CMake `compile_commands.json`, wybiera źródła JaszczurHAL, usuwa
 powtórzone wpisy kompilacji i
 wypisuje zakotwiczone wyrażenia regularne plików dla `run-clang-tidy`.
 
-Wymagane opcje to `--build-dir` oraz `--profile host|stm32`.
-`--repo-root` kontroluje klasyfikację ścieżek. `--output-compile-db` zapisuje
-przefiltrowaną, deterministyczną bazę danych. Dla wpisów STM32 skrypt ustawia
-w Clangu target `arm-none-eabi` oraz dodaje zgłaszane przez kompilator systemowe
-ścieżki nagłówków systemowych.
+Opcje `--root`, `--build-dir` i `--profile host|stm32` wskazują drzewo źródeł,
+katalog kompilacji i zestaw plików. `--output` zapisuje przefiltrowaną bazę.
+Dla poleceń Arm GCC w kompilacjach STM32 narzędzie dodaje target
+`arm-none-eabi` i ścieżki nagłówków systemowych zgłoszone przez kompilator.
+`runalltests.sh` wykonuje to polecenie przed uruchomieniem `run-clang-tidy`.
 
-Skrypt jest wewnętrznym narzędziem kontroli jakości wywoływanym przez `runalltests.sh`; nie służy do formatowania kodu.
-
-### `scripts/check_documentation_links.py`
+### `scripts/jh docs links`
 
 Sprawdza, czy odsyłacze Markdown w dokumentacji prowadzą do istniejących plików i kotwic w repozytorium. CTest rejestruje tę kontrolę jako `test_documentation_links`. Niepoprawny odsyłacz powoduje niepowodzenie lokalnej kontroli jakości i CI.
 
 Uruchom go bezpośrednio przy pomocy:
 
 ```bash
-python3 scripts/check_documentation_links.py .
+scripts/jh docs links --root .
 ```
 
-Opcjonalny argument pozycyjny wybiera inny katalog główny repozytorium.
+Opcja `--root` wskazuje katalog główny repozytorium.
 W repozytorium Git skrypt sprawdza objęte zakresem dokumentacji pliki Markdown,
 zarówno zapisane w Git, jak i nowe, ale pomija pliki ignorowane, np. lokalne
 notatki. Bez metadanych Git przegląda te same katalogi w systemie plików.
 
-### `scripts/check_documentation_i18n_parity.py`
+### `scripts/jh docs parity`
 
 Sprawdza układ dwujęzycznej dokumentacji oraz każdą parę angielską/polską
 w `doc/en/`, `doc/pl/`, `doc/api/en/` i `doc/api/pl/`, a także główne pliki
@@ -1298,14 +1266,14 @@ odpowiednika w polskiej wersji.
 Uruchom go bezpośrednio przy pomocy:
 
 ```bash
-python3 scripts/check_documentation_i18n_parity.py .
+scripts/jh docs parity --root .
 ```
 
-Opcjonalny argument pozycyjny wybiera inny katalog główny repozytorium.
+Opcja `--root` wskazuje katalog główny repozytorium.
 
-### `scripts/generate_sbom.py`
+### `scripts/jh sbom --root .`
 
-Wywołuje `jh sbom`, które generuje deterministyczny SBOM CycloneDX 1.5.
+Generuje deterministyczny SBOM CycloneDX 1.5.
 Natywny generator odczytuje `security/third_party.json`, rozwiązuje wersję JaszczurHAL z pliku
 `VERSION` i zapisuje `security/sbom.cdx.json`. Wpis inwentarza z polem `pin`
 bierze wersję, commit i końcówkę purl ze wskazanego
@@ -1324,18 +1292,20 @@ od katalogu checkoutu HAL.
 
 Adapter zgodności, który uruchamia `scripts/jh sbom --root <repo> --check`
 dla checkoutu zawierającego skrypt.
-Wspólny skrypt `scripts/sync_generated.py --check` sprawdza aktualność tych
+Wspólny skrypt `scripts/jh generate all --root . --check` sprawdza aktualność tych
 danych lokalnie i w CI.
 
-### `scripts/cve_bin_tool_triage.py`
+### `jh_triage`
 
-Zapisuje plik OpenVEX, który `scripts/check_vulnerabilities.sh` przekazuje do
+Skrypt `scripts/check_vulnerabilities.sh` buduje to narzędzie z `tools/quality`.
+Opcja `--releases` wybiera z SBOM wydania do sprawdzenia przez osv-scanner.
+W trybie `--triage` narzędzie zapisuje plik OpenVEX, który `scripts/check_vulnerabilities.sh` przekazuje do
 `cve-bin-tool`. Odczytuje decyzje z `security/cve-bin-tool-triage.toml` oraz
 SBOM (`--triage`, `--sbom`) i zapisuje plik wskazany przez `--output`; skaner
 wymaga nazwy z rozszerzeniem `.json`. Decyzja zostaje pominięta z ostrzeżeniem,
 gdy komponent jest już przypięty do innego commita albo nadeszła data
 `reviewUntil` (datę ustawia `--today`). Błędny wpis albo komponent, którego nie
-ma w SBOM, kończy skrypt błędem.
+ma w SBOM, powoduje błąd.
 
 ### `scripts/check_vulnerabilities.sh`
 
@@ -1379,18 +1349,15 @@ i aktualizowania zależności opisano w rozdziale
 
 ## Przygotowanie zasobów graficznych
 
-### `scripts/image_to_base64.py`
+### `scripts/jh artifact image-base64`
 
 Odczytuje dowolny plik obrazu, koduje go w Base64 i generuje prawidłową
 deklarację C `static const char[]`. Argument pozycyjny to obraz wejściowy.
 Przydatne opcje to:
 
-- `--output` / `-o` do zapisu do pliku zamiast standardowego wyjścia;
-- `--name` / `-n` do wyboru prawidłowego identyfikatora C;
+- `--output` do zapisu do pliku zamiast standardowego wyjścia;
+- `--name` do wyboru prawidłowego identyfikatora C;
 - `--line-width` do kontroli zawijania generowanego literału tekstowego.
-
-Błędnie napisana opcja `--otput` pozostaje aliasem zgodności; nowe
-polecenia powinny używać `--output`.
 
 Użycie PNG jest udokumentowane w
 [API LodePNG](18_LodePNG.md#skrypt-zasobów-png-do-base64).

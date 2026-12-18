@@ -33,7 +33,7 @@ jobs:
           path: |
             third_party/esp-idf
             ~/.espressif
-          key: esp-idf-${{ runner.os }}-${{ hashFiles('third_party/esp_idf_version.conf', 'security/esp_idf_tools.json', 'scripts/component_manager.py', 'tools/jh/build/jh_esp_*.c', 'config/tooling/esp_idf_components.json') }}
+          key: esp-idf-${{ runner.os }}-${{ hashFiles('third_party/esp_idf_version.conf', 'security/esp_idf_tools.json', 'scripts/component_manager.py', 'scripts/jh_components.cmake', 'scripts/jh_component_bootstrap.cmake', 'tools/jh/build/jh_esp_*.c', 'config/tooling/esp_idf_components.json') }}
 
       - name: Cache authenticated Windows tools
         uses: actions/cache@v5
@@ -63,27 +63,43 @@ jobs:
           -ToolsRoot C:\jh\tools
           -BuildRoot C:\jh\build
 
-      - name: Test Python runtime, platform, launchers and generators
+      - name: Check native library workspace and generators
+        shell: powershell
+        run: |
+          $native = Join-Path $env:RUNNER_TEMP 'native-tools'
+          $env:JH_COMPONENT_PYTHON = (Resolve-Path '.\.build\windows\venv\Scripts\python.exe').Path
+          cmake -S tools/jh -B $native -A x64 -DBUILD_TESTING=ON -DJH_WITH_INSTALLER=ON
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build $native --config Release --parallel 2
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:JH_EXECUTABLE = Join-Path $native 'Release\jh.exe'
+          $env:JH_EXECUTABLE_ROOT = $env:GITHUB_WORKSPACE
+          ctest --test-dir $native -C Release -L '^test_vscode_' --no-tests=error --output-on-failure
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake "-DJH_ROOT=$env:GITHUB_WORKSPACE" "-DWORK_DIR=$env:RUNNER_TEMP/workspace" -P tests/test_vscode_library_workspace.cmake
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake "-DJH_ROOT=$env:GITHUB_WORKSPACE" "-DWORK_DIR=$env:RUNNER_TEMP/components" -P tests/test_component_management.cmake
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          foreach ($check in @(
+            'tests/test_tooling_contract.cmake',
+            'tests/test_feature_registry_effective.cmake',
+            'tests/test_esp_idf_phase0.cmake',
+            'tests/test_esp32s3_phase2.cmake',
+            'tests/test_esp32s3_phase3.cmake',
+            'tests/test_esp_ci_contract.cmake'
+          )) {
+            $work = Join-Path $env:RUNNER_TEMP ([IO.Path]::GetFileNameWithoutExtension($check))
+            cmake "-DJH_ROOT=$env:GITHUB_WORKSPACE" "-DWORK_DIR=$work" -P $check
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+
+      - name: Test serial fixtures and legacy component management
         shell: powershell
         run: |
           $python = '.\.build\windows\venv\Scripts\python.exe'
           $tests = @(
-            'tests/test_vscode_platform_adapter.py',
-            'tests/test_vscode_native_workflow.py',
-            'tests/test_vscode_library_workspace.py',
-            'tests/test_vscode_native_upload.py',
-            'tests/test_vscode_windows_serial.py',
-            'tests/test_vscode_windows_bootsel.py',
             'tests/test_serial_io.py',
-            'tests/test_vscode_windows_tooling.py',
-            'tests/test_vscode_build_environment.py',
-            'tests/test_component_manager.py',
-            'tests/test_esp_idf_phase0.py',
-            'tests/test_esp32s3_phase2.py',
-            'tests/test_esp32s3_phase3.py',
-            'tests/test_esp_ci_contract.py',
-            'tests/test_tooling_contract.py',
-            'tests/test_feature_registry.py'
+            'tests/test_component_manager.py'
           )
           foreach ($test in $tests) {
             & $python $test .
@@ -429,8 +445,7 @@ jobs:
               throw 'Device tree consumer copy failed.'
             }
           } else {
-            $python = '.\.build\windows\venv\Scripts\python.exe'
-            & $python vscode/tools/create-vscode-example.py `
+            & .\scripts\jh.ps1 ide create-example --root $env:GITHUB_WORKSPACE `
               --output $project `
               --name 'Stage 5 Windows Consumer' `
               --target '${{ matrix.target }}' `
@@ -503,7 +518,7 @@ jobs:
   # no Linux job runs checks of its own. Together the jobs run every stage
   # once except the local-only example builds (--list-local-stages), so a
   # local ./runalltests.sh (or --commit before a push) checks everything
-  # Linux CI checks. tests/test_ci_gate_stages.py keeps the two in step.
+  # Linux CI checks. test_ci_gate_stages keeps the two in step.
   test:
     runs-on: ubuntu-24.04
     env:
@@ -528,7 +543,7 @@ jobs:
           path: |
             third_party/esp-idf
             ~/.espressif
-          key: esp-idf-${{ runner.os }}-${{ hashFiles('third_party/esp_idf_version.conf', 'security/esp_idf_tools.json', 'scripts/component_manager.py', 'tools/jh/build/jh_esp_*.c', 'config/tooling/esp_idf_components.json') }}
+          key: esp-idf-${{ runner.os }}-${{ hashFiles('third_party/esp_idf_version.conf', 'security/esp_idf_tools.json', 'scripts/component_manager.py', 'scripts/jh_components.cmake', 'scripts/jh_component_bootstrap.cmake', 'tools/jh/build/jh_esp_*.c', 'config/tooling/esp_idf_components.json') }}
 
       # The NVD mirror is not always reachable. A daily cache keeps the full
       # download to one per day, and restore-keys hand the scan the last good

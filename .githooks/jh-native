@@ -5,6 +5,21 @@ jh_hook_executable() {
         printf '%s\n' "$JH_EXECUTABLE"
         return
     fi
+    # A consuming project supplies just the HAL checkout. Its Git index is
+    # the application's, so the HAL bootstrap must use its own working tree.
+    if [ "$#" -eq 1 ]; then
+        (
+            git_vars=$(git rev-parse --local-env-vars) || exit 1
+            unset $git_vars
+            mkdir -p "$root/.build/pre-commit" || exit 1
+            scratch=$(mktemp -d "$root/.build/pre-commit/consumer.XXXXXX") || exit 1
+            trap 'rm -rf "$scratch"' EXIT
+            "${JH_BOOTSTRAP_CMAKE:-cmake}" "-DJH_ROOT=$root" "-DJH_RESULT_FILE=$scratch/result" \
+                -P "$root/scripts/jh_bootstrap.cmake" >&2 || exit 1
+            head -n 1 "$scratch/result"
+        )
+        return
+    fi
     snapshot=$2/tree
     result=$2/result
     mkdir -p "$snapshot" || return

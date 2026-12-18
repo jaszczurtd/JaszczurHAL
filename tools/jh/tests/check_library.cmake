@@ -3,8 +3,9 @@ cmake_minimum_required(VERSION 3.22)
 # board registry (read here with string(JSON), independent of jh), the build
 # directory key of a device tree library, the selection and output errors of
 # library build that stop before any process or write, library install
-# without CMake install rules and library inspect of a package fixture, and
-# Credentials setup and builds with a fixture recipe and dummy compilers;
+# without CMake install rules and library inspect of a package fixture,
+# Credentials setup and builds with a fixture recipe and dummy compilers, and
+# the library profiles of jh ide library with fixture library projects;
 # JH_COMPONENT_STUB stands in for the component manager. Building real
 # libraries needs the SDKs: the library-* stages of the gate.
 if(NOT EXISTS "${JH}" OR NOT IS_DIRECTORY "${JH_HAL_SOURCE}/boards" OR
@@ -615,7 +616,7 @@ if(NOT ninja OR NOT EXISTS "${ninja}")
   message(FATAL_ERROR "The Credentials build check needs Ninja on PATH or in .build/windows/host-environment.json")
 endif()
 set(component_log "${JH_WORK}/component requests.txt")
-set(ENV{JH_COMPONENT_PYTHON} "${JH_COMPONENT_STUB}")
+set(ENV{JH_BOOTSTRAP_CMAKE} "${JH_COMPONENT_STUB}")
 set(ENV{JH_TEST_COMPONENT_LOG} "${component_log}")
 # Require the component requests since the last call: the regular expression
 # matches their tab-separated lines. Windows passes the arguments in the ANSI
@@ -777,4 +778,85 @@ foreach(target IN ITEMS no-such-target mock)
   contains("${stderr}" "known targets: esp32, esp32s3, rp2040, rp2350-arm, rp2350-riscv, stm32g474"
     "unsupported Credentials target")
 endforeach()
+
+# The library profiles of the repository VS Code tasks (jh ide library) on
+# the fixture checkout. The mock build passes the CMake and compiler output
+# on to the problem matcher of the task.
+set(saved_path "$ENV{PATH}")
+set(path_separator ":")
+if(CMAKE_HOST_WIN32)
+  set(path_separator ";")
+endif()
+get_filename_component(cmake_dir "${CMAKE_COMMAND}" DIRECTORY)
+get_filename_component(ninja_dir "${ninja}" DIRECTORY)
+set(ENV{PATH} "${cmake_dir}${path_separator}${ninja_dir}${path_separator}${saved_path}")
+set(ENV{CMAKE_GENERATOR} Ninja)
+set(ENV{JH_TEST_COMPONENT_LOG} "${component_log}")
+unset(ENV{JH_PICOTOOL_BUILD_DIR})
+file(WRITE "${checkout}/CMakeLists.txt" [=[
+cmake_minimum_required(VERSION 3.22)
+project(workspace NONE)
+message(STATUS "fixture mock configure")
+add_custom_target(hal_mock
+  COMMAND "${CMAKE_COMMAND}" -E echo "src/fixture.c:12:3: error: fixture diagnostic"
+  COMMAND "${CMAKE_COMMAND}" -E false)
+]=])
+set(ide ide library --root "${checkout}")
+invoke(0 ${ide} --action select --selection mock:host-mock)
+invoke(5 ${ide} --action build)
+contains("${stdout}${stderr}" "fixture mock configure" "mock configure output")
+contains("${stdout}${stderr}" "src/fixture.c:12:3: error: fixture diagnostic"
+  "mock compiler diagnostic")
+# A Pico SDK profile of a board other than the target's default builds only
+# the library, installs it into a clean prefix and points IntelliSense at it.
+file(WRITE "${checkout}/link_libraries/rp_pico_lib/CMakeLists.txt" [=[
+cmake_minimum_required(VERSION 3.22)
+project(JaszczurHAL NONE)
+set(probes "${JH_RP_PICO_BUILD_ARTIFACT_PROBE} ${JH_RP_PICO_BUILD_CORE1_PROBE}")
+file(WRITE "${CMAKE_BINARY_DIR}/selection.txt" "${JH_TARGET}:${JH_BOARD} probes ${probes}\n")
+set(headers "${CMAKE_BINARY_DIR}/generated/boards/${JH_TARGET}/${JH_BOARD}")
+add_custom_target(JaszczurHAL ALL
+  COMMAND "${CMAKE_COMMAND}" -E make_directory "${headers}"
+  COMMAND "${CMAKE_COMMAND}" -E touch "${CMAKE_BINARY_DIR}/libJaszczurHAL.a"
+    "${CMAKE_BINARY_DIR}/compile_commands.json" "${headers}/jh_board_config.h"
+    "${headers}/jh_link_contract.h")
+add_custom_target(application_probes ALL COMMAND "${CMAKE_COMMAND}" -E false)
+install(FILES "${CMAKE_BINARY_DIR}/libJaszczurHAL.a" DESTINATION lib)
+]=])
+file(COPY "${root}/scripts/ensure_picotool.sh" DESTINATION "${checkout}/scripts")
+set(picotool "${checkout}/.build/tools/picotool/picotool")
+if(CMAKE_HOST_WIN32)
+  string(APPEND picotool ".exe")
+endif()
+file(WRITE "${picotool}" "")
+file(CHMOD "${picotool}" PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE)
+set(properties "${checkout}/.vscode/c_cpp_properties.json")
+invoke(0 ${ide} --action select --selection rp2040:rp2040-zero)
+invoke(0 ${ide} --action config-dump)
+string(JSON build GET "${stdout}" buildDir)
+string(JSON install GET "${stdout}" installDir)
+file(WRITE "${install}/stale" "")
+if(EXISTS "${properties}")
+  message(FATAL_ERROR "selection kept IntelliSense settings: ${properties}")
+endif()
+invoke(0 ${ide} --action install)
+contains("${stdout}" "Installed JaszczurHAL profile to " "install confirmation")
+file(READ "${build}/selection.txt" selection)
+if(NOT selection STREQUAL "rp2040:rp2040-zero probes OFF OFF\n")
+  message(FATAL_ERROR "library build of the profile: ${selection}")
+endif()
+if(EXISTS "${install}/stale" OR NOT EXISTS "${install}/lib/libJaszczurHAL.a")
+  message(FATAL_ERROR "install did not replace the previous installation")
+endif()
+file(READ "${properties}" intellisense)
+string(JSON name GET "${intellisense}" configurations 0 name)
+string(JSON database GET "${intellisense}" configurations 0 compileCommands)
+if(NOT name STREQUAL "JaszczurHAL: rp2040:rp2040-zero" OR NOT database STREQUAL
+   "\${workspaceFolder}/.build/vscode/library/rp2040/rp2040-zero/compile_commands.json")
+  message(FATAL_ERROR "IntelliSense settings of the installed profile: ${intellisense}")
+endif()
+file(REMOVE "${component_log}")
+unset(ENV{JH_TEST_COMPONENT_LOG})
+unset(ENV{CMAKE_GENERATOR})
+set(ENV{PATH} "${saved_path}")
 message(STATUS "jh library commands passed")

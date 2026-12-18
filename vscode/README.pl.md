@@ -15,18 +15,9 @@ Stabilny interfejs publiczny znajduje się w `entry/`. Pliki
 `.vscode/tasks.json` w projektach powinny wywoływać `entry/jh-vscode` w
 systemach Unix i `entry/jh-vscode.cmd` w Windows, natomiast zachowanie właściwe
 dla projektu należy definiować w konfiguracji.
-Polecenia zgodności i adaptery obsługi urządzeń znajdują się w `runtime/`.
-Trwałym monitorem portu szeregowego jest
-`jh monitor` z [CLI hosta jh](../tools/jh/README.pl.md#porty-szeregowe-i-monitor).
-Operacje zależne od hosta korzystają z
-adaptera platformy ładowanego dopiero wtedy, gdy jest potrzebny. Implementacja
-dla Linuksa oraz punkty wejścia zgodności znajdują się w
-`linux/runtime/`. Natywny adapter Windows rozpoznaje tożsamość portów COM,
-identyfikuje procesy zajmujące zasoby, wykrywa woluminy BOOTSEL, niezawodnie
-wgrywa pliki UF2 i blokuje równoczesne buildy. Katalogi runtime są szczegółami
-implementacji.
-Na każdym poziomie zawierają `__init__.py`, dlatego są zwykłymi pakietami
-Pythona i `vscode.runtime` zawsze wskazuje kod z tego repozytorium.
+Oba launchery uruchamiają `jh vscode`. Ten sam kod obsługuje akcje
+`jh ide`, tożsamość USB, wybór woluminu BOOTSEL i blokady kompilacji.
+Trwały monitor korzysta z [jh monitor](../tools/jh/README.pl.md#porty-szeregowe-i-monitor).
 Pełny model projektu firmware opisano w
 [`doc/pl/FwProjectWorkflow.md`](../doc/pl/FwProjectWorkflow.md). Komplet wymagań
 dotyczących natywnego OTA dla RP i ESP32-S3, w tym zapory sieciowej i procedur
@@ -35,33 +26,14 @@ odzyskiwania, znajduje się w
 
 ## Skrypty uruchamiające na hostach
 
-Launchery przekazują bezpośrednio do `jh ide` akcje `build`,
-`build-debug` (także `debug`), `refresh-intellisense`, `clean`,
-`config-dump`, `ota-discover`, `upload`, `upload-uf2`, `upload-ota`,
-`clear-identity`, `monitor`, `monitor-probe`, `monitor-any`, `list-ports`,
-`change-port`, `select-board` i `sync-board-picker`, gdy akcja jest pierwszym
-argumentem. SDK może wciąż potrzebować interpretera
-podczas kompilacji. `select-board` sprawdza wybór przed zapisaniem go
-w ustawieniach lokalnych.
+Uruchom `jh-vscode --help`, aby wyświetlić akcje i opcje.
+Także `debug-tools`, `check-hardware --watch`, `--help` i `--version`
+działają przez `jh`. Akcja `select-board` sprawdza poprawność wyboru
+przed zapisem ustawień lokalnych. Narzędzia SDK mogą wymagać Pythona.
 Przy natywnych buildach na Windows launcher CMD ustawia `JH_COMPONENT_PYTHON`
 na podstawie `JH_VSCODE_PYTHON`. Gdy obie zmienne są puste, korzysta
 z zarządzanego środowiska, jeśli jest dostępne. W razie braku skonfigurowanego
 interpretera `jh ide` sprawdza najpierw `py -3`, a potem `python` z `PATH`.
-
-Pozostałe akcje uruchamiają wspólny runtime przez `entry/jh_vscode.py`.
-Dla tych akcji Unix korzysta z `python3`, a launcher Windows sprawdza
-interpretery w podanej kolejności.
-
-1. `JH_VSCODE_PYTHON`, jeśli ustawiono tę zmienną jawnie;
-2. `.build/windows/venv/Scripts/python.exe` w głównym katalogu JaszczurHAL;
-3. `py -3`;
-4. `python`.
-
-Jawna wartość `JH_VSCODE_PYTHON` musi wskazywać plik wykonywalny interpretera,
-bez dodatkowych argumentów. Jeśli nie uda się znaleźć odpowiedniego
-interpretera, program zwróci kod 8 i wyświetli diagnostykę konfiguracji hosta.
-Za zarządzane środowisko odpowiada `runmefirst.ps1`; można również wskazać już
-przygotowany interpreter za pomocą `JH_VSCODE_PYTHON`.
 
 Generowane pliki `tasks.json` przechowują polecenie uniksowe w `command` oraz
 dodają wariant dla Windows, który odczytuje ustawienie
@@ -283,14 +255,14 @@ a następnie restartuje układ. Pole `cmake.cache.OPENOCD_SERIAL` w konfiguracji
 projektu pozwala wybrać programator po numerze seryjnym.
 
 Domyślnie `jh compile` konfiguruje CMake z generatorem Ninja, eksportuje bazę
-poleceń kompilacji i jawnie przekazuje aktualnie używany interpreter Pythona.
+poleceń kompilacji i przekazuje interpreter wybrany dla narzędzi komponentów.
 Wygenerowane i zmigrowane projekty ustawiają `cmake.sourceDir` w
 `.vscode/jaszczurhal.project.json` na wspólną konfigurację obsługującą wiele
 targetów, na przykład
 `${jhRoot}/cmake/jh_firmware_project`, a katalog
 modułu przekazują jako `JH_PROJECT_DIR`. Ustawienie `cmake.generator` pozwala
 jawnie wybrać generator. Samodzielne projekty utworzone przez
-`tools/create-vscode-example.py` oraz przykłady zapisane w repozytorium zapisują
+`jh ide create-example` oraz przykłady zapisane w repozytorium zapisują
 też początkowy cache tej konfiguracji w `.vscode/settings.json` jako
 `cmake.configureSettings`, dzięki czemu CMake Tools w VS Code może skonfigurować
 ją bezpośrednio po otwarciu katalogu projektu. Osobny `cmake.buildDirectory`
@@ -348,12 +320,12 @@ Jest to jedyne źródło przykładów układu projektu i manifestu.
 
 ## Generator nowego projektu
 
-Skrypt `tools/create-vscode-example.py` tworzy samodzielny projekt firmware dla
+Skrypt `jh ide create-example` tworzy samodzielny projekt firmware dla
 VS Code, skonfigurowany przede wszystkim z myślą o CMake. Projekt można umieścić
 obok pozostałych repozytoriów firmware:
 
 ```bash
-JaszczurHAL/vscode/tools/create-vscode-example.py \
+JaszczurHAL/scripts/jh ide create-example --root JaszczurHAL \
   --output /home/user/projects/jaszczurhal-vscode-example
 ```
 
@@ -367,7 +339,7 @@ bezpośrednio. Inny początkowy target i płytkę można wybrać za pomocą `--t
 i `--board`:
 
 ```bash
-JaszczurHAL/vscode/tools/create-vscode-example.py \
+JaszczurHAL/scripts/jh ide create-example --root JaszczurHAL \
   --output /home/user/projects/jaszczurhal-stm32-example \
   --target stm32g474 \
   --board nucleo-g474re
@@ -455,8 +427,8 @@ Manifest przykładu pisze się ręcznie; narzędzie tylko go sprawdza i nigdy go
 nie nadpisuje:
 
 ```bash
-python3 scripts/sync_generated.py --check
-python3 scripts/sync_generated.py --write
+scripts/jh generate all --root . --check
+scripts/jh generate all --root . --write
 ```
 
 Pierwsze polecenie nie modyfikuje plików i nadaje się do CI. Drugie odświeża
@@ -468,13 +440,13 @@ Aktywny profil VS Code można porównać ze wspólną listą zalecanych rozszerz
 pomocą polecenia:
 
 ```bash
-python3 vscode/tools/manage_vscode_extensions.py
+scripts/jh ide extensions --root .
 ```
 
 Brakujące pozycje można zainstalować interaktywnie:
 
 ```bash
-python3 vscode/tools/manage_vscode_extensions.py --install
+scripts/jh ide extensions --root . --install
 ```
 
 Opcje `--install --yes` stanowią jawną zgodę na instalację bez interakcji,
@@ -783,8 +755,7 @@ sieciowej CYW43 dla tej architektury.
 Kod 7 obejmuje każde uruchomienie `jh monitor`, które nie kończy się przez
 Ctrl+C ani zastąpieniem przez inny monitor JaszczurHAL, także zatrzymane przez
 anulowanie zadania. Kod 8 obejmuje każdą operację hosta, której nie implementuje aktywny
-adapter platformy, oraz skrypt uruchamiający w Windows bez działającego
-odpowiedniego interpretera Python 3.
+adapter platformy.
 
 ## Generowane pliki i cache builda
 

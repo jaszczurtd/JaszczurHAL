@@ -263,8 +263,8 @@ scripts/jh board config --root . \
 Odśwież lub sprawdź wszystkie pliki generowane przechowywane w repozytorium, łącznie z konfiguracją zastępczą używaną bezpośrednio przez źródła:
 
 ```bash
-python3 scripts/sync_generated.py --write
-python3 scripts/sync_generated.py --check
+scripts/jh generate all --root . --write
+scripts/jh generate all --root . --check
 ```
 
 Polecenia tworzą z deskryptorów publiczny typ wyliczeniowy profili, rejestr cech sprzętowych i pełną konfigurację zastępczą. Z `config/tooling/board_components.json` powstaje rejestr komponentów dla CMake. Nagłówek przechowywany w repozytorium jest jedyną kopią `jh_board_registry.h`; wyniki poszczególnych kompilacji go nie powielają.

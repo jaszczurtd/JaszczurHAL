@@ -25,6 +25,7 @@ typedef enum {
   opt_config_root,
   opt_write_mode,
   opt_check,
+  opt_report_file,
   opt_max_bytes,
   opt_git,
   opt_timeout_ms,
@@ -94,6 +95,7 @@ typedef enum {
   opt_ninja,
   opt_toolchain_bin,
   opt_host_environment,
+  opt_settings,
   opt_template,
   opt_test,
   opt_dry_run,
@@ -120,6 +122,12 @@ typedef enum {
   opt_verified,
   opt_require_available,
   opt_verbose,
+  opt_compiler_cache,
+  opt_profile,
+  opt_nm,
+  opt_objdump,
+  opt_atomic_helpers,
+  opt_watch,
   opt_boot,
   opt_application,
   opt_start,
@@ -135,10 +143,15 @@ typedef enum {
   opt_minimum_tokens,
   opt_component_dir,
   opt_submodules,
+  opt_init_submodules,
   opt_entry,
   opt_stage,
   opt_template_only,
   opt_usb_product,
+  opt_usb_manufacturer,
+  opt_by_id_hint,
+  opt_module,
+  opt_force,
   opt_line_width,
   opt_code,
   opt_install,
@@ -151,6 +164,7 @@ typedef enum {
   opt_tag,
   opt_release_ref,
   opt_selection,
+  opt_action,
   opt_interactive,
   opt_machine,
   opt_json_version,
@@ -164,6 +178,9 @@ typedef enum {
   cmd_validate,
   cmd_defaults,
   cmd_features,
+  cmd_generate_all,
+  cmd_generate_examples,
+  cmd_generate_workspace,
   cmd_repository,
   cmd_config,
   cmd_directives,
@@ -210,10 +227,15 @@ typedef enum {
   cmd_artifact_package_ota,
   cmd_artifact_merge_uf2,
   cmd_artifact_check_uf2_range,
+  cmd_components_source,
+  cmd_components_manifest,
 #ifdef JH_WITH_INSTALLER
   cmd_components_ensure,
 #endif
   cmd_examples_list,
+  cmd_compiler_cache,
+  cmd_tidy,
+  cmd_ram,
   cmd_examples_build,
   cmd_repository_hooks,
   cmd_repository_normalize,
@@ -221,19 +243,26 @@ typedef enum {
   cmd_project_matrix,
   cmd_sbom,
   cmd_release_check,
+  cmd_docs_links,
+  cmd_docs_parity,
   cmd_cpd_scan,
   cmd_cpd_inspect,
   cmd_cpd_gate,
   cmd_gate_run,
   cmd_ide_vscode,
+  cmd_ide_create_example,
   cmd_ide_sync_board_picker,
   cmd_ide_extensions,
+  cmd_ide_library,
   cmd_ide_intellisense,
   cmd_ide_build,
   cmd_ide_build_debug,
   cmd_ide_debug,
   cmd_ide_clean,
   cmd_ide_config_dump,
+  cmd_ide_debug_tools,
+  cmd_ide_configure_debug,
+  cmd_ide_check_hardware,
   cmd_ide_ota_discover,
   cmd_ide_resolve_selection,
   cmd_ide_select_board,
@@ -252,8 +281,8 @@ typedef enum {
   cmd_windows_inventory,
 #ifdef JH_WITH_INSTALLER
   cmd_windows_tools,
-  cmd_esp_setup,
 #endif
+  cmd_esp_setup,
 } jh_command_id_t;
 
 typedef struct {
@@ -340,6 +369,13 @@ int jh_cli_inspect(jh_cli_t *ctx);
 int jh_cli_validate(jh_cli_t *ctx);
 int jh_cli_defaults(jh_cli_t *ctx);
 int jh_cli_features(jh_cli_t *ctx);
+int jh_cli_run(size_t argc, const char *const *argv);
+int jh_cli_generate_all(jh_cli_t *ctx);
+int jh_cli_generate_vscode(jh_cli_t *ctx);
+bool jh_repository_paths(jh_cli_t *ctx, const char *directory,
+                         jb_string_t *paths);
+bool jh_example_directories(jh_cli_t *ctx, const char *directory,
+                            jb_vector_t *names);
 int jh_cli_repository(jh_cli_t *ctx);
 int jh_cli_repository_hooks(jh_cli_t *ctx);
 int jh_cli_firmware(jh_cli_t *ctx);
@@ -372,25 +408,39 @@ int jh_cli_credentials_configure(jh_cli_t *ctx);
 int jh_cli_esp(jh_cli_t *ctx, jh_command_id_t command);
 int jh_cli_compile(jh_cli_t *ctx);
 int jh_cli_examples(jh_cli_t *ctx);
+int jh_cli_compiler_cache(jh_cli_t *ctx);
+int jh_cli_tidy(jh_cli_t *ctx);
+int jh_cli_ram(jh_cli_t *ctx);
+bool jh_cache_environment(jh_cli_t *ctx, const char *root, const char *name,
+                          jb_vector_t *values);
 int jh_cli_project_matrix(jh_cli_t *ctx);
 int jh_cli_sbom(jh_cli_t *ctx);
 int jh_cli_release(jh_cli_t *ctx);
+int jh_cli_docs(jh_cli_t *ctx);
 int jh_cli_cpd(jh_cli_t *ctx);
 int jh_cli_cpd_gate(jh_cli_t *ctx);
 int jh_cli_gate(jh_cli_t *ctx);
 int jh_cli_hook_text(jh_cli_t *ctx);
 int jh_cli_ide_vscode(jh_cli_t *ctx);
 int jh_cli_ide_extensions(jh_cli_t *ctx);
+int jh_cli_ide_library(jh_cli_t *ctx);
 int jh_cli_image_base64(jh_cli_t *ctx);
 int jh_cli_ota_firewall(jh_cli_t *ctx);
 int jh_cli_windows_inventory(jh_cli_t *ctx);
-#ifdef JH_WITH_INSTALLER
 int jh_cli_components(jh_cli_t *ctx);
-int jh_cli_windows_tools(jh_cli_t *ctx);
+int jh_cli_component_manifest(jh_cli_t *ctx);
 int jh_cli_esp_setup(jh_cli_t *ctx);
+#ifdef JH_WITH_INSTALLER
+const char *jh_component_ccache(jh_cli_t *ctx, const char *root);
+int jh_cli_windows_tools(jh_cli_t *ctx);
 #endif
 int jh_cli_ota_discover(jh_cli_t *ctx);
 void jh_cli_ide_ota_discover(jh_cli_t *ctx, jb_json_tree_view_t config);
+void jh_cli_ide_debug_tools(jh_cli_t *ctx, const char *root,
+                            jb_json_tree_view_t config);
+bool jh_ide_has_all_debug_scripts(jh_cli_t *ctx, const char *program);
+int jh_cli_ide_configure_debug(jh_cli_t *ctx);
+int jh_cli_ide_check_hardware(jh_cli_t *ctx);
 int jh_cli_ota_upload(jh_cli_t *ctx);
 int jh_cli_serial_list(jh_cli_t *ctx);
 int jh_cli_serial_check(jh_cli_t *ctx);

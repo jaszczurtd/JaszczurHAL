@@ -49,24 +49,6 @@ static bool siblings(jh_cli_t *ctx, const char *program,
   return true;
 }
 
-static bool openocd_scripts(jh_cli_t *ctx, const char *program) {
-  static const char *const required[] = {
-      "board/st_nucleo_g4.cfg", "interface/cmsis-dap.cfg",
-      "interface/stlink.cfg",   "target/rp2040.cfg",
-      "target/rp2350.cfg",      "target/stm32g4x.cfg"};
-  const char *bin = parent(ctx, program);
-  const char *roots[] = {"scripts", "../share/openocd/scripts", "../scripts"};
-  for (size_t i = 0; i < COUNTOF(roots); ++i) {
-    const char *root = jh_cli_path(ctx, roots[i], bin, false);
-    bool complete = true;
-    for (size_t j = 0; j < COUNTOF(required) && complete; ++j)
-      complete = file_exists(jh_cli_path(ctx, required[j], root, false));
-    if (complete)
-      return true;
-  }
-  return false;
-}
-
 static bool compatible(win_tool_t *tool, const char *program) {
   jh_cli_t *ctx = tool->ctx;
   const char *name = tool->recipe->name;
@@ -94,7 +76,7 @@ static bool compatible(win_tool_t *tool, const char *program) {
   }
   if (strcmp(name, "openocd") == 0)
     return strstr(combined, "Open On-Chip Debugger 0.12") != NULL &&
-           openocd_scripts(ctx, program);
+           jh_ide_has_all_debug_scripts(ctx, program);
   if (strcmp(name, "gnu-arm") == 0) {
     static const char *const suite[] = {
         "arm-none-eabi-g++.exe",     "arm-none-eabi-ar.exe",

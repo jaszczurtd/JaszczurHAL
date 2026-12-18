@@ -7,12 +7,12 @@ their dependency graph.
 Run the generator after changing a fragment:
 
 ```bash
-python3 scripts/sync_generated.py --write
+scripts/jh generate all --root . --write
 ```
 
 The generated C and CMake artifacts are tracked so installed packages and
 direct compiler builds do not require Python. CI verifies them through
-`python3 scripts/sync_generated.py --check`.
+`scripts/jh generate all --root . --check`.
 
 Production C/C++ compilation includes
 `src/hal/generated/jh_hal_features.h` through `hal_config.h`. RP, STM32, board
@@ -51,7 +51,7 @@ images remain outside `buildEffects`.
 Consumer inputs can be checked independently of the build resolver:
 
 ```bash
-python3 scripts/generate_hal_features.py --lint --input-root .
+scripts/jh feature lint --root . --input-root .
 ```
 
 Raw lint accepts presence-only definitions and `=1`. A value of `=0`, an
@@ -62,13 +62,12 @@ the header declares. Feature definitions may be conditional; a header the
 project configuration reader cannot evaluate is a finding as well. A manifest
 that carries project configuration is reported with `[JH-CFG-MANIFEST]`.
 
-Effective lint evaluates through `jh-vscode` every target and variant the
+Effective lint evaluates every target and variant the
 project builds, ignores gitignored local board state, and writes deterministic
 requested, resolved, digest, and provenance data:
 
 ```bash
-python3 scripts/generate_hal_features.py \
-  --lint --effective --input-root . \
+scripts/jh feature lint --root . --effective --input-root . \
   --resolution-output .build/effective-feature-resolution.json
 ```
 

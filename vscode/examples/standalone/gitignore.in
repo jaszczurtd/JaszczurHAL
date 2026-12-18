@@ -1,0 +1,10 @@
+.build/
+build/
+.vscode/.jh-upload-in-progress
+.vscode/jaszczurhal.local.json
+.vscode/c_cpp_properties.json
+compile_commands.json
+*.elf
+*.bin
+*.uf2
+*.map

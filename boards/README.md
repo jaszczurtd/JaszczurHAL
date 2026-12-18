@@ -20,10 +20,10 @@ Refresh the tracked artifacts after changing targets, profiles, capabilities,
 or device roles:
 
 ```bash
-python3 scripts/sync_generated.py --write
+scripts/jh generate all --root . --write
 ```
 
 CI verifies all tracked generated artifacts with
-`python3 scripts/sync_generated.py --check`. Do not edit
+`scripts/jh generate all --root . --check`. Do not edit
 `src/hal/generated/jh_board_registry.h` or
 `src/hal/generated/jh_board_fallback_config.h` manually.

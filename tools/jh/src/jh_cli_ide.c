@@ -1,3 +1,4 @@
+#include "jh_feature_lint.h"
 #include "jh_ide_state.h"
 #include "jh_ide_vscode.h"
 #include "jh_json_check.h"
@@ -231,9 +232,53 @@ typedef struct {
   uint32_t indent;
 } ide_output_t;
 
-static const ide_output_t outputs[] = {{"tasks.json", jh_ide_tasks, 2},
-                                       {"settings.json", jh_ide_settings, 4},
-                                       {"launch.json", jh_ide_launch, 4}};
+/* Only projects that supply their own additions manage the reference file. */
+static void project_keys(jh_vscode_t *ide, esp_json_t *json,
+                         jb_json_tree_view_t current) {
+  (void)current;
+  esp_json_array(json, "keys");
+  for (size_t i = 0; i < jh_json_count(ide->keybindings); ++i)
+    esp_json_tree(json, NULL, jh_json_item(ide->keybindings, i));
+  const jb_json_tree_view_t binding =
+      jh_json_field(ide->project_files, "binding");
+  if (binding.tree)
+    esp_json_tree(json, NULL, binding);
+  esp_json_array_end(json);
+}
+
+static bool valid_additions(jh_vscode_t *ide) {
+  jh_esp_t *e = &ide->env;
+  const jb_json_tree_view_t extra = ide->project_files;
+  const jb_json_tree_view_t task = jh_json_field(extra, "task");
+  const jb_json_tree_view_t binding = jh_json_field(extra, "binding");
+  int64_t version = 0;
+  if (!jh_json_int64(jh_json_field(extra, "schemaVersion"), &version) ||
+      version != 1 || jh_json_type(ide->keybindings) != JB_JSON_ARRAY)
+    return ESP_FAIL(e, jh_span("invalid VS Code project additions"));
+  if (!task.tree && !binding.tree)
+    return true;
+  const char *label = jh_ide_field(e, task, "label");
+  const char *after = jh_ide_field(e, extra, "after");
+  bool anchor = false;
+  for (size_t i = 0; i < jh_json_count(ide->task_template); ++i) {
+    const char *name =
+        jh_ide_field(e, jh_json_item(ide->task_template, i), "label");
+    if (!strcmp(label, name))
+      return ESP_FAIL(e, jh_span("project task overrides a managed task"));
+    anchor |= !strcmp(after, name);
+  }
+  if (!anchor || !*label || !*jh_ide_field(e, task, "command") ||
+      (binding.tree && (!*jh_ide_field(e, binding, "key") ||
+                        strcmp(jh_ide_field(e, binding, "args"), label))))
+    return ESP_FAIL(e, jh_span("invalid project task or keybinding"));
+  return esp_ok(e);
+}
+
+static const ide_output_t outputs[] = {
+    {"tasks.json", jh_ide_tasks, 2},
+    {"settings.json", jh_ide_settings, 4},
+    {"launch.json", jh_ide_launch, 4},
+    {"keybindings.reference.json", project_keys, 4}};
 
 static jb_json_tree_t *render(jh_vscode_t *ide, const ide_output_t *output,
                               jb_json_tree_view_t current,
@@ -252,9 +297,14 @@ static jb_json_tree_t *render(jh_vscode_t *ide, const ide_output_t *output,
   return tree;
 }
 
-static bool format(jh_esp_t *e, jb_json_tree_view_t value, uint32_t indent,
+bool jh_ide_format(jh_esp_t *e, jb_json_tree_view_t value, uint32_t indent,
                    jb_string_t *text) {
-  const jb_json_tree_format_t format = {16 * 1024 * 1024, indent, false, false};
+  return jh_ide_format_json(e, value, indent, false, text);
+}
+
+bool jh_ide_format_json(jh_esp_t *e, jb_json_tree_view_t value, uint32_t indent,
+                        bool ascii, jb_string_t *text) {
+  const jb_json_tree_format_t format = {16 * 1024 * 1024, indent, false, ascii};
   size_t written = 0;
   return esp_storage(e, jb_string_init(text, jb_heap_allocator())) &&
          esp_storage(e, jb_json_tree_format(value, &format, jh_string_sink,
@@ -305,7 +355,8 @@ static void write_outputs(jh_cli_t *ctx, jh_vscode_t *ide, const char *vscode,
   bool different[COUNTOF(outputs)] = {false};
   size_t changed = 0, bytes = 1024;
   for (size_t i = 0; i < COUNTOF(outputs) && esp_ok(e); ++i) {
-    if (ide->picker_only && i == 1) {
+    if ((ide->picker_only && i == 1) ||
+        (outputs[i].render == project_keys && !ide->project_files.tree)) {
       unchanged[i] = true;
       continue;
     }
@@ -313,7 +364,7 @@ static void write_outputs(jh_cli_t *ctx, jh_vscode_t *ide, const char *vscode,
     jb_json_tree_view_t view = {0};
     jb_file_data_t source = {0};
     jb_json_tree_t *current =
-        templates_only
+        templates_only || outputs[i].render == project_keys
             ? NULL
             : load_optional(ctx, e, paths[i], ide->picker_only && i == 0, &view,
                             &source);
@@ -327,6 +378,8 @@ static void write_outputs(jh_cli_t *ctx, jh_vscode_t *ide, const char *vscode,
         (i != 2 ||
          array_fields(e, view, launch_fields, COUNTOF(launch_fields))))
       trees[i] = render(ide, &outputs[i], view, &values[i]);
+    if (trees[i] && outputs[i].render == project_keys)
+      values[i] = jh_json_field(values[i], "keys");
     /* No probe profiles and no previous list: leave configurations absent
      * even when creating launch.json for the first time. */
     if (ide->picker_only && i == 2 && trees[i] &&
@@ -349,7 +402,7 @@ static void write_outputs(jh_cli_t *ctx, jh_vscode_t *ide, const char *vscode,
     if (trees[i] != NULL &&
         (i == 1 && source.data != NULL
              ? jh_ide_edit_settings(e, &source, view, values[i], &formatted[i])
-             : format(e, values[i], indent, &formatted[i])))
+             : jh_ide_format(e, values[i], indent, &formatted[i])))
       bytes += 2 * jb_string_size(&formatted[i]);
     jb_json_tree_destroy(current);
     jb_file_release(&source);
@@ -416,7 +469,21 @@ static void write_outputs(jh_cli_t *ctx, jh_vscode_t *ide, const char *vscode,
   }
 }
 
+static void project_documents(jh_cli_t *ctx, const char *project, bool picker,
+                              bool check, bool dry_run, bool templates_only,
+                              const char *build, jb_string_t *documents);
+
 int jh_cli_ide_vscode(jh_cli_t *ctx) {
+  if (!strcmp(ctx->command->second, "create-example")) {
+    if (jh_cli_value(ctx, opt_root, "ide create-example requires --root")) {
+      const char *project = ctx->args.present[opt_output]
+                                ? ctx->args.values[opt_output]
+                                : JH_STANDALONE_NAME;
+      project_documents(ctx, project, false, false, false, true,
+                        JH_VSCODE_FOLDER "/.build", NULL);
+    }
+    return 0;
+  }
   const bool picker = !strcmp(ctx->command->second, "sync-board-picker");
   const jb_vector_t *command = &ctx->args.command;
   const char *verb = jb_vector_size(command) == 3
@@ -437,19 +504,49 @@ int jh_cli_ide_vscode(jh_cli_t *ctx) {
               : HAL_EINVAL,
           2, "use ide vscode sync/check or --dry-run --json"))
     return 0;
+  const char *project =
+      jh_cli_path(ctx, ctx->args.values[opt_project], ctx->base, true);
+  project_documents(ctx, project, picker, check, dry_run, templates_only, NULL,
+                    NULL);
+  return 0;
+}
+
+void jh_ide_example(jh_cli_t *ctx, const char *project, const char *build,
+                    jb_string_t documents[3]) {
+  project_documents(ctx, project, false, false, true, true, build, documents);
+}
+
+void jh_ide_documents(jh_vscode_t *ide, jb_string_t documents[3]) {
+  for (size_t i = 0; i < 3 && esp_ok(&ide->env); ++i) {
+    jb_json_tree_view_t value = {0};
+    jb_json_tree_t *tree =
+        render(ide, &outputs[i], (jb_json_tree_view_t){0}, &value);
+    if (tree)
+      (void)jh_ide_format(&ide->env, value, 4, &documents[i]);
+    jb_json_tree_destroy(tree);
+  }
+}
+
+static void project_documents(jh_cli_t *ctx, const char *project, bool picker,
+                              bool check, bool dry_run, bool templates_only,
+                              const char *build, jb_string_t *documents) {
   const jh_esp_options_t options = {.base = ctx->base};
   jh_vscode_t ide = {.env = {.options = &options, .failure = &ctx->failure},
                      .picker_only = picker,
-                     .project = jh_cli_path(ctx, ctx->args.values[opt_project],
-                                            ctx->base, true)};
+                     .generated_build = build,
+                     .project = project};
   jh_esp_t *e = &ide.env;
   jh_hardware_registry_init(&ide.registry);
   jh_project_config_init(&ide.declarations);
   jb_json_tree_t *manifest = NULL, *tasks = NULL, *launch = NULL,
                  *assemblies = NULL, *tree_check = NULL, *settings = NULL,
-                 *task_aliases = NULL;
+                 *task_aliases = NULL, *additions = NULL, *base_keys = NULL;
   if (!esp_list_init(e, &e->strings))
     goto done;
+  const bool create =
+      ctx->command && !strcmp(ctx->command->second, "create-example");
+  if (create)
+    ide.project = esp_resolve(e, esp_expand_user(e, project), ctx->base);
   const char *vscode = esp_join(e, ide.project, ".vscode");
   if (picker || ctx->args.present[opt_root])
     e->repo_root = jh_cli_checkout(ctx);
@@ -468,9 +565,23 @@ int jh_cli_ide_vscode(jh_cli_t *ctx) {
   }
   if (!esp_ok(e))
     goto done;
-  manifest =
-      load_optional(ctx, e, esp_join(e, vscode, "jaszczurhal.project.json"),
-                    !templates_only && !picker, &ide.manifest, NULL);
+  const char *manifest_path = esp_join(e, vscode, "jaszczurhal.project.json");
+  if (!create)
+    manifest = load_optional(ctx, e, manifest_path,
+                             documents || (!templates_only && !picker),
+                             &ide.manifest, NULL);
+  if (documents) {
+    jb_vector_t findings = {0};
+    if (esp_list_init(e, &findings) && esp_ok(e) &&
+        jh_manifest_findings(ide.manifest, jh_span(manifest_path), &findings,
+                             e->failure) == HAL_OK &&
+        jb_vector_size(&findings))
+      (void)jh_cli_error(ctx, HAL_ECONFIG, 1,
+                         JH_PARTS(jh_cli_lines(ctx, &findings, "")));
+    jh_list_destroy(&findings);
+    if (!esp_ok(e))
+      goto done;
+  }
   const char *templates = esp_join(e, e->repo_root, "vscode/examples");
   jb_json_tree_view_t task_root = {0}, launch_root = {0};
   tasks = load_optional(ctx, e, esp_join(e, templates, "tasks.json"), true,
@@ -487,10 +598,29 @@ int jh_cli_ide_vscode(jh_cli_t *ctx) {
       &ide.tree_check, NULL);
   ide.task_template = jh_json_field(task_root, "tasks");
   ide.launch_template = jh_json_field(launch_root, "configurations");
+  if (ctx->command && !strcmp(ctx->command->name, "ide.vscode") &&
+      ctx->args.present[opt_file]) {
+    const char *file = esp_resolve(e, ctx->args.values[opt_file], ctx->base);
+    additions = load_optional(ctx, e, file, true, &ide.project_files, NULL);
+    jb_json_tree_view_t defaults = {0};
+    base_keys = load_optional(
+        ctx, e, esp_join(e, e->repo_root, "config/tooling/vscode_project.json"),
+        true, &defaults, NULL);
+    ide.keybindings = jh_json_field(defaults, "keybindings");
+    if (!esp_ok(e) || !valid_additions(&ide))
+      goto done;
+  }
   if (!esp_ok(e) || !jh_ide_validate_task_aliases(&ide) ||
       jh_hardware_registry_load(&ide.registry, e->repo_root, JH_ESP_MAX_BYTES,
                                 e->failure) != HAL_OK)
     goto done;
+  if (create) {
+    /* A new project ignores local settings and any unrelated files left in
+     * the output directory by a previous user of --force. */
+    ide.hal_relative = relative_hal(&ide);
+    jh_ide_create(ctx, &ide);
+    goto done;
+  }
   const char *device_tree = esp_join(e, ide.project, "device_tree.json");
   if (esp_is_file(device_tree))
     assemblies = load_assemblies(&ide, device_tree);
@@ -517,7 +647,10 @@ int jh_cli_ide_vscode(jh_cli_t *ctx) {
       esp_storage(e, jb_vector_init(&ide.builds, sizeof(example_build_t),
                                     jb_heap_allocator())))
     jh_project_matrix(ctx, &ide.registry, "", ide.project, false, &ide.builds);
-  if (esp_ok(e))
+  if (documents) {
+    /* A batch validates and renders every project before publishing any. */
+    jh_ide_documents(&ide, documents);
+  } else if (esp_ok(e))
     write_outputs(ctx, &ide, vscode, check, dry_run, templates_only);
 done:
   if (picker && ctx->failure.status != HAL_OK &&
@@ -527,6 +660,8 @@ done:
   jh_project_config_destroy(&ide.declarations);
   jh_hardware_registry_destroy(&ide.registry);
   jb_json_tree_destroy(tree_check);
+  jb_json_tree_destroy(additions);
+  jb_json_tree_destroy(base_keys);
   jb_json_tree_destroy(task_aliases);
   jb_json_tree_destroy(assemblies);
   jb_json_tree_destroy(launch);
@@ -534,5 +669,4 @@ done:
   jb_json_tree_destroy(settings);
   jb_json_tree_destroy(manifest);
   jh_list_destroy(&e->strings);
-  return 0;
 }

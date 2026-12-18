@@ -209,7 +209,7 @@ not sufficient; pool destruction from an alarm callback/ISR is unsupported.
   compare-and-exchange, fetch-and-add and the like) and 64-bit loads and
   stores, on RP2350 the 64-bit ones. Aligned loads and stores up to 32 bits
   need no helper.
-  `scripts/check_rp_ram_paths.py` checks these HAL functions in a linked
+  `jh ram check` checks these HAL functions in a linked
   image. Mark a time-critical callback with `HAL_RAM_FUNC` too and check its
   callees in the ELF/map.
 - **Error model:** `_ex` functions return detailed `hal_timer_result_t` diagnostics (`INVALID_ARG`, `TIME_PASSED`, `POOL_FULL`, `NO_RESOURCE`, etc.) while legacy non-`_ex` variants preserve `HAL_ALARM_INVALID` compatibility.
@@ -1285,7 +1285,7 @@ HAL includes would pack HAL types as well, so every HAL header that defines a
 structure or a union includes `hal/core/hal_layout_check.h` before its
 definitions. The file has no include guard: each inclusion compares the
 packing in effect with the one at the first HAL include and stops the
-compilation when they differ. `tests/test_layout_check_headers.py` keeps a new
+compilation when they differ. `tests/test_layout_check_headers.cmake` keeps a new
 header from skipping it.
 
 `HAL_NO_STACK_PROTECTOR` excludes a function from GCC/Clang stack-canary

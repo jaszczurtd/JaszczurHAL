@@ -202,14 +202,24 @@ typedef struct {
   bool capture;
   size_t limit;
   jb_string_t bytes;
+  /* Internal callers keep Git's diagnostics for their failure message, as the
+   * Python helper did with capture_output; NULL streams them to stderr. */
+  jb_string_t *errors;
 } repository_output_t;
 
 static hal_status_t repository_bytes(void *user, jb_process_stream_t stream,
                                      const unsigned char *data, size_t length) {
   repository_output_t *output = user;
   const char *bytes = (const char *)data;
-  if (stream == JB_PROCESS_STDERR)
-    return stream_bytes(stderr, bytes, length);
+  if (stream == JB_PROCESS_STDERR) {
+    if (output->errors == NULL)
+      return stream_bytes(stderr, bytes, length);
+    const size_t kept = jb_string_size(output->errors);
+    const size_t room = kept < 4096 ? 4096 - kept : 0;
+    return room == 0 ? HAL_OK
+                     : jh_string_sink(output->errors, bytes,
+                                      length < room ? length : room);
+  }
   if (!output->capture)
     return stream_bytes(stdout, bytes, length);
   if (length > output->limit - jb_string_size(&output->bytes))
@@ -240,6 +250,21 @@ static void result_paths(jh_cli_t *ctx, jb_json_span_t bytes) {
   jh_result_array_end(ctx);
 }
 
+static void repository_files(jh_cli_t *ctx, const char *directory,
+                             const char *executable, uint32_t timeout,
+                             jb_string_t *paths);
+
+bool jh_repository_paths(jh_cli_t *ctx, const char *directory,
+                         jb_string_t *paths) {
+  jb_string_t git = {0};
+  if (jh_cli_ok(ctx, jb_string_init(&git, jb_heap_allocator())) &&
+      jh_cli_ok(ctx, jh_process_executable("git", ctx->base, false, &git,
+                                           &ctx->failure)))
+    repository_files(ctx, directory, jb_string_data(&git), 0, paths);
+  jb_string_destroy(&git);
+  return ctx->failure.status == HAL_OK;
+}
+
 int jh_cli_repository(jh_cli_t *ctx) {
   const jh_arguments_t *args = &ctx->args;
   if (!jh_cli_value(ctx, opt_root, "repository files requires --root") ||
@@ -263,9 +288,22 @@ int jh_cli_repository(jh_cli_t *ctx) {
   const uint32_t timeout = (uint32_t)jh_cli_count(
       ctx, opt_timeout_ms, 0, UINT32_MAX,
       "--timeout-ms requires an integer between 0 and 4294967295");
-  repository_output_t output = {
-      ctx->json, ctx->json ? jh_cli_limit(ctx) : 0, {0}};
+  repository_files(ctx, directory, executable, timeout, NULL);
+  return 0;
+}
+
+static void repository_files(jh_cli_t *ctx, const char *directory,
+                             const char *executable, uint32_t timeout,
+                             jb_string_t *paths) {
+  jb_string_t errors = {0};
+  repository_output_t output = {paths || ctx->json,
+                                paths       ? SIZE_MAX
+                                : ctx->json ? jh_cli_limit(ctx)
+                                            : 0,
+                                {0},
+                                paths ? &errors : NULL};
   (void)jh_cli_ok(ctx, jb_string_init(&output.bytes, jb_heap_allocator()));
+  (void)jh_cli_ok(ctx, jb_string_init(&errors, jb_heap_allocator()));
   const char *child_args[] = {"-C",       directory,  "ls-files",
                               "--cached", "--others", "--exclude-standard",
                               "-z",       NULL};
@@ -298,11 +336,21 @@ int jh_cli_repository(jh_cli_t *ctx) {
     goto done;
   }
   if (ctx->process.exit_code != 0) {
+    jb_json_span_t detail = jh_string_span(&errors);
+    while (detail.length != 0 &&
+           strchr(" \t\r\n", detail.data[detail.length - 1]) != NULL)
+      --detail.length;
     (void)jh_cli_error(
         ctx, HAL_EIO, (int)ctx->process.exit_code,
         JH_PARTS(jh_span("Git exited with code "),
-                 jh_span(jh_cli_size(ctx, ctx->process.exit_code))));
+                 jh_span(jh_cli_size(ctx, ctx->process.exit_code)),
+                 jh_span(detail.length != 0 ? ": " : ""), detail));
     goto done;
+  }
+  if (paths) {
+    *paths = output.bytes;
+    jb_string_destroy(&errors);
+    return;
   }
   if (ctx->json) {
     jh_result_begin(ctx, jb_string_size(&output.bytes) + strlen(directory), 32);
@@ -317,6 +365,6 @@ int jh_cli_repository(jh_cli_t *ctx) {
         ctx, fflush(stdout) == 0 && fflush(stderr) == 0 ? HAL_OK : HAL_EIO, 3,
         "cannot flush repository output");
 done:
+  jb_string_destroy(&errors);
   jb_string_destroy(&output.bytes);
-  return 0;
 }

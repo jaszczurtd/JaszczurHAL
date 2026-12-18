@@ -350,7 +350,7 @@ to the compiler stops the build with `[JH-CFG-SCOPE]`. See
 Platform-specific rules:
 
 Direct dispatcher/CMake paths for both native RP and STM32G474 invoke
-`scripts/component_manager.py component freertos --enable` automatically when
+`cmake -P scripts/jh_components.cmake -- component freertos --enable` automatically when
 FreeRTOS is selected. Explicit static-library helper modes invoke
 `scripts/ensure_freertos_kernel.sh` first: `--freertos` for RP and STM32G474,
 and an explicit `-D HAL_ENABLE_FREERTOS` for STM32G474. The wrapper delegates

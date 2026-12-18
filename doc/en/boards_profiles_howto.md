@@ -256,8 +256,8 @@ Refresh or verify all tracked generated artifacts, including the source-level
 board projections:
 
 ```bash
-python3 scripts/sync_generated.py --write
-python3 scripts/sync_generated.py --check
+scripts/jh generate all --root . --write
+scripts/jh generate all --root . --check
 ```
 
 These commands generate the public profile enum, capability registry, and complete fallback configuration from the descriptors. They also generate the CMake component registry from `config/tooling/board_components.json`. The version-controlled header is the only copy of `jh_board_registry.h`; individual builds do not duplicate it.

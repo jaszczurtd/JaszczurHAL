@@ -1,1 +1,0 @@
-"""Shared persistent serial monitor."""

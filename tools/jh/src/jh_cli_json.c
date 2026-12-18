@@ -190,6 +190,9 @@ int jh_cli_defaults(jh_cli_t *ctx) {
     goto done;
   if (args->present[opt_write_mode]) {
     if (!jh_cli_ok(ctx,
+                   jh_generated_destination(out_root, jb_string_data(&relative),
+                                            &ctx->failure)) ||
+        !jh_cli_ok(ctx,
                    jh_write_generated(destination, jh_string_span(&content),
                                       &changed, &ctx->failure)))
       goto done;

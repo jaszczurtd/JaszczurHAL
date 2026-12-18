@@ -163,27 +163,32 @@ if(WIN32)
 endif()
 find_package(Threads REQUIRED)
 add_executable(jh src/main.c src/jh_cli_result.c src/jh_cli_json.c
-  src/jh_cli_repository.c src/jh_cli_release.c src/jh_cli_features.c src/jh_cli_boards.c
+  src/jh_cli_repository.c src/jh_cli_release.c src/jh_cli_docs.c src/jh_cli_features.c src/jh_cli_boards.c
+  src/jh_cli_generate.c src/jh_generate_vscode.c src/jh_cli_compiler_cache.c
+  src/jh_cli_tidy.c src/jh_cli_ram.c
   src/jh_cli_config.c src/jh_cli_firmware.c src/jh_cli_firmware_write.c src/jh_cli_hardware.c
   src/jh_cli_library.c src/jh_cli_esp.c src/jh_cli_compile.c src/jh_cli_ota.c
   src/jh_cli_serial.c src/jh_cli_bootsel.c src/jh_cli_artifact.c src/jh_cli_examples.c
   src/jh_example_runner.c src/jh_cli_sbom.c src/jh_cli_cpd.c
   src/jh_cpd_report.c src/jh_cpd_gate.c src/jh_cli_gate.c src/jh_hook_text.c
-  src/jh_cli_ide.c src/jh_ide_tasks.c src/jh_ide_view.c src/jh_ide_settings_edit.c
+  src/jh_cli_ide.c src/jh_cli_ide_create.c src/jh_ide_tasks.c src/jh_ide_view.c src/jh_ide_settings_edit.c
   src/jh_ide_state.c src/jh_cli_ide_select.c src/jh_cli_ide_upload.c
+  src/jh_cli_ide_debug.c src/jh_cli_ide_hardware.c
+  src/jh_cli_ide_library.c
   src/jh_host_tools.c src/jh_cli_extensions.c src/jh_cli_image.c
   src/jh_cli_firewall.c src/jh_firewall_linux.c src/jh_firewall_windows.c
   src/jh_cli_windows_inventory.c)
 set_source_files_properties(src/jh_cli_image.c PROPERTIES
   COMPILE_DEFINITIONS HAL_ENABLE_CRYPTO
   INCLUDE_DIRECTORIES "${_jh_hal_source_root}")
-target_link_libraries(jh PRIVATE jh_host jh_device jh_build Threads::Threads)
+target_link_libraries(jh PRIVATE jh_host jh_device jh_build Threads::Threads pcre2-8-static)
 if(WIN32)
   target_link_libraries(jh PRIVATE advapi32 shell32)
 endif()
+target_sources(jh PRIVATE src/jh_cli_components.c src/jh_component_git.c src/jh_cli_esp_setup.c
+  src/jh_component_manifest.c)
 if(JH_WITH_INSTALLER)
-  target_sources(jh PRIVATE src/jh_cli_components.c src/jh_component_git.c
-    src/jh_cli_windows_tools.c src/jh_cli_esp_setup.c)
+  target_sources(jh PRIVATE src/jh_cli_windows_tools.c)
   target_link_libraries(jh PRIVATE jb::tool_recipes jb::installer jb::archive)
   target_compile_definitions(jh PRIVATE JH_WITH_INSTALLER=1)
 endif()
@@ -204,12 +209,10 @@ if(JH_TEST_VALGRIND AND (NOT UNIX OR JH_ENABLE_SANITIZERS OR JH_ENABLE_THREAD_SA
   message(FATAL_ERROR "JH_TEST_VALGRIND needs a native Unix build without sanitizers")
 endif()
 if(BUILD_TESTING)
-  set(_jh_test_tool "$<TARGET_FILE:jh>")
   if(UNIX AND (JH_TEST_VALGRIND OR JH_ENABLE_SANITIZERS))
     add_executable(jh_cli_memory_launcher tests/cli_memory_launcher.c)
     target_link_libraries(jh_cli_memory_launcher PRIVATE jb::base)
     jh_tool_target(jh_cli_memory_launcher)
-    set(_jh_test_tool "$<TARGET_FILE:jh_cli_memory_launcher>")
   endif()
   add_executable(jh_schema_test tests/test_schema.c tests/schema_callback.c)
   target_link_libraries(jh_schema_test PRIVATE jh_schema jh_core)
@@ -285,9 +288,10 @@ if(BUILD_TESTING)
     "${CMAKE_CURRENT_SOURCE_DIR}/../..")
   set_tests_properties(jh_monitor_core PROPERTIES LABELS memcheck TIMEOUT 60)
   find_package(Python3 REQUIRED COMPONENTS Interpreter)
-  add_test(NAME jh_schema_compat COMMAND "${CMAKE_COMMAND}" -E env
-      "JH_TEST_PROGRAM=$<TARGET_FILE:jh>" "JH_SCHEMA_TOOL=${_jh_test_tool}" "${Python3_EXECUTABLE}"
-      "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/test_hardware_data.py")
+  add_test(NAME jh_schema_compat COMMAND "${CMAKE_COMMAND}"
+      "-DJH=$<TARGET_FILE:jh>" "-DROOT=${CMAKE_CURRENT_SOURCE_DIR}/../.."
+      "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/schema compatibility"
+      -P "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/test_hardware_data.cmake")
   # The regressions of the device defaults generator run this tool; the
   # host build of tests/ has no jh, so they live here.
   add_test(NAME jh_device_defaults COMMAND "${CMAKE_COMMAND}" "-DJH=$<TARGET_FILE:jh>"
@@ -295,8 +299,7 @@ if(BUILD_TESTING)
     "-DJH_WORK=${CMAKE_CURRENT_BINARY_DIR}/device defaults check"
     -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_device_defaults.cmake")
   # VS Code files and manifests: jh_settings checks the reader itself,
-  # jh_settings_compat compares it with load_json_file of the Python tools on
-  # the files of this checkout outside tests/hardware and on edge cases.
+  # jh_settings_compat checks real project files and JSONC edge cases.
   add_executable(jh_settings_test tests/test_settings.c)
   target_link_libraries(jh_settings_test PRIVATE jh_host)
   jh_tool_target(jh_settings_test)
@@ -304,9 +307,10 @@ if(BUILD_TESTING)
   add_executable(jh_settings_probe tests/settings_probe.c)
   target_link_libraries(jh_settings_probe PRIVATE jh_host)
   jh_tool_target(jh_settings_probe)
-  add_test(NAME jh_settings_compat COMMAND "${Python3_EXECUTABLE}"
-      "${CMAKE_CURRENT_SOURCE_DIR}/tests/settings_compat.py"
-      "$<TARGET_FILE:jh_settings_probe>" "${CMAKE_CURRENT_SOURCE_DIR}/../..")
+  add_test(NAME jh_settings_compat COMMAND "${CMAKE_COMMAND}"
+      "-DPROBE=$<TARGET_FILE:jh_settings_probe>" "-DROOT=${CMAKE_CURRENT_SOURCE_DIR}/../.."
+      "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/settings-compat"
+      -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_settings_compat.cmake")
   # The hal_project_config.h reader: jh_config checks it in-process;
   # jh_config_preprocessor also compares it with the preprocessor of a GCC or
   # Clang compiler on fixed headers and on every hal_project_config.h of this
@@ -342,15 +346,18 @@ if(BUILD_TESTING)
   # libraries are shared. The firmware build steps call a test ESP-IDF backend,
   # so the artifact manifest checks run without an SDK.
   get_target_property(_jh_failure_sources jh SOURCES)
-  list(REMOVE_ITEM _jh_failure_sources src/main.c src/jh_cli_components.c
-    src/jh_component_git.c src/jh_cli_windows_tools.c src/jh_cli_esp_setup.c)
+  # The failure harness uses the CLI without the optional archive installer.
+  # Source checkouts, manifest checks and ESP setup are available in both builds.
+  list(REMOVE_ITEM _jh_failure_sources src/main.c src/jh_cli_windows_tools.c)
   add_library(jh_failure_objects OBJECT ${_jh_failure_sources} json/jh_json_file.c
     build/jh_compile_run.c)
-  target_link_libraries(jh_failure_objects PRIVATE jh_host jh_device jh_build Threads::Threads)
+  target_link_libraries(jh_failure_objects PRIVATE jh_host jh_device jh_build Threads::Threads pcre2-8-static)
   target_compile_definitions(jh_failure_objects PRIVATE
     jb_fs_status=jh_test_fs_status jb_fs_mkdir=jh_test_fs_mkdir
     jh_serial_check=jh_test_serial_check jh_serial_list=jh_test_serial_list
     jh_bootsel_scan=jh_test_bootsel_scan jh_bootsel_upload=jh_test_bootsel_upload
+    jh_ota_discover=jh_test_ota_discover jh_ota_upload=jh_test_ota_upload
+    jh_monitor_find_port=jh_test_find_port jh_monitor_port_exists=jh_test_port_exists
     jh_monitor_release_upload=jh_test_monitor_release_upload
     jh_process_scratch=jh_test_process_scratch
     jh_process_lock_directory_mode=jh_test_lock_directory_mode
@@ -358,7 +365,7 @@ if(BUILD_TESTING)
   jh_tool_target(jh_failure_objects)
   add_executable(jh_cli_failures_test tests/test_cli_failures.c
     $<TARGET_OBJECTS:jh_failure_objects>)
-  target_link_libraries(jh_cli_failures_test PRIVATE jh_host jh_device jh_build Threads::Threads)
+  target_link_libraries(jh_cli_failures_test PRIVATE jh_host jh_device jh_build Threads::Threads pcre2-8-static)
   if(WIN32)
     target_link_libraries(jh_cli_failures_test PRIVATE advapi32 shell32)
   endif()
@@ -366,6 +373,7 @@ if(BUILD_TESTING)
   jh_tool_target(jh_cli_failures_test)
   add_test(NAME jh_cli_failures COMMAND jh_cli_failures_test "${_jh_hal_root}"
     "${CMAKE_CURRENT_BINARY_DIR}")
+  set_tests_properties(jh_cli_failures PROPERTIES ENVIRONMENT "JH_TEST_OTA_SECRET=fixture-secret")
   # The library API around its child processes and the ESP-IDF library model
   # without a configured SDK. Its own copy of jh_credentials.c redirects the
   # file checks and the publication of Credentials configure.
@@ -409,7 +417,13 @@ if(BUILD_TESTING)
     jh_library_api PROPERTIES LABELS memcheck)
   add_executable(jh_cpd_scanner_fixture tests/cpd_scanner_fixture.c)
   jh_tool_target(jh_cpd_scanner_fixture)
+  if(UNIX)
+    add_executable(jh_interrupt_fixture tests/interrupt_fixture.c)
+    jh_tool_target(jh_interrupt_fixture)
+    set(jh_interrupt_fixture "$<TARGET_FILE:jh_interrupt_fixture>")
+  endif()
   add_test(NAME jh_cli COMMAND "${CMAKE_COMMAND}" "-DJH=$<TARGET_FILE:jh>"
+    "-DJH_INTERRUPT=${jh_interrupt_fixture}"
     "-DJH_TEST_PMD=$<TARGET_FILE:jh_cpd_scanner_fixture>"
     "-DJH_BUILD=${CMAKE_CURRENT_BINARY_DIR}" "-DJH_CONFIG=$<CONFIG>"
     "-DJH_SUFFIX=${CMAKE_EXECUTABLE_SUFFIX}"
@@ -419,17 +433,30 @@ if(BUILD_TESTING)
     "-DJH_JHBASE=${_jh_cli_jhbase}" "-DJH_PCRE2=${_jh_regex_source}"
     "-DJH_WORK=${CMAKE_CURRENT_BINARY_DIR}/cli-check #% ż" -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_cli.cmake")
   set_tests_properties(jh_cli PROPERTIES TIMEOUT 120)
+  foreach(check IN ITEMS generate generate_hook generate_profiles tidy)
+    add_test(NAME jh_${check} COMMAND "${CMAKE_COMMAND}"
+      "-DJH=$<TARGET_FILE:jh>" "-DJH_HAL_SOURCE=${_jh_hal_root}"
+      "-DJH_WORK=${CMAKE_CURRENT_BINARY_DIR}/${check} check ż"
+      -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_${check}.cmake")
+    set_tests_properties(jh_${check} PROPERTIES LABELS cli TIMEOUT 300)
+  endforeach()
+  if(JH_WITH_INSTALLER)
+    add_test(NAME jh_compiler_cache COMMAND "${CMAKE_COMMAND}"
+      "-DJH=$<TARGET_FILE:jh>" "-DJH_HAL_SOURCE=${_jh_hal_root}"
+      "-DJH_WORK=${CMAKE_CURRENT_BINARY_DIR}/compiler cache $ '"
+      -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_compiler_cache.cmake")
+    set_tests_properties(jh_compiler_cache PROPERTIES LABELS cli TIMEOUT 120)
+  endif()
   add_test(NAME test_release_metadata COMMAND "${CMAKE_COMMAND}"
     "-DJH=$<TARGET_FILE:jh>" "-DJH_HAL_SOURCE=${CMAKE_CURRENT_SOURCE_DIR}/../.."
     "-DJH_WORK=${CMAKE_CURRENT_BINARY_DIR}/release-check ż"
     -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_release_metadata.cmake")
   set_tests_properties(test_release_metadata PROPERTIES LABELS cli TIMEOUT 60)
-  if(JH_WITH_INSTALLER)
-    add_test(NAME jh_components COMMAND "${CMAKE_COMMAND}" "-DJH=$<TARGET_FILE:jh>"
-      "-DJH_WORK=${CMAKE_CURRENT_BINARY_DIR}/components-check"
-      -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_components.cmake")
-    set_tests_properties(jh_components PROPERTIES TIMEOUT 180)
-  endif()
+  add_test(NAME jh_components COMMAND "${CMAKE_COMMAND}" "-DJH=$<TARGET_FILE:jh>"
+    "-DJH_WORK=${CMAKE_CURRENT_BINARY_DIR}/components-check"
+    "-DJH_WITH_INSTALLER=${JH_WITH_INSTALLER}" "-DJH_HAL_SOURCE=${_jh_hal_root}"
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_components.cmake")
+  set_tests_properties(jh_components PROPERTIES TIMEOUT 180)
   # The feature registry commands on edited copies of the HAL configuration.
   add_test(NAME jh_features COMMAND "${CMAKE_COMMAND}" "-DJH=$<TARGET_FILE:jh>"
     "-DJH_HAL_SOURCE=${CMAKE_CURRENT_SOURCE_DIR}/../.."
@@ -457,6 +484,10 @@ if(BUILD_TESTING)
     "-DJH_COMPONENT_STUB=$<TARGET_FILE:jh_library_test>"
     -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_library.cmake")
   set_tests_properties(jh_library PROPERTIES TIMEOUT 120)
+  add_test(NAME jh_ide_create_example COMMAND "${CMAKE_COMMAND}" "-DJH=$<TARGET_FILE:jh>"
+    "-DJH_HAL_SOURCE=${_jh_hal_root}" "-DJH_WORK=${CMAKE_CURRENT_BINARY_DIR}/standalone check"
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_create_example.cmake")
+  set_tests_properties(jh_ide_create_example PROPERTIES TIMEOUT 120 LABELS cli)
   # The model and plan of a firmware build (jh compile --dry-run) on a
   # fixture project and the examples, then its configure and build with this
   # CMake on a source tree without languages, whose firmware target writes the
@@ -481,6 +512,29 @@ if(BUILD_TESTING)
     "-DJH_WORK=${CMAKE_CURRENT_BINARY_DIR}/compile check Ł"
     -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_compile.cmake")
   set_tests_properties(jh_compile PROPERTIES TIMEOUT 300)
+  # Trigger edits at exact points of the real watcher and of configure-debug
+  # without sleeping.
+  add_library(jh_ide_watch_objects OBJECT src/jh_cli_ide_hardware.c src/jh_cli_ide_debug.c)
+  target_link_libraries(jh_ide_watch_objects PRIVATE jh_build)
+  target_compile_definitions(jh_ide_watch_objects PRIVATE
+    jh_hardware_resolve=jh_test_resolve jh_monitor_pause=jh_test_pause
+    jh_host_confirm=jh_test_confirm)
+  jh_tool_target(jh_ide_watch_objects)
+  add_executable(jh_ide_watch_test tests/test_ide_watch.c src/jh_cli_result.c
+    src/jh_ide_state.c src/jh_host_tools.c $<TARGET_OBJECTS:jh_ide_watch_objects>)
+  target_link_libraries(jh_ide_watch_test PRIVATE jh_build)
+  jh_tool_target(jh_ide_watch_test)
+  jh_limit_test_memory(jh_ide_watch_test)
+  add_test(NAME jh_ide_tools COMMAND "${CMAKE_COMMAND}" "-DJH=$<TARGET_FILE:jh>"
+    "-DJH_WATCH=$<TARGET_FILE:jh_ide_watch_test>"
+    "-DJH_HAL_SOURCE=${_jh_hal_root}" "-DJH_SUFFIX=${CMAKE_EXECUTABLE_SUFFIX}"
+    "-DJH_WORK=${CMAKE_CURRENT_BINARY_DIR}/ide tools Ł"
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_ide_tools.cmake")
+  set_tests_properties(jh_ide_tools PROPERTIES TIMEOUT 300 LABELS cli)
+  add_test(NAME jh_ide_workflow COMMAND "${CMAKE_COMMAND}" "-DJH=$<TARGET_FILE:jh>"
+    "-DJH_HAL_SOURCE=${_jh_hal_root}" "-DJH_WORK=${CMAKE_CURRENT_BINARY_DIR}/ide workflow Ł"
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_ide_workflow.cmake")
+  set_tests_properties(jh_ide_workflow PROPERTIES TIMEOUT 600 LABELS cli)
   add_test(NAME jh_esp_contract COMMAND "${CMAKE_COMMAND}" "-DJH=$<TARGET_FILE:jh>"
     "-DJH_MODEL=$<TARGET_FILE:jh_library_test>"
     "-DJH_HAL_SOURCE=${_jh_hal_root}"
@@ -497,6 +551,25 @@ if(BUILD_TESTING)
   set_tests_properties(jh_bootstrap PROPERTIES TIMEOUT 1800)
   set_tests_properties(jh_cli jh_features jh_boards jh_library jh_compile jh_esp_contract jh_schema_compat
     jh_device_defaults PROPERTIES LABELS cli)
+  # Preserve the old host test selectors as CTest labels. A transport test
+  # shared by several launchers runs only once when selecting all labels.
+  set_property(TEST jh_ide_workflow jh_ide_tools jh_cli jh_compile
+    APPEND PROPERTY LABELS test_vscode_native_workflow)
+  set_property(TEST jh_ide_workflow jh_ide_tools jh_cli_failures jh_compile jh_esp_contract
+    APPEND PROPERTY LABELS test_vscode_build_environment)
+  set_property(TEST jh_cli_failures jh_compile jh_ota_discovery jh_ota_upload
+    jh_monitor_core APPEND PROPERTY LABELS test_vscode_native_upload)
+  set_property(TEST jh_serial jh_monitor jh_monitor_core jh_cli_failures
+    APPEND PROPERTY LABELS test_vscode_windows_serial)
+  set_property(TEST jh_bootsel jh_bootsel_platform jh_cli_failures
+    APPEND PROPERTY LABELS test_vscode_windows_bootsel)
+  set_property(TEST jh_ide_tools jh_cli_failures jh_monitor_core
+    APPEND PROPERTY LABELS test_vscode_platform_adapter)
+  set_property(TEST jh_ide_tools jh_cli jh_generate jh_ide_create_example
+    APPEND PROPERTY LABELS test_vscode_windows_tooling)
+  if(JH_WITH_INSTALLER)
+    set_property(TEST jh_compiler_cache APPEND PROPERTY LABELS test_vscode_windows_tooling)
+  endif()
   if(TARGET jh_cli_memory_launcher)
     jh_limit_test_memory(jh_cli_memory_launcher)
     set(_jh_valgrind "")

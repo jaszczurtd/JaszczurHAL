@@ -352,7 +352,7 @@ kompilatora, kończy kompilację błędem `[JH-CFG-SCOPE]`. Zobacz
 Zasady dla poszczególnych platform:
 
 Mechanizm kompilacji i CMake dla natywnego RP oraz STM32G474 automatycznie wywołują
-`scripts/component_manager.py component freertos --enable`, gdy wybrano
+`cmake -P scripts/jh_components.cmake -- component freertos --enable`, gdy wybrano
 FreeRTOS. Jawne tryby skryptów budujących biblioteki statyczne najpierw
 uruchamiają `scripts/ensure_freertos_kernel.sh`:
 `--freertos` dla RP i STM32G474 oraz jawne `-D HAL_ENABLE_FREERTOS` dla

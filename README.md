@@ -90,7 +90,7 @@ runs on different platforms, start with the
 To create your own project for VS Code, use the project generator:
 
 ```bash
-JaszczurHAL/vscode/tools/create-vscode-example.py \
+JaszczurHAL/scripts/jh ide create-example --root JaszczurHAL \
   --output your-example-project-name
 ```
 

@@ -7,6 +7,14 @@ int jh_cli_esp_setup(jh_cli_t *ctx) {
   if (!jh_cli_value(ctx, opt_root, "esp setup requires --root") ||
       !jh_cli_install_cancellation(ctx))
     return 0;
+  if (ctx->args.present[opt_init_submodules] &&
+      !jh_cli_require(
+          ctx,
+          ctx->args.present[opt_idf_dir] && !ctx->args.present[opt_check]
+              ? HAL_OK
+              : HAL_EINVAL,
+          2, "--init-submodules requires --idf-dir without --check"))
+    return 0;
   const char *root = jh_cli_checkout(ctx);
   const char *path = jh_host_env(ctx, "JH_DEPENDENCY_ROOT");
   const char *dependencies =

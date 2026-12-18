@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
+from typing import Mapping
 
 from tooling_contract import (
     ToolingContractError,
@@ -45,3 +47,18 @@ BOARD_COMPONENTS_CMAKE_OUTPUT = _generated_path("boardComponentsCmake")
 DEVICE_DEFAULTS_HEADER_OUTPUT = _generated_path("deviceDefaultsHeader")
 
 FEATURE_OUTPUTS = (FEATURE_HEADER_OUTPUT, FEATURE_CMAKE_OUTPUT)
+
+
+def installer_enabled(environment: Mapping[str, str] | None = None) -> bool:
+    env = os.environ if environment is None else environment
+    return env.get("JH_WITH_INSTALLER", "").lower() in {"", "on", "true", "1", "yes", "y"}
+
+
+def shared_tools_root(repo_root: Path) -> Path:
+    override = os.environ.get("JHBASE_TOOLS_ROOT")
+    if override:
+        return Path(override).resolve()
+    source = "managed_components.json"
+    directory = require_string(load_tooling_contract(source, root=repo_root).get("sharedToolsDirectory"),
+                               "sharedToolsDirectory", source=source)
+    return Path(os.environ.get("JH_DEPENDENCY_ROOT") or repo_root).resolve() / directory

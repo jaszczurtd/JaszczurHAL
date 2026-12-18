@@ -9,8 +9,8 @@
  * write names its file, a missing example stops configure before its first
  * publication, and a configure in another process waits for a --test run.
  * Usage: jh_library_test <work dir> <cmake executable> <HAL root>
- * With "component" as its second argument the program stands in for
- * scripts/component_manager.py instead (check_library.cmake), and
+ * With "-P <script> -- component" the program stands in for the
+ * CMake component launcher instead (check_library.cmake), and
  * `jh_library_test <base> configure <project>` runs Credentials configure. */
 #ifndef _WIN32
 #define _POSIX_C_SOURCE 200809L
@@ -103,7 +103,7 @@ static bool prepend_path(const char *cmake) {
   return ok;
 }
 
-/* Stand-in for scripts/component_manager.py: append the arguments after the
+/* Stand-in for scripts/jh_components.cmake: append the arguments after the
  * script, separated by tabs, as one line to JH_TEST_COMPONENT_LOG and exit
  * with JH_TEST_COMPONENT_EXIT (0 when unset). Windows passes the arguments
  * in the ANSI code page, so check_library.cmake matches their ASCII parts. */
@@ -940,6 +940,10 @@ static int run_fixture(int argc, char **argv) {
     return esp_wait_fixture(argv);
   if (argc >= 7 && strncmp(argv[1], "esp-", 4) == 0)
     return esp_fixture(argc, argv);
+  if (argc > 5 && strcmp(argv[1], "-P") == 0 &&
+      strstr(argv[2], "jh_components.cmake") != NULL &&
+      strcmp(argv[3], "--") == 0 && strcmp(argv[4], "component") == 0)
+    return component_request(argc - 2, argv + 2);
   if (argc > 3 && strcmp(argv[2], "component") == 0)
     return component_request(argc, argv);
   if (argc != 4)

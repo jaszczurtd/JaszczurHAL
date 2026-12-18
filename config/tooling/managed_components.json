@@ -3,6 +3,22 @@
   "sharedToolsDirectory": ".build/component-tools",
   "gitComponents": [
     {
+      "id": "libyaml",
+      "label": "libyaml",
+      "config": "libyaml_version.conf",
+      "prefix": "LIBYAML",
+      "requiredPaths": ["License", "include/yaml.h", "src/parser.c"],
+      "clean": true
+    },
+    {
+      "id": "tomlc17",
+      "label": "tomlc17",
+      "config": "tomlc17_version.conf",
+      "prefix": "TOMLC17",
+      "requiredPaths": ["LICENSE", "src/tomlc17.c", "src/tomlc17.h"],
+      "clean": true
+    },
+    {
       "id": "pcre2",
       "label": "PCRE2",
       "config": "pcre2_version.conf",
@@ -244,6 +260,12 @@
     "ccache"
   ],
   "toolSources": {
+    "cppcheck": {
+      "id": "cppcheck",
+      "prefix": "CPPCHECK",
+      "requiredPaths": ["CMakeLists.txt"],
+      "clean": true
+    },
     "picotool": {
       "id": "picotool",
       "config": "picotool_version.conf",
@@ -293,6 +315,8 @@
     "jhbase",
     "utf8proc",
     "pcre2",
+    "libyaml",
+    "tomlc17",
     "bearssl",
     "cjson",
     "lodepng",
@@ -316,6 +340,8 @@
     "pcre2": "ensure_pcre2.sh",
     "jhbase": "ensure_jhbase.sh",
     "utf8proc": "ensure_utf8proc.sh",
+    "libyaml": "ensure_libyaml.sh",
+    "tomlc17": "ensure_tomlc17.sh",
     "bearssl": "ensure_bearssl.sh",
     "cjson": "ensure_cjson.sh",
     "lodepng": "ensure_lodepng.sh",

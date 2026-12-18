@@ -1,6 +1,10 @@
-/* Host-tool recipes on the shared jhbase installer. */
+/* Git sources work independently of the optional archive installer. */
 #include "jh_cli_internal.h"
 #include "jh_component_git.h"
+#include "jh_host_tools.h"
+#include <string.h>
+
+#ifdef JH_WITH_INSTALLER
 #include "jh_component_install.h"
 #include "jh_process_support.h"
 #include <jb/archive.h>
@@ -9,7 +13,6 @@
 #include <jb/installer.h>
 #include <jb/installer_source.h>
 #include <stdio.h>
-#include <string.h>
 #ifdef _WIN32
 #include <windows.h>
 #else
@@ -220,7 +223,7 @@ static hal_status_t prepare_ccache(const char *directory, void *context) {
 
 static const char *ccache_ensure(jh_cli_t *ctx, const char *jhbase,
                                  const char *tools, jb_tool_host_t platform,
-                                 bool *changed) {
+                                 bool check, bool *changed) {
   const char *host = ccache_host(platform);
   if (!jh_cli_require(ctx, host != NULL ? HAL_OK : HAL_EUNSUPPORTED, 2,
                       "no pinned ccache for this host"))
@@ -282,8 +285,7 @@ static const char *ccache_ensure(jh_cli_t *ctx, const char *jhbase,
                                                      : JB_ARCHIVE_TAR_GZIP};
   const jb_install_options_t options = {.destination = destination,
                                         .stamp = stamp,
-                                        .check_only =
-                                            ctx->args.present[opt_check],
+                                        .check_only = check,
                                         .lock_timeout_ms = UINT32_MAX,
                                         .canceled = jh_cli_canceled,
                                         .prepare = prepare_ccache,
@@ -307,6 +309,15 @@ static const char *ccache_ensure(jh_cli_t *ctx, const char *jhbase,
     return NULL;
   }
   return jh_cli_path(ctx, binary, destination, false);
+}
+
+const char *jh_component_ccache(jh_cli_t *ctx, const char *root) {
+  const char *jhbase = NULL, *tools = NULL;
+  bool changed = false;
+  return jh_component_roots(ctx, root, &jhbase, &tools)
+             ? ccache_ensure(ctx, jhbase, tools, jh_component_host(), true,
+                             &changed)
+             : NULL;
 }
 
 static const char *required_program(jh_cli_t *ctx, jh_option_id_t option,
@@ -614,23 +625,45 @@ const char *jh_component_shared_tool(jh_cli_t *ctx, const char *jhbase,
   *changed = result.changed;
   return result.path;
 }
+#endif
 
 int jh_cli_components(jh_cli_t *ctx) {
-  if (!jh_cli_value(ctx, opt_root, "components ensure requires --root") ||
-      !jh_cli_value(ctx, opt_name, "components ensure requires --name") ||
+  const bool ensure = strcmp(ctx->command->second, "ensure") == 0;
+  if (!jh_cli_value(ctx, opt_root,
+                    ensure ? "components ensure requires --root"
+                           : "components source requires --root") ||
+      !jh_cli_value(ctx, opt_name,
+                    ensure ? "components ensure requires --name"
+                           : "components source requires --name") ||
       !jh_cli_install_cancellation(ctx))
     return 0;
   const char *name = ctx->args.values[opt_name];
+  if (ctx->args.present[opt_init_submodules] &&
+      !jh_cli_require(ctx,
+                      ctx->args.present[opt_component_dir] &&
+                              !ctx->args.present[opt_check] &&
+                              (strcmp(name, "pico-sdk") == 0 ||
+                               strcmp(name, "esp-idf") == 0 ||
+                               strcmp(name, "freertos") == 0)
+                          ? HAL_OK
+                          : HAL_EINVAL,
+                      2,
+                      "--init-submodules requires a selected SDK or kernel "
+                      "checkout and cannot be used with --check"))
+    return 0;
+  const char *root = jh_cli_checkout(ctx);
+  const char *path = jh_host_env(ctx, "JH_DEPENDENCY_ROOT");
+  const char *dependencies =
+      path[0] ? jh_cli_path(ctx, path, ctx->base, true) : root;
+  const char *tools = NULL;
+  bool changed = false;
+  const char *executable = NULL;
+#ifdef JH_WITH_INSTALLER
   const bool ccache = strcmp(name, "ccache") == 0;
   jb_tool_id_t id = JB_TOOL_UNITY;
   while (id <= JB_TOOL_CMAKE_MINIMUM && strcmp(name, jb_tool_name(id)) != 0)
     ++id;
-  const char *root = jh_cli_checkout(ctx);
-  const char *dependencies = selected_root(ctx, "JH_DEPENDENCY_ROOT", root);
-  const char *tools = NULL;
-  bool changed = false;
-  const char *executable = NULL;
-  const bool picotool = strcmp(name, "picotool") == 0;
+  const bool picotool = ensure && strcmp(name, "picotool") == 0;
   if (!jh_cli_require(ctx,
                       !picotool && ctx->args.present[opt_sdk_dir] ? HAL_EINVAL
                                                                   : HAL_OK,
@@ -647,7 +680,8 @@ int jh_cli_components(jh_cli_t *ctx) {
     (void)jh_cli_require(ctx, HAL_EUNSUPPORTED, 2,
                          "the native picotool source build requires Linux");
 #endif
-  } else if (ccache || (id <= JB_TOOL_CMAKE_MINIMUM && id != JB_TOOL_UNITY)) {
+  } else if (ensure &&
+             (ccache || (id <= JB_TOOL_CMAKE_MINIMUM && id != JB_TOOL_UNITY))) {
     if (!jh_cli_require(ctx,
                         ctx->args.present[opt_component_dir] ||
                                 ctx->args.present[opt_submodules]
@@ -661,18 +695,24 @@ int jh_cli_components(jh_cli_t *ctx) {
     const jb_tool_host_t host = jh_component_host();
     executable =
         ccache
-            ? ccache_ensure(ctx, jhbase, tools, host, &changed)
+            ? ccache_ensure(ctx, jhbase, tools, host,
+                            ctx->args.present[opt_check], &changed)
             : jh_component_shared_tool(ctx, jhbase, tools, NULL, host, id,
                                        ctx->args.present[opt_check], &changed);
-  } else if (!jh_git_component(ctx, root, dependencies, name, NULL, &executable,
-                               &changed)) {
-    (void)jh_cli_require(ctx, HAL_EUNSUPPORTED, 2, "unknown native component");
+  } else {
+#endif
+    if (!jh_git_component(ctx, root, dependencies, name, NULL, &executable,
+                          &changed))
+      (void)jh_cli_require(ctx, HAL_EUNSUPPORTED, 2,
+                           "unknown native component");
+#ifdef JH_WITH_INSTALLER
   }
+#endif
   if (ctx->failure.status != HAL_OK)
     return 0;
   if (ctx->json) {
     jh_result_begin(ctx, jh_cli_list_bytes(&ctx->strings) * 2 + 256, 8);
-    jh_result_text(ctx, "command", "components.ensure");
+    jh_result_text(ctx, "command", ctx->command->name);
     jh_result_text(ctx, "status", "HAL_OK");
     jh_result_text(ctx, "name", name);
     if (tools != NULL)

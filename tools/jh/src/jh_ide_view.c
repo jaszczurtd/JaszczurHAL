@@ -1,3 +1,4 @@
+#include "jh_compile_internal.h"
 #include "jh_ide_vscode.h"
 #include <string.h>
 
@@ -262,9 +263,48 @@ static void exclusions(esp_json_t *json, jb_json_tree_view_t current,
   esp_json_object_end(json);
 }
 
+static void generated_build(jh_vscode_t *ide, esp_json_t *json) {
+  esp_json_string(json, "jaszczurhal.buildDir", jh_span(ide->generated_build));
+  esp_json_key(json, "jaszczurhal.verbose");
+  if (json->status == HAL_OK)
+    json->status = jb_json_writer_bool(&json->writer, false);
+}
+
+static void generated_cmake(jh_vscode_t *ide, esp_json_t *json,
+                            const char *output) {
+  jh_esp_t *e = &ide->env;
+  const jh_board_descriptor_t *target = jh_board_registry_find(
+      &ide->registry.boards.targets, jh_span(ide->target));
+  if (!target) {
+    (void)ESP_FAIL(e, jh_span("unknown target "), jh_span(ide->target));
+    return;
+  }
+  const char *root = workspace_hal(ide);
+  const char *selection = *ide->assembly ? ide->assembly : ide->board;
+  esp_json_string(json, "cmake.sourceDirectory",
+                  jh_span(ESP_TEXT(e, jh_span(root),
+                                   jh_span("/cmake/jh_firmware_project"))));
+  esp_json_string(
+      json, "cmake.buildDirectory",
+      jh_span(ESP_TEXT(e, jh_span(ide->generated_build),
+                       jh_span("/cmake-tools/"), jh_span(ide->target),
+                       jh_span("-"), jh_span(selection))));
+  esp_json_string(json, "cmake.generator", jh_span("Ninja"));
+  jb_json_tree_t *cache =
+      jh_compile_workspace_cache(e, target, ide->manifest, ide->board,
+                                 ide->assembly, root, JH_VSCODE_FOLDER, output);
+  if (cache)
+    esp_json_tree(json, "cmake.configureSettings", cc_root(cache));
+  jb_json_tree_destroy(cache);
+}
+
 void jh_ide_settings(jh_vscode_t *ide, esp_json_t *json,
                      jb_json_tree_view_t current) {
   jh_esp_t *e = &ide->env;
+  const char *output = ide->generated_build;
+  if (output && *ide->assembly)
+    output = ESP_TEXT(e, jh_span(output), jh_span("/"), jh_span(ide->target),
+                      jh_span("/"), jh_span(ide->assembly));
   const char *entry = ESP_TEXT(e, jh_span(ide->hal_relative),
                                jh_span("/vscode/entry/jh-vscode"));
   const struct {
@@ -277,17 +317,24 @@ void jh_ide_settings(jh_vscode_t *ide, esp_json_t *json,
       {"cortex-debug.gdbPath.linux", "gdb-multiarch"},
       {"C_Cpp.default.configurationProvider", ""},
       {"C_Cpp.default.compileCommands",
-       artifact(ide, "compileCommands", "${buildDir}/compile_commands.json",
-                ide->target, ide->assembly, "")},
+       output ? ESP_TEXT(e, jh_span(output), jh_span("/compile_commands.json"))
+              : artifact(ide, "compileCommands",
+                         "${buildDir}/compile_commands.json", ide->target,
+                         ide->assembly, "")},
       {"C_Cpp.errorSquiggles", "enabled"},
       {"C_Cpp.files.exclude", NULL},
       {"search.exclude", NULL},
       {"files.exclude", NULL}};
   bool written[COUNTOF(settings)] = {0};
+  if (output && ide->example)
+    generated_build(ide, json);
   for (size_t i = 0; i < jh_json_count(current); ++i) {
     const jb_json_tree_view_t item = jh_json_item(current, i);
     jb_json_span_t key = {0};
     if (jb_json_tree_key(item, &key) != HAL_OK)
+      continue;
+    if (ide->project_files.tree &&
+        jh_span_equal(key, jh_span("jaszczurhal.uploadPort")))
       continue;
     size_t index = 0;
     while (index < COUNTOF(settings) &&
@@ -306,6 +353,8 @@ void jh_ide_settings(jh_vscode_t *ide, esp_json_t *json,
                  !jh_span_equal(key, jh_span("files.exclude")));
   }
   for (size_t i = 0; i < COUNTOF(settings) - 1; ++i) {
+    if (output && !ide->example && i == 4)
+      generated_build(ide, json);
     if (written[i])
       continue;
     if (settings[i].value != NULL)
@@ -313,4 +362,6 @@ void jh_ide_settings(jh_vscode_t *ide, esp_json_t *json,
     else
       exclusions(json, current, settings[i].key, true);
   }
+  if (output)
+    generated_cmake(ide, json, output);
 }

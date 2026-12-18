@@ -1,3 +1,4 @@
+#include "jh_build_support.h"
 #include "jh_ide_vscode.h"
 #include "jh_json_check.h"
 #include <string.h>
@@ -21,17 +22,20 @@ bool jh_ide_applicable_board(jb_json_tree_view_t board, const char *target) {
 }
 
 static void board_options(jh_vscode_t *ide, esp_json_t *json,
-                          const char **selected) {
+                          const char **selected, bool library) {
   jh_esp_t *e = &ide->env;
   const jh_board_registry_t *registry = &ide->registry.boards;
-  for (int pass = 0; pass < 2; ++pass) {
+  for (int pass = 0; pass < (library ? 1 : 2); ++pass) {
     for (size_t i = 0; i < jb_vector_size(&registry->targets); ++i) {
       const jh_board_descriptor_t *target =
           jb_vector_const_at(&registry->targets, i);
       const char *id = jb_string_data(&target->id);
       const bool skeleton = equals(target->root, "status", "skeleton");
-      if (skeleton != (pass == 1) ||
-          equals(jh_json_field(target->root, "build"), "provider", "host"))
+      const jb_json_span_t provider =
+          jh_build_descriptor_text(target->root, "build", "provider");
+      const bool host = jh_span_equal(provider, jh_span("host"));
+      if (library ? !host && !jh_build_library_provider(provider)
+                  : skeleton != (pass == 1) || host)
         continue;
       for (size_t k = 0; k < jb_vector_size(&registry->boards); ++k) {
         const jh_board_descriptor_t *board =
@@ -40,10 +44,15 @@ static void board_options(jh_vscode_t *ide, esp_json_t *json,
           continue;
         const char *name = jb_string_data(&board->id);
         const char *display = jh_ide_field(e, board->root, "displayName");
-        const char *option =
-            ESP_TEXT(e, jh_span(id), jh_span(":"), jh_span(name),
-                     jh_span(" - "), jh_span(*display == '\0' ? name : display),
-                     jh_span(skeleton ? " (skeleton)" : ""));
+        const char *suffix =
+            library    ? (equals(board->root, "status", "experimental")
+                              ? " (experimental)"
+                              : "")
+            : skeleton ? " (skeleton)"
+                       : "";
+        const char *option = ESP_TEXT(
+            e, jh_span(id), jh_span(":"), jh_span(name), jh_span(" - "),
+            jh_span(*display == '\0' ? name : display), jh_span(suffix));
         esp_json_string(json, NULL, jh_span(option));
         if (strcmp(ide->target, id) == 0 && strcmp(ide->board, name) == 0)
           *selected = option;
@@ -52,15 +61,18 @@ static void board_options(jh_vscode_t *ide, esp_json_t *json,
   }
 }
 
-static void picker(jh_vscode_t *ide, esp_json_t *json) {
+void jh_ide_picker(jh_vscode_t *ide, esp_json_t *json, bool library) {
   jh_esp_t *e = &ide->env;
   const bool tree = ide->assemblies.tree != NULL;
   const char *selected = NULL;
   esp_json_object(json, NULL);
-  esp_json_string(json, "id", jh_span("boardSelection"));
+  esp_json_string(
+      json, "id",
+      jh_span(library ? "libraryBoardSelection" : "boardSelection"));
   esp_json_string(json, "description",
-                  jh_span(tree ? "Select an assembly of device_tree.json"
-                               : "Select a target architecture and board"));
+                  jh_span(library ? "JaszczurHAL library target/board"
+                          : tree  ? "Select an assembly of device_tree.json"
+                                  : "Select a target architecture and board"));
   esp_json_string(json, "type", jh_span("pickString"));
   esp_json_array(json, "options");
   if (tree) {
@@ -76,7 +88,7 @@ static void picker(jh_vscode_t *ide, esp_json_t *json) {
         selected = option;
     }
   } else {
-    board_options(ide, json, &selected);
+    board_options(ide, json, &selected, library);
   }
   esp_json_array_end(json);
   if (selected == NULL)
@@ -345,8 +357,8 @@ void jh_ide_copy_task_references(jh_vscode_t *ide, esp_json_t *json,
 
 /* A task of a generated kind, whatever its command: sync replaces it, or
  * drops it when this run no longer generates it, instead of keeping a copy
- * next to the new one. is_assembly_task of vscode_task_config.py applies the
- * same label rule to the device tree tasks of sync-board-picker. */
+ * next to the new one. sync-board-picker applies the same label rule to its
+ * device tree tasks. */
 static bool assembly_task(jh_vscode_t *ide, const char *label) {
   const char *check = jh_ide_field(&ide->env, ide->tree_check, "label");
   return (*check != '\0' && strcmp(label, check) == 0) ||
@@ -442,7 +454,7 @@ static void sync_picker(jh_vscode_t *ide, esp_json_t *json,
   esp_json_t defaults = {0};
   if (esp_json_begin(e, &defaults)) {
     esp_json_array(&defaults, "inputs");
-    picker(ide, &defaults);
+    jh_ide_picker(ide, &defaults, false);
     esp_json_array_end(&defaults);
     esp_json_array(&defaults, "tasks");
     if (ide->assemblies.tree)
@@ -469,11 +481,18 @@ static void sync_picker(jh_vscode_t *ide, esp_json_t *json,
 
 static void user_tasks(jh_vscode_t *ide, esp_json_t *json,
                        jb_json_tree_view_t tasks, size_t position) {
+  const jb_json_tree_view_t extra = jh_json_field(ide->project_files, "task");
+  if (extra.tree && position < jh_json_count(ide->task_template) &&
+      equals(jh_json_item(ide->task_template, position), "label",
+             jh_ide_field(&ide->env, ide->project_files, "after")))
+    esp_json_tree(json, NULL, extra);
   const size_t last = jh_json_count(ide->task_template);
   size_t anchor = last;
   for (size_t i = 0; i < jh_json_count(tasks); ++i) {
     const jb_json_tree_view_t task = jh_json_item(tasks, i);
     const char *label = jh_ide_field(&ide->env, task, "label");
+    if (extra.tree && equals(extra, "label", label))
+      continue;
     const char *renamed = jh_ide_field(&ide->env, ide->task_aliases, label);
     const size_t index = task_template_index(ide, *renamed ? renamed : label);
     if (index != last || managed_generated_task(ide, label))
@@ -492,7 +511,7 @@ void jh_ide_tasks(jh_vscode_t *ide, esp_json_t *json,
   }
   esp_json_string(json, "version", jh_span("2.0.0"));
   esp_json_array(json, "inputs");
-  picker(ide, json);
+  jh_ide_picker(ide, json, false);
   const jb_json_tree_view_t inputs = jh_json_field(current, "inputs");
   for (size_t i = 0; i < jh_json_count(inputs); ++i)
     if (!equals(jh_json_item(inputs, i), "id", "boardSelection"))

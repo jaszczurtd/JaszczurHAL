@@ -73,7 +73,7 @@ function(jh_stm32g474_enable_freertos TARGET_NAME)
             message(FATAL_ERROR
                 "HAL_ENABLE_FREERTOS for STM32G474 requires a local FreeRTOS-Kernel checkout. "
                 "Missing: ${_path}\n"
-                "Run scripts/component_manager.py component freertos --enable, or pass "
+                "Run scripts/ensure_freertos_kernel.sh --enable, or pass "
                 "-DJH_FREERTOS_KERNEL_DIR=/path/to/FreeRTOS-Kernel.")
         endif()
     endforeach()

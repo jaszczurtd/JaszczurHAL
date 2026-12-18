@@ -51,25 +51,25 @@ Dla RP i STM32 ustaw `toolchain: "cmake"` oraz `cmake.sourceDir` na dispatcher H
 Wygeneruj działający samodzielny projekt poleceniem:
 
 ```bash
-JaszczurHAL/vscode/tools/create-vscode-example.py \
+JaszczurHAL/scripts/jh ide create-example --root JaszczurHAL \
   --output my-device --target rp2040 --board pico
 ```
 
 Wygenerowany `tasks.json` udostępnia wybór płytki w GUI lub terminalu, wykrywanie urządzeń OTA, wgrywanie oraz zadanie `Project: Sync board picker`. Zadanie synchronizacji uruchamia się przy `folderOpen`: odczytuje rejestr płytek JaszczurHAL i zmienia zapisane opcje GUI tylko wtedy, gdy wymagają aktualizacji. Tworzy lub naprawia także profile debugowania RP2040, RP2350 ARM i STM32G474/ST-Link w `launch.json`, korzystając z pliku ELF wskazanego w manifeście. Konfiguracje dodane przez użytkownika pozostają bez zmian. VS Code wymaga zaufanego obszaru roboczego i może poprosić o jednorazową zgodę na automatyczne zadania.
 
-Zadanie terminala `Project: Select board` odczytuje rejestr przy każdym uruchomieniu. Wygenerowane zadania korzystają z ustawienia `jaszczurhal.vscodeEntry` w systemach Unix i zastępującego je `jaszczurhal.vscodeEntryWindows` w Windows. Ustawienia wskazują umieszczone obok siebie skrypty `jh-vscode` i `jh-vscode.cmd`, które uruchamiają ten sam kod Pythona.
+Zadanie terminala `Project: Select board` odczytuje rejestr przy każdym uruchomieniu. Wygenerowane zadania korzystają z ustawienia `jaszczurhal.vscodeEntry` w systemach Unix i zastępującego je `jaszczurhal.vscodeEntryWindows` w Windows. Ustawienia wskazują umieszczone obok siebie skrypty `jh-vscode` i `jh-vscode.cmd`, które uruchamiają to samo natywne polecenie `jh vscode`.
 
 Aby sprawdzić lub odtworzyć pliki generowane przechowywane w repozytorium, w tym wspólne fragmenty konfiguracji i generowane pliki VS Code przykładów, uruchom:
 
 ```bash
-python3 scripts/sync_generated.py --check
-python3 scripts/sync_generated.py --write
+scripts/jh generate all --root . --check
+scripts/jh generate all --root . --write
 ```
 
 Zalecane rozszerzenia można sprawdzić bez zmiany profilu VS Code:
 
 ```bash
-python3 vscode/tools/manage_vscode_extensions.py
+scripts/jh ide extensions --root .
 ```
 
 Opcja `--install` wymaga potwierdzenia przed instalacją brakujących rozszerzeń. W automatyzacji można użyć `--install --yes`, o ile wcześniej uzyskano zgodę na instalację.
@@ -176,7 +176,7 @@ Następnie ustawienia są łączone w poniższej kolejności. Wartości z późn
 5. opcje właściwe dla danej akcji, takie jak `--port`, `--host`, `--verbose` i
    `--allow-unverified-port`.
 
-Plik `.vscode/settings.json` zawiera ścieżki i ustawienia edytora. Tożsamość projektu, katalogi kompilacji, dodatkowe ścieżki źródeł, profile platform, pliki wynikowe i ustawienia OTA zapisuj w manifeście, a konfigurację HAL w `hal_project_config.h`. W samodzielnych projektach tworzonych przez `create-vscode-example.py` początkowe ustawienia wspólnej konfiguracji są dodatkowo kopiowane do `cmake.configureSettings`. Dzięki temu CMake Tools może skonfigurować projekt bez wywoływania `jh-vscode`.
+Plik `.vscode/settings.json` zawiera ścieżki i ustawienia edytora. Tożsamość projektu, katalogi kompilacji, dodatkowe ścieżki źródeł, profile platform, pliki wynikowe i ustawienia OTA zapisuj w manifeście, a konfigurację HAL w `hal_project_config.h`. W samodzielnych projektach tworzonych przez `jh ide create-example` początkowe ustawienia wspólnej konfiguracji są dodatkowo kopiowane do `cmake.configureSettings`. Dzięki temu CMake Tools może skonfigurować projekt bez wywoływania `jh-vscode`.
 
 Przed diagnozowaniem problemów z kompilacją lub wgrywaniem sprawdź pełną konfigurację po połączeniu wszystkich źródeł ustawień:
 
@@ -380,7 +380,7 @@ Reguły zależne od parametrów konfiguracji, systemu kompilacji, możliwości p
 
 Plik `hal_project_config.h` jest odczytywany przed automatycznym wykryciem platformy i utworzeniem pochodnych makr platformy oraz płytki. Umieszczaj w nim wyłącznie makra: bezpośrednie definicje `HAL_TARGET_*`, `HAL_BOARD_PROFILE_*`, `HAL_ENABLE_*` i parametrów konfiguracji. Nie dołączaj nagłówków JaszczurHAL ani nie uzależniaj zawartości od `HAL_TARGET_IS_*` / `HAL_BOARD_IS_*`.
 
-Wszystkie narzędzia odczytują nagłówek przez CLI hosta `jh`, które oblicza go tak jak preprocesor C dla wybranej platformy i wariantu: CMake wywołuje bezpośrednio `jh config cmake`, a narzędzia w Pythonie korzystają z `jh config build` przez adapter `scripts/project_config.py`. To narzędzie przygotowują `runmefirst`, `jh-vscode` i dispatcher przykładów; configure tylko je sprawdza. Warunki mogą korzystać z makra wybranej platformy (`HAL_TARGET_RP2040`, `HAL_TARGET_STM32G474` itd.), definicji wariantu, `defined()`, wyrażeń całkowitych i makr zdefiniowanych w samym nagłówku. Dyrektywa `#include "..."` w cudzysłowie szuka pliku względem pliku, który go dołącza. Jeżeli funkcja HAL albo wartość odczytywana przez kompilację, np. rozmiar stosu lub rezerwacji flash, zależy od identyfikatora, którego kompilacja nie przekazuje do kompilatora, także przez lokalny alias, kompilacja i linter rejestru funkcji kończą się błędem `[JH-CFG-SCOPE]`. To samo dotyczy takiej wartości obliczanej z nazwy, której nagłówek nie definiuje, np. `(PICO_FLASH_SIZE_BYTES / 256)`: tę wartość zna tylko kompilator, więc wpisz w nagłówku liczbę.
+Narzędzie `jh` odczytuje nagłówek dla wybranej platformy i wariantu. CMake wywołuje bezpośrednio `jh config cmake`. Tę samą konfigurację możesz sprawdzić przez `jh config build`. Program `jh` przygotowują `runmefirst`, `jh-vscode` i polecenia kompilacji przykładów. CMake sprawdza go podczas konfiguracji. Warunki mogą korzystać z makra wybranej platformy (`HAL_TARGET_RP2040`, `HAL_TARGET_STM32G474` itd.), definicji wariantu, `defined()`, wyrażeń całkowitych i makr zdefiniowanych w samym nagłówku. Dyrektywa `#include "..."` w cudzysłowie szuka pliku względem pliku, który go dołącza. Jeżeli funkcja HAL albo wartość odczytywana przez kompilację, np. rozmiar stosu lub rezerwacji flash, zależy od identyfikatora, którego kompilacja nie przekazuje do kompilatora, także przez lokalny alias, kompilacja i linter rejestru funkcji kończą się błędem `[JH-CFG-SCOPE]`. To samo dotyczy takiej wartości obliczanej z nazwy, której nagłówek nie definiuje, np. `(PICO_FLASH_SIZE_BYTES / 256)`: tę wartość zna tylko kompilator, więc wpisz w nagłówku liczbę.
 
 Czytnik oblicza liczby całkowite ze znakiem na 64 bitach i sprawdza zakres:
 obliczany warunek spoza tego zakresu kończy się błędem `[JH-CFG-SCOPE]` zamiast

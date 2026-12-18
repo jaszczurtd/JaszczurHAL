@@ -97,6 +97,12 @@ bool cc_same_path(const char *a, const char *b);
 const char *cc_project_absolute(jh_compile_ctx_t *c, const char *path);
 
 /* ---- Model (jh_compile_model.c) ---- */
+/* CMake Tools settings of a tracked workspace. Caller releases the tree. */
+jb_json_tree_t *
+jh_compile_workspace_cache(jh_esp_t *env, const jh_board_descriptor_t *target,
+                           jb_json_tree_view_t manifest, const char *board,
+                           const char *assembly, const char *hal,
+                           const char *project, const char *build);
 /* target_display_name of the model: "<target>/<assembly or board>". */
 const char *cc_display_name(jh_compile_ctx_t *c, jb_json_tree_view_t config);
 /* load_config_for_action: the model of the build in *config. */

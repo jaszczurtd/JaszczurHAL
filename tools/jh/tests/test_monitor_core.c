@@ -874,6 +874,44 @@ done:
   jb_string_destroy(&report);
 }
 
+static void test_upload_timeout(const char *temporary, bool reused) {
+  fake_t fake = {.notify = NOTIFY_IGNORE,
+                 .owners = {7},
+                 .owner_count = 1,
+                 .terminate_status = HAL_OK,
+                 .restart_after = reused ? 1u : 0u};
+  fake_spawn(&fake, 1000, "upload");
+  fake_spawn(&fake, 7, "monitor");
+  const jh_monitor_host_t host = fake_host(&fake, &windows, temporary);
+  jh_monitor_owner_t owner = {0};
+  jb_string_t marker = {0}, report = {0};
+  bool released = false;
+  if (expect(jh_monitor_owner_init(&owner) == HAL_OK &&
+                 jb_string_init(&marker, jb_heap_allocator()) == HAL_OK &&
+                 jb_string_init(&report, jb_heap_allocator()) == HAL_OK &&
+                 jh_monitor_owner_register(&host, temporary, "COM7", 7, &owner,
+                                           &report) == HAL_OK,
+             "register a non-cooperative monitor")) {
+    const hal_status_t status = jh_monitor_release_upload(
+        &host, temporary, "COM7", &marker, &report, &released);
+    if (!expect(
+            status == HAL_OK && fake.notified == 1 && fake.slept >= 3000 &&
+                released != reused && fake.terminated == (reused ? 0u : 1u),
+            "after upload timeout signal only the original monitor process"))
+      fprintf(
+          stderr,
+          "reuse %d status %d notify %u sleep %lu released %d terminated %u\n",
+          reused, (int)status, fake.notified, (unsigned long)fake.slept,
+          released, fake.terminated);
+    if (marker.length)
+      (void)jb_fs_remove(jb_string_data(&marker), false);
+  }
+  (void)jh_monitor_owner_unregister(&owner);
+  jh_monitor_owner_destroy(&owner);
+  jb_string_destroy(&marker);
+  jb_string_destroy(&report);
+}
+
 static bool write_upload_pid(const char *name, uint32_t owner) {
   char pid[16];
   (void)snprintf(pid, sizeof pid, "%lu", (unsigned long)owner);
@@ -1643,6 +1681,8 @@ int main(int argc, char **argv) {
   test_owners(root);
   test_policies(root);
   test_upload_release(root);
+  test_upload_timeout(root, false);
+  test_upload_timeout(root, true);
   test_upload_owner();
   test_readline();
 #ifndef _WIN32

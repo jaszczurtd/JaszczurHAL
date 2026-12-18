@@ -57,6 +57,21 @@ refresh_cve_data() {
 info "Generating CycloneDX SBOM"
 "${REPO_ROOT}/scripts/jh" sbom --root "${REPO_ROOT}" --output "${SBOM}"
 
+# The helper is independent of the scanner installations and is built only
+# when needed. Tests can pass the executable from their CMake build.
+TRIAGE="${JH_TRIAGE_EXECUTABLE:-${WORK_DIR}/.build/jh_triage}"
+prepare_triage() {
+    if [[ -z "${JH_TRIAGE_EXECUTABLE:-}" && ! -x "${TRIAGE}" ]]; then
+        cmake -S "${REPO_ROOT}/tools/quality" -B "${WORK_DIR}/.build" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release >&2
+        cmake --build "${WORK_DIR}/.build" --target jh_triage >&2
+    fi
+    if [[ ! -x "${TRIAGE}" ]]; then
+        printf '[ERROR] Cannot execute %s\n' "${TRIAGE}" >&2
+        return 1
+    fi
+}
+
 ran_scanner=0
 
 # osv-scanner exits with 1 for found vulnerabilities and with another code
@@ -101,27 +116,8 @@ if scanner="$(scanner_path osv-scanner)"; then
     # releases they name, so osv-scanner reports nothing for that commit. The
     # release it descends from, its SBOM pedigree, is checked as well.
     release_input="${WORK_DIR}/releases.json"
-    releases="$(python3 - "${SBOM}" "${release_input}" <<'RELEASES'
-import json
-import re
-import sys
-
-sbom = json.load(open(sys.argv[1], encoding="utf-8"))
-packages = []
-for component in sbom.get("components", []):
-    for ancestor in component.get("pedigree", {}).get("ancestors", []):
-        match = re.fullmatch(r"pkg:github/([^/@]+/[^/@]+)@([0-9a-f]{40})",
-                             ancestor.get("purl", ""))
-        if not match:
-            sys.exit(f"[ERROR] {component['name']}: release without a GitHub commit purl")
-        packages.append({"package": {"name": f"https://github.com/{match[1]}",
-                                     "commit": match[2]}})
-with open(sys.argv[2], "w", encoding="utf-8") as output:
-    json.dump({"results": [{"source": {"path": sys.argv[1], "type": "lockfile"},
-                            "packages": packages}]}, output)
-print(len(packages))
-RELEASES
-)"
+    prepare_triage
+    releases="$("${TRIAGE}" --releases --sbom "${SBOM}" --output "${release_input}")"
     if ((releases > 0)); then
         info "Running osv-scanner against the releases of components pinned after them"
         run_osv_scanner "${scanner}" scan source --config "${OSV_CONFIG}" \
@@ -151,7 +147,8 @@ if [[ "${JH_SECURITY_SCAN_SOURCE:-0}" == "1" ]]; then
         # Recorded decisions become an OpenVEX file (the parser needs a .json
         # name); the scan then drops the findings they cover.
         triage_vex="${WORK_DIR}/cve-bin-tool-triage.json"
-        python3 "${SCRIPT_DIR}/cve_bin_tool_triage.py" \
+        prepare_triage
+        "${TRIAGE}" \
             --triage "${CVE_TRIAGE}" --sbom "${SBOM}" --output "${triage_vex}"
         info "Running cve-bin-tool against ${SBOM}"
         "${scanner}" "${CVE_COMMON[@]}" \

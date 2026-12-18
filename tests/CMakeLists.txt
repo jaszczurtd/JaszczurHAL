@@ -1,3 +1,4 @@
+add_subdirectory("${CMAKE_CURRENT_LIST_DIR}/../tools/quality" "${CMAKE_CURRENT_BINARY_DIR}/quality")
 # Every HAL header includes jhbase (hal_status.h, hal_array.h), so every test
 # target below gets jb::status, also those that compile HAL sources directly.
 link_libraries(jb::status)
@@ -1227,32 +1228,49 @@ add_test(NAME test_system_architecture_metadata_contract
 
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 if(UNIX AND NOT APPLE)
-    add_test(NAME test_stm32_crypto_entropy
-        COMMAND ${Python3_EXECUTABLE}
-            ${CMAKE_CURRENT_SOURCE_DIR}/test_stm32_crypto_entropy.py
-            ${CMAKE_CURRENT_SOURCE_DIR}/..
-            ${CMAKE_CXX_COMPILER})
+    # Link just the STM32 entropy provider and the public random API. Adding
+    # hal_mock or network features would hide missing CRYPTO-only symbols.
+    add_executable(test_stm32_crypto_entropy
+        test_stm32_crypto_entropy.cpp
+        ${CMAKE_SOURCE_DIR}/src/hal/security/jh_secure_random.cpp
+        ${CMAKE_SOURCE_DIR}/src/hal/impl/stm32g474/stm32g474_tls_entropy.cpp)
+    target_compile_definitions(test_stm32_crypto_entropy PRIVATE HAL_TARGET_STM32G474=1)
+    # Keep this synthetic header out of the repository's firmware inventory.
+    file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/crypto_entropy/hal_project_config.h"
+        CONTENT "#pragma once\n#define HAL_ENABLE_CRYPTO\n")
+    target_include_directories(test_stm32_crypto_entropy PRIVATE
+        ${CMAKE_CURRENT_BINARY_DIR}/crypto_entropy
+        ${CMAKE_SOURCE_DIR}/src)
+    set_target_properties(test_stm32_crypto_entropy PROPERTIES CXX_EXTENSIONS OFF)
+    jh_enable_host_warnings(test_stm32_crypto_entropy ERRORS)
+    add_test(NAME test_stm32_crypto_entropy COMMAND test_stm32_crypto_entropy)
     add_test(NAME test_cpu_only_bss_placement
-        COMMAND ${Python3_EXECUTABLE}
-            ${CMAKE_CURRENT_SOURCE_DIR}/test_cpu_only_bss.py
-            ${CMAKE_CURRENT_SOURCE_DIR}/..)
+        COMMAND ${CMAKE_COMMAND}
+            "-DJH_ROOT=${CMAKE_SOURCE_DIR}"
+            "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/cpu_only_bss_placement"
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/test_cpu_only_bss.cmake)
     add_test(NAME test_ram_functions
-        COMMAND ${Python3_EXECUTABLE}
-            ${CMAKE_CURRENT_SOURCE_DIR}/test_ram_functions.py
-            ${CMAKE_CURRENT_SOURCE_DIR}/..)
+        COMMAND ${CMAKE_COMMAND}
+            "-DJH_ROOT=${CMAKE_SOURCE_DIR}"
+            "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/ram_functions"
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/test_ram_functions.cmake)
+    add_executable(rp_ram_binutils fixtures/memory/rp_ram_binutils.c)
+    jh_enable_host_warnings(rp_ram_binutils ERRORS)
     add_test(NAME test_check_rp_ram_paths
-        COMMAND ${Python3_EXECUTABLE}
-            ${CMAKE_CURRENT_SOURCE_DIR}/test_check_rp_ram_paths.py
-            ${CMAKE_CURRENT_SOURCE_DIR}/..)
+        COMMAND ${CMAKE_COMMAND}
+            "-DJH_ROOT=${CMAKE_SOURCE_DIR}"
+            "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/check_rp_ram_paths"
+            "-DBINUTILS=$<TARGET_FILE:rp_ram_binutils>"
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/test_check_rp_ram_paths.cmake)
 endif()
 option(JH_ENABLE_HARDWARE_FIXTURE_CHECKS
     "Register host-side checks of manually invoked hardware fixtures" OFF)
 add_test(NAME test_feature_registry
-    COMMAND ${Python3_EXECUTABLE}
-        ${CMAKE_CURRENT_SOURCE_DIR}/test_feature_registry.py
-        ${CMAKE_CURRENT_SOURCE_DIR}/..
-        --cc ${CMAKE_C_COMPILER}
-        --cmake ${CMAKE_COMMAND}
+    COMMAND ${CMAKE_COMMAND}
+        "-DJH_ROOT=${CMAKE_CURRENT_SOURCE_DIR}/.."
+        "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/feature_registry"
+        "-DJH_CC=${CMAKE_C_COMPILER}"
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/test_feature_registry_effective.cmake
 )
 add_test(NAME test_feature_registry_cmake
     COMMAND ${CMAKE_COMMAND}
@@ -1271,114 +1289,102 @@ if(NOT MSVC)
     )
 endif()
 add_test(NAME test_tooling_contract
-    COMMAND ${Python3_EXECUTABLE}
-        ${CMAKE_CURRENT_SOURCE_DIR}/test_tooling_contract.py
-        ${CMAKE_CURRENT_SOURCE_DIR}/..
+    COMMAND ${CMAKE_COMMAND}
+        "-DJH_ROOT=${CMAKE_CURRENT_SOURCE_DIR}/.."
+        "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/tooling-contract"
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/test_tooling_contract.cmake
 )
 add_test(NAME test_generated_artifacts
-    COMMAND ${Python3_EXECUTABLE}
-        ${CMAKE_CURRENT_SOURCE_DIR}/../scripts/sync_generated.py
-        --check
-)
-add_test(NAME test_vscode_native_workflow
-    COMMAND ${Python3_EXECUTABLE}
-        ${CMAKE_CURRENT_SOURCE_DIR}/test_vscode_native_workflow.py
-        ${CMAKE_CURRENT_SOURCE_DIR}/..
-)
-add_test(NAME test_vscode_native_upload
-    COMMAND ${Python3_EXECUTABLE}
-        ${CMAKE_CURRENT_SOURCE_DIR}/test_vscode_native_upload.py
-        ${CMAKE_CURRENT_SOURCE_DIR}/..
-)
-add_test(NAME test_vscode_platform_adapter
-    COMMAND ${Python3_EXECUTABLE}
-        ${CMAKE_CURRENT_SOURCE_DIR}/test_vscode_platform_adapter.py
-        ${CMAKE_CURRENT_SOURCE_DIR}/..
-)
-add_test(NAME test_vscode_windows_tooling
-    COMMAND ${Python3_EXECUTABLE}
-        ${CMAKE_CURRENT_SOURCE_DIR}/test_vscode_windows_tooling.py
-        ${CMAKE_CURRENT_SOURCE_DIR}/..
-)
-add_test(NAME test_vscode_windows_serial
-    COMMAND ${Python3_EXECUTABLE}
-        ${CMAKE_CURRENT_SOURCE_DIR}/test_vscode_windows_serial.py
-        ${CMAKE_CURRENT_SOURCE_DIR}/..
-)
-add_test(NAME test_vscode_windows_bootsel
-    COMMAND ${Python3_EXECUTABLE}
-        ${CMAKE_CURRENT_SOURCE_DIR}/test_vscode_windows_bootsel.py
-        ${CMAKE_CURRENT_SOURCE_DIR}/..
-)
-add_test(NAME test_vscode_build_environment
-    COMMAND ${Python3_EXECUTABLE}
-        ${CMAKE_CURRENT_SOURCE_DIR}/test_vscode_build_environment.py
-        ${CMAKE_CURRENT_SOURCE_DIR}/..
+    COMMAND ${CMAKE_COMMAND}
+        "-DJH_ROOT=${CMAKE_CURRENT_SOURCE_DIR}/.."
+        "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/generated_artifacts"
+        -DOP=generated -P ${CMAKE_CURRENT_SOURCE_DIR}/check_repository.cmake
 )
 add_test(NAME test_vscode_library_workspace
-    COMMAND ${Python3_EXECUTABLE}
-        ${CMAKE_CURRENT_SOURCE_DIR}/test_vscode_library_workspace.py
-        ${CMAKE_CURRENT_SOURCE_DIR}/..
+    COMMAND ${CMAKE_COMMAND}
+        "-DJH_ROOT=${CMAKE_CURRENT_SOURCE_DIR}/.."
+        "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/vscode_library_workspace"
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/test_vscode_library_workspace.cmake
 )
 add_test(NAME test_build_artifact_layout
-    COMMAND ${Python3_EXECUTABLE}
-        ${CMAKE_CURRENT_SOURCE_DIR}/test_build_artifact_layout.py
-        ${CMAKE_CURRENT_SOURCE_DIR}/..
+    COMMAND ${CMAKE_COMMAND}
+        "-DROOT=${CMAKE_CURRENT_SOURCE_DIR}/.."
+        "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/build_artifact_layout"
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/test_build_artifact_layout.cmake
 )
 add_test(NAME test_link_libraries
-    COMMAND ${Python3_EXECUTABLE}
-        ${CMAKE_CURRENT_SOURCE_DIR}/test_link_libraries.py
-        ${CMAKE_CURRENT_SOURCE_DIR}/..
+    COMMAND ${CMAKE_COMMAND}
+        "-DROOT=${CMAKE_CURRENT_SOURCE_DIR}/.."
+        "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/link_libraries"
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/test_link_libraries.cmake
 )
 add_test(NAME test_esp32_audio_backend
-    COMMAND ${Python3_EXECUTABLE}
-        ${CMAKE_CURRENT_SOURCE_DIR}/test_esp32_audio_backend.py
-        ${CMAKE_CURRENT_SOURCE_DIR}/..
+    COMMAND ${CMAKE_COMMAND}
+        "-DJH_ROOT=${CMAKE_SOURCE_DIR}"
+        "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/esp32_audio_backend"
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/test_esp32_audio_backend.cmake
 )
+include("${CMAKE_SOURCE_DIR}/cmake/jh_host_parsers.cmake")
+jh_add_libyaml()
+add_executable(ci_gate_workflow test_ci_gate_stages.c)
+target_compile_features(ci_gate_workflow PRIVATE c_std_11)
+target_link_libraries(ci_gate_workflow PRIVATE jh_libyaml)
+if(MSVC)
+    target_compile_definitions(ci_gate_workflow PRIVATE _CRT_SECURE_NO_WARNINGS)
+endif()
+jh_enable_host_warnings(ci_gate_workflow ERRORS)
 add_test(NAME test_ci_gate_stages
-    COMMAND ${Python3_EXECUTABLE}
-        ${CMAKE_CURRENT_SOURCE_DIR}/test_ci_gate_stages.py
-        ${CMAKE_CURRENT_SOURCE_DIR}/..
+    COMMAND ${CMAKE_COMMAND}
+        "-DROOT=${CMAKE_SOURCE_DIR}"
+        "-DCHECKER=$<TARGET_FILE:ci_gate_workflow>"
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/test_ci_gate_stages.cmake
 )
 add_test(NAME test_stm32_host_sanity_build
-    COMMAND ${Python3_EXECUTABLE}
-        ${CMAKE_CURRENT_SOURCE_DIR}/test_stm32_host_sanity_build.py
-        ${CMAKE_CURRENT_SOURCE_DIR}/..
+    COMMAND ${CMAKE_COMMAND}
+        "-DROOT=${CMAKE_CURRENT_SOURCE_DIR}/.."
+        "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/stm32_host_sanity"
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/test_stm32_host_sanity_build.cmake
 )
 add_test(NAME test_rp_sdk_support
-    COMMAND ${Python3_EXECUTABLE}
-        ${CMAKE_CURRENT_SOURCE_DIR}/test_rp_sdk_support.py
-        ${CMAKE_CURRENT_SOURCE_DIR}/..
+    COMMAND ${CMAKE_COMMAND}
+        "-DJH_ROOT=${CMAKE_CURRENT_SOURCE_DIR}/.."
+        "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/rp-sdk-support"
+        "-DHOST_CC=${CMAKE_C_COMPILER}"
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/test_rp_sdk_support.cmake
 )
 add_test(NAME test_component_management
-    COMMAND ${Python3_EXECUTABLE}
-        ${CMAKE_CURRENT_SOURCE_DIR}/test_component_management.py
-        ${CMAKE_CURRENT_SOURCE_DIR}/..
+    COMMAND ${CMAKE_COMMAND}
+        "-DJH_ROOT=${CMAKE_CURRENT_SOURCE_DIR}/.."
+        "-DJH_TEST_PYTHON=${Python3_EXECUTABLE}"
+        "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/component_management"
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/test_component_management.cmake
 )
 add_test(NAME test_source_assertions
-    COMMAND ${Python3_EXECUTABLE}
-        ${CMAKE_CURRENT_SOURCE_DIR}/test_source_assertions.py
+    COMMAND ${CMAKE_COMMAND} -P ${CMAKE_CURRENT_SOURCE_DIR}/test_source_assertions.cmake
 )
 add_test(NAME test_bluetooth_stage1
-    COMMAND ${Python3_EXECUTABLE}
-        ${CMAKE_CURRENT_SOURCE_DIR}/test_bluetooth_stage1.py
-        ${CMAKE_CURRENT_SOURCE_DIR}/..
+    COMMAND ${CMAKE_COMMAND}
+        "-DJH_ROOT=${CMAKE_SOURCE_DIR}"
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/test_bluetooth_stage1.cmake
 )
 add_test(NAME test_bluetooth_classic_hid
-    COMMAND ${Python3_EXECUTABLE}
-        ${CMAKE_CURRENT_SOURCE_DIR}/test_bluetooth_classic_hid.py
-        ${CMAKE_CURRENT_SOURCE_DIR}/..
+    COMMAND ${CMAKE_COMMAND}
+        "-DJH_ROOT=${CMAKE_SOURCE_DIR}"
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/test_bluetooth_classic_hid.cmake
 )
 if(JH_ENABLE_HARDWARE_FIXTURE_CHECKS)
     add_test(NAME test_bluetooth_classic_hci_trace
-        COMMAND ${Python3_EXECUTABLE}
-            ${CMAKE_CURRENT_SOURCE_DIR}/test_bluetooth_classic_hci_trace.py
-            ${CMAKE_CURRENT_SOURCE_DIR}/..
+        COMMAND ${CMAKE_COMMAND}
+            "-DJH_HAL_SOURCE=${CMAKE_CURRENT_SOURCE_DIR}/.."
+            "-DJH_WORK=${CMAKE_CURRENT_BINARY_DIR}/hci-trace"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/test_bluetooth_classic_hci_trace.cmake"
     )
     add_test(NAME test_hardware_fixture_files
-        COMMAND ${Python3_EXECUTABLE}
-            ${CMAKE_CURRENT_SOURCE_DIR}/test_hardware_fixture_files.py
-            ${CMAKE_CURRENT_SOURCE_DIR}/..
+        COMMAND ${CMAKE_COMMAND}
+            "-DJH_ROOT=${CMAKE_SOURCE_DIR}"
+            "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/hardware_fixture_files"
+            "-DJH_TEST_PYTHON=${Python3_EXECUTABLE}"
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/test_hardware_fixture_files.cmake
     )
 endif()
 add_test(NAME test_component_manager
@@ -1386,37 +1392,30 @@ add_test(NAME test_component_manager
         ${CMAKE_CURRENT_SOURCE_DIR}/test_component_manager.py
         ${CMAKE_CURRENT_SOURCE_DIR}/..
 )
-add_test(NAME test_esp_idf_phase0
-    COMMAND ${Python3_EXECUTABLE}
-        ${CMAKE_CURRENT_SOURCE_DIR}/test_esp_idf_phase0.py
-        ${CMAKE_CURRENT_SOURCE_DIR}/..
-)
+foreach(_jh_phase IN ITEMS test_esp_idf_phase0 test_esp32s3_phase2 test_esp32s3_phase3 test_esp_ci_contract)
+    add_test(NAME ${_jh_phase}
+        COMMAND ${CMAKE_COMMAND}
+            "-DJH_ROOT=${CMAKE_CURRENT_SOURCE_DIR}/.."
+            "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/${_jh_phase}"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/${_jh_phase}.cmake"
+    )
+endforeach()
 if(JH_ENABLE_HARDWARE_FIXTURE_CHECKS)
     add_test(NAME test_esp32s3_phase1
-        COMMAND ${Python3_EXECUTABLE}
-            ${CMAKE_CURRENT_SOURCE_DIR}/test_esp32s3_phase1.py
-            ${CMAKE_CURRENT_SOURCE_DIR}/..
+        COMMAND ${CMAKE_COMMAND}
+            "-DJH_ROOT=${CMAKE_CURRENT_SOURCE_DIR}/.."
+            "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/test_esp32s3_phase1"
+            "-DVERIFIER_PYTHON=${Python3_EXECUTABLE}"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/test_esp32s3_phase1.cmake"
     )
 endif()
-add_test(NAME test_esp32s3_phase2
-    COMMAND ${Python3_EXECUTABLE}
-        ${CMAKE_CURRENT_SOURCE_DIR}/test_esp32s3_phase2.py
-        ${CMAKE_CURRENT_SOURCE_DIR}/..
-)
-add_test(NAME test_esp32s3_phase3
-    COMMAND ${Python3_EXECUTABLE}
-        ${CMAKE_CURRENT_SOURCE_DIR}/test_esp32s3_phase3.py
-        ${CMAKE_CURRENT_SOURCE_DIR}/..
-)
-add_test(NAME test_esp_ci_contract
-    COMMAND ${Python3_EXECUTABLE}
-        ${CMAKE_CURRENT_SOURCE_DIR}/test_esp_ci_contract.py
-        ${CMAKE_CURRENT_SOURCE_DIR}/..
-)
+add_executable(test_cpd_scanner_fixture ../tools/jh/tests/cpd_scanner_fixture.c)
 add_test(NAME test_cpd_gate
-    COMMAND ${Python3_EXECUTABLE}
-        ${CMAKE_CURRENT_SOURCE_DIR}/test_cpd_gate.py
-        ${CMAKE_CURRENT_SOURCE_DIR}/..
+    COMMAND ${CMAKE_COMMAND}
+        "-DJH_ROOT=${CMAKE_CURRENT_SOURCE_DIR}/.."
+        "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/cpd_gate"
+        "-DJH_TEST_PMD=$<TARGET_FILE:test_cpd_scanner_fixture>"
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/test_cpd_gate.cmake
 )
 add_test(NAME test_serial_io
     COMMAND ${Python3_EXECUTABLE}
@@ -1425,14 +1424,26 @@ add_test(NAME test_serial_io
 )
 # Default checks never read tests/hardware; the case runs on throwaway trees.
 add_test(NAME test_hardware_isolation
-    COMMAND ${Python3_EXECUTABLE}
-        ${CMAKE_CURRENT_SOURCE_DIR}/test_hardware_isolation.py
-        ${CMAKE_CURRENT_SOURCE_DIR}/..
+    COMMAND ${CMAKE_COMMAND}
+        "-DROOT=${CMAKE_CURRENT_SOURCE_DIR}/.."
+        "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/hardware_isolation"
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/test_hardware_isolation.cmake
 )
+add_executable(test_vulnerability_log test_vulnerability_log.c)
+target_link_libraries(test_vulnerability_log PRIVATE jh_tomlc17)
+target_compile_features(test_vulnerability_log PRIVATE c_std_11)
+jh_enable_host_warnings(test_vulnerability_log ERRORS)
+if(MSVC)
+    target_compile_definitions(test_vulnerability_log PRIVATE _CRT_SECURE_NO_WARNINGS)
+endif()
 add_test(NAME test_check_vulnerabilities
-    COMMAND ${Python3_EXECUTABLE}
-        ${CMAKE_CURRENT_SOURCE_DIR}/test_check_vulnerabilities.py
-        ${CMAKE_CURRENT_SOURCE_DIR}/..
+    COMMAND ${CMAKE_COMMAND}
+        "-DJH_ROOT=${CMAKE_CURRENT_SOURCE_DIR}/.."
+        "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/check_vulnerabilities"
+        "-DPYTHON=${Python3_EXECUTABLE}"
+        "-DJH_TRIAGE_EXECUTABLE=$<TARGET_FILE:jh_triage>"
+        "-DLOG_CHECK=$<TARGET_FILE:test_vulnerability_log>"
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/test_check_vulnerabilities.cmake
 )
 add_test(NAME test_clock_registry
     COMMAND ${CMAKE_COMMAND}
@@ -1441,40 +1452,52 @@ add_test(NAME test_clock_registry
         -P ${CMAKE_CURRENT_SOURCE_DIR}/test_clock_registry.cmake
 )
 add_test(NAME test_hardware_data
-    COMMAND ${Python3_EXECUTABLE}
-        ${CMAKE_CURRENT_SOURCE_DIR}/test_hardware_data.py
-        ${CMAKE_CURRENT_SOURCE_DIR}/..
+    COMMAND ${CMAKE_COMMAND}
+        "-DROOT=${CMAKE_CURRENT_SOURCE_DIR}/.."
+        "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/hardware_data"
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/test_hardware_data.cmake
 )
 add_test(NAME test_hardware_config
-    COMMAND ${Python3_EXECUTABLE}
-        ${CMAKE_CURRENT_SOURCE_DIR}/test_hardware_config.py
-        ${CMAKE_CURRENT_SOURCE_DIR}/..
+    COMMAND ${CMAKE_COMMAND}
+        "-DROOT=${CMAKE_CURRENT_SOURCE_DIR}/.."
+        "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/hardware_config"
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/test_hardware_config.cmake
 )
+set_tests_properties(test_hardware_config PROPERTIES SKIP_REGULAR_EXPRESSION "Skipping compiler probes:")
 add_test(NAME test_hardware_package
-    COMMAND ${Python3_EXECUTABLE}
-        ${CMAKE_CURRENT_SOURCE_DIR}/test_hardware_package.py
-        ${CMAKE_CURRENT_SOURCE_DIR}/..
+    COMMAND ${CMAKE_COMMAND}
+        "-DROOT=${CMAKE_CURRENT_SOURCE_DIR}/.."
+        "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/hardware_package"
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/test_hardware_package.cmake
 )
+set_tests_properties(test_hardware_package PROPERTIES SKIP_REGULAR_EXPRESSION "Skipping hardware package:")
 add_test(NAME test_hardware_build
-    COMMAND ${Python3_EXECUTABLE}
-        ${CMAKE_CURRENT_SOURCE_DIR}/test_hardware_build.py
-        ${CMAKE_CURRENT_SOURCE_DIR}/..
+    COMMAND ${CMAKE_COMMAND}
+        "-DROOT=${CMAKE_CURRENT_SOURCE_DIR}/.."
+        "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/firmware"
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/test_hardware_build.cmake
 )
+set_tests_properties(test_hardware_build PROPERTIES SKIP_REGULAR_EXPRESSION "Skipping firmware build:")
 add_test(NAME test_layout_check_headers
-    COMMAND ${Python3_EXECUTABLE}
-        ${CMAKE_CURRENT_SOURCE_DIR}/test_layout_check_headers.py
-        ${CMAKE_CURRENT_SOURCE_DIR}/..
+    COMMAND ${CMAKE_COMMAND}
+        "-DROOT=${CMAKE_CURRENT_SOURCE_DIR}/.."
+        "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/layout_check_headers"
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/test_layout_check_headers.cmake
 )
 add_test(NAME test_device_tree_tools
-    COMMAND ${Python3_EXECUTABLE}
-        ${CMAKE_CURRENT_SOURCE_DIR}/test_device_tree_tools.py
-        ${CMAKE_CURRENT_SOURCE_DIR}/..
+    COMMAND ${CMAKE_COMMAND}
+        "-DROOT=${CMAKE_CURRENT_SOURCE_DIR}/.."
+        "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/device_tree_tools"
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/test_device_tree_tools.cmake
 )
 add_test(NAME test_device_tree_matrix_build
-    COMMAND ${Python3_EXECUTABLE}
-        ${CMAKE_CURRENT_SOURCE_DIR}/test_device_tree_matrix_build.py
-        ${CMAKE_CURRENT_SOURCE_DIR}/..
+    COMMAND ${CMAKE_COMMAND}
+        "-DROOT=${CMAKE_CURRENT_SOURCE_DIR}/.."
+        "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/device_tree_matrix_build"
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/test_device_tree_matrix_build.cmake
 )
+set_tests_properties(test_device_tree_matrix_build PROPERTIES
+    SKIP_REGULAR_EXPRESSION "Skipping matrix compilation:")
 # String and float/double literals of jb_c_literal built as C and C++
 # with the host warning policy as errors (GCC, Clang and MSVC alike); each
 # program checks the bytes and bit patterns its literals hold.
@@ -1659,9 +1682,11 @@ jh_freertos_config_probe(rp ${CMAKE_SOURCE_DIR}/src/hal/impl/rp2040/freertos
     PROBE_CORE_COUNT=1)
 jh_freertos_config_probe(stm32 ${CMAKE_SOURCE_DIR}/src/hal/impl/stm32g474/freertos)
 add_test(NAME test_install_host_tools
-    COMMAND ${Python3_EXECUTABLE}
-        ${CMAKE_CURRENT_SOURCE_DIR}/test_install_host_tools.py
-        ${CMAKE_CURRENT_SOURCE_DIR}/..
+    COMMAND ${CMAKE_COMMAND}
+        "-DJH_ROOT=${CMAKE_SOURCE_DIR}"
+        "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/install host tools"
+        "-DPYTHON=${Python3_EXECUTABLE}"
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/test_install_host_tools.cmake
 )
 if(UNIX)
     add_test(NAME test_update_components
@@ -1679,25 +1704,29 @@ add_test(NAME test_board_registry
         -P ${CMAKE_CURRENT_SOURCE_DIR}/test_board_registry.cmake
 )
 add_test(NAME test_documentation_links
-    COMMAND ${Python3_EXECUTABLE}
-        ${CMAKE_CURRENT_SOURCE_DIR}/../scripts/check_documentation_links.py
-        ${CMAKE_CURRENT_SOURCE_DIR}/..
+    COMMAND ${CMAKE_COMMAND}
+        "-DJH_ROOT=${CMAKE_CURRENT_SOURCE_DIR}/.."
+        "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/documentation_links"
+        -DOP=links -P ${CMAKE_CURRENT_SOURCE_DIR}/check_repository.cmake
 )
 # Files Git ignores (a local NOW.md) are left out; runs on throwaway trees.
 add_test(NAME test_documentation_link_scope
-    COMMAND ${Python3_EXECUTABLE}
-        ${CMAKE_CURRENT_SOURCE_DIR}/test_documentation_link_scope.py
-        ${CMAKE_CURRENT_SOURCE_DIR}/..
+    COMMAND ${CMAKE_COMMAND}
+        "-DJH_ROOT=${CMAKE_CURRENT_SOURCE_DIR}/.."
+        "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/documentation_link_scope"
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/test_documentation_link_scope.cmake
 )
 add_test(NAME test_documentation_i18n_parity
-    COMMAND ${Python3_EXECUTABLE}
-        ${CMAKE_CURRENT_SOURCE_DIR}/../scripts/check_documentation_i18n_parity.py
-        ${CMAKE_CURRENT_SOURCE_DIR}/..
+    COMMAND ${CMAKE_COMMAND}
+        "-DJH_ROOT=${CMAKE_CURRENT_SOURCE_DIR}/.."
+        "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/documentation_i18n_parity"
+        -DOP=parity -P ${CMAKE_CURRENT_SOURCE_DIR}/check_repository.cmake
 )
 add_test(NAME test_sbom_inventory
-    COMMAND ${Python3_EXECUTABLE}
-        ${CMAKE_CURRENT_SOURCE_DIR}/test_sbom_inventory.py
-        ${CMAKE_CURRENT_SOURCE_DIR}/..
+    COMMAND ${CMAKE_COMMAND}
+        "-DJH_ROOT=${CMAKE_CURRENT_SOURCE_DIR}/.."
+        "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/sbom_inventory"
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/test_sbom_inventory.cmake
 )
 
 add_executable(test_hal_board_runtime

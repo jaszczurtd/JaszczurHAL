@@ -54,25 +54,25 @@ For RP and STM32, set `toolchain: "cmake"` and point `cmake.sourceDir` to the HA
 Generate a working standalone project with:
 
 ```bash
-JaszczurHAL/vscode/tools/create-vscode-example.py \
+JaszczurHAL/scripts/jh ide create-example --root JaszczurHAL \
   --output my-device --target rp2040 --board pico
 ```
 
 Generated `tasks.json` provides GUI and terminal board selection, OTA discovery and upload, and `Project: Sync board picker`. The synchronization task runs on `folderOpen`, reads the current board registry, and updates the version-controlled GUI choices only when needed. It also creates or repairs RP2040, RP2350 ARM, and STM32G474/ST-Link debugger profiles in `launch.json`, using the manifest's ELF file and preserving user-added configurations. VS Code requires a trusted workspace and may request one-time approval for automatic tasks.
 
-The terminal task `Project: Select board` reads the registry each time it runs. Generated tasks use `jaszczurhal.vscodeEntry` on Unix and the `jaszczurhal.vscodeEntryWindows` override on Windows. These settings select the adjacent `jh-vscode` and `jh-vscode.cmd` launchers, which run the same Python code.
+The terminal task `Project: Select board` reads the registry each time it runs. Generated tasks use `jaszczurhal.vscodeEntry` on Unix and the `jaszczurhal.vscodeEntryWindows` override on Windows. These settings select the adjacent `jh-vscode` and `jh-vscode.cmd` launchers, which start the same native `jh vscode` command.
 
 To check or regenerate version-controlled generated files, including shared configuration snippets and the generated VS Code files of the examples, run:
 
 ```bash
-python3 scripts/sync_generated.py --check
-python3 scripts/sync_generated.py --write
+scripts/jh generate all --root . --check
+scripts/jh generate all --root . --write
 ```
 
 Recommended extensions can be checked without changing the VS Code profile:
 
 ```bash
-python3 vscode/tools/manage_vscode_extensions.py
+scripts/jh ide extensions --root .
 ```
 
 Passing `--install` requests confirmation before installing missing entries.
@@ -187,7 +187,7 @@ Settings are then merged in this order. Later values override earlier ones:
 5. action-specific options such as `--port`, `--host`, `--verbose`, and
    `--allow-unverified-port`.
 
-`.vscode/settings.json` contains editor paths and display preferences. Store project identity, build directories, extra source paths, target profiles, artifacts, and OTA settings in the manifest, and the HAL configuration in `hal_project_config.h`. Standalone projects created by `create-vscode-example.py` also copy the initial shared build settings to `cmake.configureSettings`, allowing CMake Tools to configure the project without calling `jh-vscode`.
+`.vscode/settings.json` contains editor paths and display preferences. Store project identity, build directories, extra source paths, target profiles, artifacts, and OTA settings in the manifest, and the HAL configuration in `hal_project_config.h`. Standalone projects created by `jh ide create-example` also copy the initial shared build settings to `cmake.configureSettings`, allowing CMake Tools to configure the project without calling `jh-vscode`.
 
 Before diagnosing a build or upload problem, inspect the complete configuration after all settings have been merged:
 
@@ -389,7 +389,7 @@ Rules that depend on configuration parameters, the build provider, board capabil
 
 `hal_project_config.h` is read before target auto-detection and before derived target and board macros exist. Keep it macro-only: it may directly define `HAL_TARGET_*`, `HAL_BOARD_PROFILE_*`, `HAL_ENABLE_*`, and tuning parameters. Do not include JaszczurHAL headers or condition its contents on `HAL_TARGET_IS_*` / `HAL_BOARD_IS_*`.
 
-Every tool reads the header through the jh host CLI, which evaluates it the way the C preprocessor does for the selected target and variant: CMake calls `jh config cmake` directly, and the Python tools use `jh config build` through the `scripts/project_config.py` adapter. `runmefirst`, `jh-vscode` and the examples dispatcher prepare that tool; a configure only verifies it. Conditions may use the target selector (`HAL_TARGET_RP2040`, `HAL_TARGET_STM32G474`, and so on), the variant definitions, `defined()`, integer expressions, and the header's own macros. A quoted `#include "..."` resolves relative to the including file. When a HAL feature, or a value the build reads such as a stack or flash reservation size, depends on an identifier the build never passes to the compiler, also through a local alias, the build and the feature lint stop with `[JH-CFG-SCOPE]`. The same applies when such a value is computed from a name the header does not define, for example `(PICO_FLASH_SIZE_BYTES / 256)`: only the compiler knows that value, so write the number in the header.
+The host tool `jh` evaluates the header for the selected target and variant. CMake calls `jh config cmake` directly. To inspect the same configuration, use `jh config build`. `runmefirst`, `jh-vscode` and the example build commands prepare `jh`. CMake verifies it at configure time. Conditions may use the target selector (`HAL_TARGET_RP2040`, `HAL_TARGET_STM32G474`, and so on), the variant definitions, `defined()`, integer expressions, and the header's own macros. A quoted `#include "..."` resolves relative to the including file. When a HAL feature, or a value the build reads such as a stack or flash reservation size, depends on an identifier the build never passes to the compiler, also through a local alias, the build and the feature lint stop with `[JH-CFG-SCOPE]`. The same applies when such a value is computed from a name the header does not define, for example `(PICO_FLASH_SIZE_BYTES / 256)`: only the compiler knows that value, so write the number in the header.
 
 The reader uses signed 64-bit integer arithmetic with range checks: a
 computed condition outside that range stops with `[JH-CFG-SCOPE]` instead of

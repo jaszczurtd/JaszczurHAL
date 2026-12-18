@@ -125,9 +125,8 @@ provider, capability, and tunable checks also remain there.
 Validate feature inputs strictly before a release build:
 
 ```bash
-python3 scripts/generate_hal_features.py --lint --input-root .
-python3 scripts/generate_hal_features.py \
-  --lint --effective --input-root . \
+scripts/jh feature lint --root . --input-root .
+scripts/jh feature lint --root . --effective --input-root . \
   --resolution-output .build/effective-feature-resolution.json
 ```
 
@@ -527,7 +526,7 @@ stay in:
 A profile can also come from a configuration directory with
 `device_tree.json`: `Library: Select device tree configuration` asks for the
 directory and lists its assemblies with their variants, and
-`python3 scripts/vscode_library_workspace.py select --config-dir <dir>
+`scripts/jh ide library --root . --action select --config-dir <dir>
 --assembly <key> [--variant <id>]` does the same from a terminal. The state
 then keeps only the directory, assembly and variant; target and board come
 from the assembly. Such a profile builds and installs into
@@ -545,8 +544,8 @@ it no longer resolves.
 Version-controlled `.vscode` files in the repository root are generated from the board registry. After changing the registry or tasks, check or regenerate the generated files:
 
 ```bash
-python3 scripts/sync_generated.py --check
-python3 scripts/sync_generated.py --write
+scripts/jh generate all --root . --check
+scripts/jh generate all --root . --write
 ```
 
 Upload, serial-monitor, and debug-probe shortcuts remain firmware-only and are
@@ -557,7 +556,7 @@ intentionally undefined when the repository root is open.
 Create a project, inspect its configuration, and build it with:
 
 ```bash
-./vscode/tools/create-vscode-example.py --output /path/to/project
+./scripts/jh ide create-example --root . --output /path/to/project
 ./vscode/entry/jh-vscode config-dump --project /path/to/project
 ./vscode/entry/jh-vscode build --project /path/to/project
 ```

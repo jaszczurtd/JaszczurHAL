@@ -164,12 +164,12 @@ static bool decode_base64_jpeg_rgb565(const char *jpeg_base64,
 
 ## Preparing a Base64 JPEG asset
 
-`scripts/image_to_base64.py` converts a JPEG file to a C string declaration. Embed it in firmware and decode it with `HAL_ENABLE_JPEG_AS_BASE64` enabled.
+`scripts/jh artifact image-base64` converts a JPEG file to a C string declaration. Embed it in firmware and decode it with `HAL_ENABLE_JPEG_AS_BASE64` enabled.
 
 Print the C declaration to the console:
 
 ```bash
-./scripts/image_to_base64.py icon.jpg
+./scripts/jh artifact image-base64 --file icon.jpg
 ```
 
 Default output:
@@ -182,14 +182,13 @@ static const char image[] =
 Write the declaration to a file:
 
 ```bash
-./scripts/image_to_base64.py icon.jpg --output icon_base64.txt
+./scripts/jh artifact image-base64 --file icon.jpg --output icon_base64.txt
 ```
 
-`--otput` is accepted as a compatibility alias for the same option. Use
-`--name` to choose the C variable name:
+Use `--name` to choose the C variable name:
 
 ```bash
-./scripts/image_to_base64.py icon.jpg --name kBase64JpegImage
+./scripts/jh artifact image-base64 --file icon.jpg --name kBase64JpegImage
 ```
 
 <a id="example-base64-jpeg-to-ili9341"></a>

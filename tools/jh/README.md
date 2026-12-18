@@ -10,7 +10,7 @@ the catalogue of HAL component types and writes or checks the generated
 header of their defaults, and `jh generate features` does the same for the
 header and CMake data of the HAL feature registry. `jh generate boards`
 writes or checks the board files the repository keeps.
-`scripts/sync_generated.py`, and through it the pre-commit hook and the gate,
+`scripts/jh generate all --root .`, and through it the pre-commit hook and the gate,
 run these generators through the launcher described below. `jh config inspect` evaluates a project's `hal_project_config.h` as the
 build reads it. `jh feature list` and `jh feature resolve` give the feature
 registry and the features one build requests, resolved; `jh feature lint`
@@ -50,9 +50,9 @@ serial monitor of the VS Code tasks; see
 Prepare the pinned host dependencies explicitly before configuring:
 
 ```sh
-python3 scripts/component_manager.py component jhbase
-python3 scripts/component_manager.py component utf8proc
-python3 scripts/component_manager.py component pcre2
+cmake -P scripts/jh_components.cmake -- component jhbase
+cmake -P scripts/jh_components.cmake -- component utf8proc
+cmake -P scripts/jh_components.cmake -- component pcre2
 ```
 
 The build also needs utf8proc, pinned by jhbase and prepared separately in
@@ -185,8 +185,8 @@ be an object. Numbers keep their original tokens. Unlike Python, it rejects a
 containers, 100000 members each) and accepts an integer longer than the 4300
 digits `int()` of Python 3.11+ allows. No `jh` command exposes it yet. The
 `jh_settings` test checks the reader itself; `jh_settings_compat` compares it
-with `load_json_file` on the `.vscode` files of the checkout outside
-`tests/hardware` and on edge cases.
+with the CMake JSON reader on checkout files under `.vscode` outside
+`tests/hardware` and checks explicit expectations for edge cases.
 
 
 `jh repository files --root <checkout> --git <absolute-executable>` runs Git
@@ -265,8 +265,7 @@ Other holders are never stopped. Linux finds the holders with `fuser` and
 `lsof`; on Windows only the PID of a verified marker is known.
 
 While a port is open, the monitor keeps an ownership marker with its PID and
-process start identity below `jaszczurhal-monitor` in the temporary directory,
-in the format of `vscode/runtime/monitor/ownership.py`. `jh-vscode upload`
+process start identity below `jaszczurhal-monitor` in the temporary directory. `jh-vscode upload`
 uses the marker to ask the monitor to release the port. On Linux SIGUSR1 has
 the same effect. The monitor reconnects when the uploader removes
 `.vscode/.jh-upload-in-progress`. If the uploader exits unexpectedly, the
@@ -539,16 +538,15 @@ and the gate do not access devices or hardware-test artifacts.
 
 ## Project configuration
 
-`jh config inspect` evaluates a project's `hal_project_config.h` the way
-`scripts/project_config.py` does. `--header <path>` names the header; a
+`jh config inspect` evaluates the project's `hal_project_config.h`.
+`--header <path>` names the header. A
 missing file is an empty configuration. Each `--define NAME[=VALUE]`
 predefines a macro, in order, as `-D` does. `--preinclude <path>` reads a
 header first, the way a device tree build reads its generated `jh_hardware.h`.
-The reader covers the same part of the preprocessor: object-like and
+The reader handles object-like and
 function-like `#define`, `#undef`, the `#if` family with `defined` and integer
 expressions, quoted `#include` relative to the including file, `#pragma once`
-and `#error`; `#warning` and `#line` are ignored. `scripts/project_config.py`
-adapts this result for the remaining Python tools. The `jh_config` test checks
+and `#error`. It ignores `#warning` and `#line`. The `jh_config` test checks
 the reader in-process; `jh_config_preprocessor` compares it with the
 preprocessor of a GCC or Clang compiler, also on every `hal_project_config.h`
 of the checkout outside `tests/hardware`.
@@ -598,16 +596,14 @@ an included header triggers reconfigure.
 with `--json`, without writing a CMake file or resolving feature requests.
 The result contains `config` (the `config.inspect` model), `variant`,
 `definitions`, `definitionSources`, `requestedFeatures` and `featureRequests`
-(symbol, optional value and source for each request). The Python
-adapter uses this command; its explicit `--selector` and repeated
-`--required-feature` preserve target facts supplied by an importer instead
-of loading them from `--root`. A header `#error` rejects a build and sets
+(symbol, optional value and source for each request). You can supply target
+facts with `--selector` and repeated `--required-feature` options. Otherwise,
+`jh` reads them from `--root`. A header `#error` rejects a build and sets
 `configurationRejected` in the JSON error. Other errors leave it false.
 Diagnostics use the usual `jh:` prefix and status suffix.
 
-The adapter supplies `--header` instead of `--config-dir` to retain the
-caller's relative path in diagnostics and definition sources. These two
-options cannot be combined.
+Use `--header` to keep a relative path in diagnostics and definition
+sources. You cannot combine it with `--config-dir`.
 
 Integer arithmetic is signed and 64-bit. A literal or a result outside that
 range in an operand a condition computes fails with `[JH-CFG-SCOPE] ... exceeds
@@ -638,11 +634,11 @@ feature registry: `config/features.schema.json` and every
 `config/features/*.json` fragment in name order, hidden names included.
 `--config-root` reads another configuration directory. Each file is read the
 way `json.loads` reads it: the last value of a repeated name, `NaN` and
-`Infinity` are accepted, comments are not. The command then applies the rules
-of `scripts/generate_hal_features.py`: exact fields, the symbol, domain and
-source path patterns, the managed dependencies the schema lists, relations to
+`Infinity` are accepted. It rejects comments. The command checks field
+sets, symbol, domain and source path patterns, the managed dependencies
+the schema lists, relations to
 known symbols, no `implies` cycle, symmetric conflicts and no conflict inside
-the closure of a symbol. Messages keep the wording of that script.
+the closure of a symbol.
 
 `--write` publishes `src/hal/generated/jh_hal_features.h` and
 `cmake/generated/jh_hal_features.cmake` with mode 0644 and leaves identical
@@ -705,12 +701,8 @@ symbol) and `findings`. Exit code 1 means findings, with `status:
 "HAL_ECONFIG"`; 2 an invalid registry, arguments or request file; 3 a request
 file that cannot be read.
 
-`scripts/generate_hal_features.py` gives its importers this model and these
-resolutions, each registry read once per process until its files change and
-each request list resolved once. Unlike that script, the commands list the
-features in name order, where Python kept fragment and document order, and
-quote a request source as given, where Python passed its part before the first
-colon through `pathlib.Path` (`./h.h` became `h.h`).
+The commands list features in name order and preserve request sources
+verbatim, including a leading `./` in a path.
 
 `jh feature lint` checks the feature requests of projects against the same
 registry. It reads every `hal_project_config.h` and
@@ -742,7 +734,6 @@ project manifests and settings without loading local board-selection state.
 `--resolution-output <path>` writes the deterministic configuration matrix,
 including requested/resolved features, provenance and its digest. With
 `--json`, `effectiveReport` and `effectiveFindings` carry these results.
-The Python lint adapter delegates the same operation to this command.
 
 `jh config manifest --file <path> [--label <text>]` reports the project
 configuration a manifest carries although it belongs in
@@ -756,11 +747,9 @@ dispatcher check manifests through it. With `--json` the result
 (`command: "config.manifest"`) has `file`, `label`, `exists` and `findings`;
 exit code 1 means findings.
 
-Unlike `generate_hal_features.py --lint`, the lint reports a header with
-invalid UTF-8 or an invalid octal literal as a finding where Python stopped
-with a traceback. A file that is not valid JSON, for the lint as for the
-registry, names the jhbase reason with its line and column where Python gave
-the reason of its `json` module.
+`jh feature lint` reports invalid UTF-8 and invalid octal literals in a
+header. For errors in JSON input, both the lint and the registry reader
+show the line, column and reason from jhbase.
 
 ## Board registry
 
@@ -770,12 +759,12 @@ the reason of its `json` module.
 `json.loads` reads it. Descriptors refer to registries below `--root`, which
 the command reads too: the component registry
 `config/tooling/board_components.json`, the feature registry and the clock
-schemas. It applies the rules `scripts/generate_board_config.py` applied:
-exact fields, IDs and macros, capability bits, pin sets, devices with their
+schemas. It checks exact fields, IDs and macros, capability bits, pin sets,
+devices with their
 roles and buses, CAN channels, components, USB identities, pin reservations,
 clock inputs and sources, unique board IDs, profile IDs and selectors, and a
-compatible default and source fallback board for every target. Messages keep
-the wording of that script, `<file>: <JSON path>: got <value>; expected
+compatible default and source fallback board for every target. Diagnostics
+use the format `<file>: <JSON path>: got <value>; expected
 <rule>`. On success the command prints `validated <n> targets and <m>
 boards`; with `--json` the result (`command: "board.validate"`) has
 `boardsRoot`, `targets` and `boards` with the two counts.
@@ -858,17 +847,12 @@ drift, 2 for an invalid registry, a registry file or `--file` they cannot
 read, an unknown target or board, a rejected request or an output file they
 cannot write, 3 when `board config` cannot resolve or create the output
 directory or remove an older `jh_board_registry.h` from it, and 4 when memory
-runs out. `scripts/generate_board_config.py` gives its importers this model,
-the registry from `load_registry()` and the `COMPONENT_REGISTRY` and
-`CAN_CONTROLLERS` tables, each registry read once per process until its files
-change, and the files of one build from `jh board config`.
+runs out.
 
-The files keep the bytes `generate_board_config.py` wrote, except for the
-generator named in their first comment. `generation.d` lists the JSON inputs
-and the given extra inputs but no Python modules: CMake records the `jh`
-executable and its sources itself.
+`generation.d` lists the JSON files and any extra inputs. CMake records the
+`jh` executable and its sources separately.
 
-Unlike that script, the commands accept in an integer field only a number
+The commands accept in an integer field only a number
 written without a fraction or exponent and within the signed 64-bit range.
 They reject `true` and `false`, for example in a capability `bit`, where
 Python took them as 1 and 0; the schema validator rejects them too. They also
@@ -1447,13 +1431,19 @@ in order and record durations.
 
 ## Native host-tool installer
 
-The launcher enables `jh components ensure` by default.
-`JH_WITH_INSTALLER=OFF` selects the legacy installation scripts.
-This option requires a jhbase revision with external installer sources and
+The launcher enables `jh components ensure` by default. This command
+requires a jhbase revision with external installer sources and
 the shared tool recipes. The bootstrap prepares the pinned libarchive,
 zlib and curl checkouts outside jhbase. To prepare them separately, run
 `cmake -P cmake/jh_install_dependencies.cmake`. On Linux, install the OpenSSL
 development package (`libssl-dev` on Debian and Ubuntu).
+
+With `JH_WITH_INSTALLER=OFF`, `jh components source` still prepares Git
+checkouts and `jh esp setup` handles ESP-IDF. On Linux, CMake also manages
+private cppcheck and picotool builds. `jh components check-manifest` verifies
+the files and links in an existing legacy tool archive installation. The
+legacy installer still uses Python to download and extract those archives,
+for older Windows installations and when a native CLI is unavailable.
 
 `jh components ensure --root <path> --name <component>` installs or checks
 cppcheck, PMD, the RISC-V or Xtensa toolchain, the minimum CMake, or ccache.
@@ -1473,6 +1463,41 @@ On Linux, `--name picotool` builds the version from the HAL pin into
 `.build/tools/picotool` and verifies the commands provided by the available
 USB and signing dependencies. Prepare the Pico SDK first. Use `--sdk-dir`
 to select its checkout explicitly.
+
+For a caller-managed Pico SDK, ESP-IDF or FreeRTOS kernel checkout,
+`--init-submodules` permits initializing missing submodules. Normal verification remains read-only.
+
+## Repository generation and checks
+
+After a registry change run `scripts/jh generate all --root . --write`.
+Use `--check` to detect stale files. `generate workspace` and `generate examples`
+address the root project and examples separately. Run `scripts/jh docs links --root .`
+for local links and `scripts/jh docs parity --root .` for EN/PL consistency.
+Both checks skip `tests/hardware` unless given `--include-hardware-fixtures`.
+
+`jh ide library --root . --action select --selection rp2040:pico` saves the library
+profile. `--action config-dump` shows its paths. The `build`, `refresh-intellisense`,
+`clean` and `install` actions also accept `--config-dir` with optional `--assembly`
+and `--variant`.
+
+`jh ide vscode sync` and `check` accept an optional `--file <path>`.
+For a consumer project the JSON file `{"schemaVersion":1}` enables generation
+of `keybindings.reference.json` and removes a local `jaszczurhal.uploadPort`
+from tracked settings on sync. To add a `task`, set `after` to the label of the
+preceding task. An optional `binding` must have `args` equal to `task.label`.
+
+`jh compiler-cache --root . --name <label>` prints Bash assignments or, with
+`--json`, the `unset` list and `environment` object. `jh example build --compiler-cache`
+enables ccache and reports cache statistics.
+
+`jh tidy files --root . --build-dir <path> --profile host|stm32` reads
+`compile_commands.json` and lists the source files for clang-tidy. Use
+`--output <path>` to write the filtered compilation database.
+
+`jh ram check --file <ELF> --nm <path> --objdump <path>` checks the RP
+functions that must run from RAM. It follows branches with known targets.
+The default `--atomic-helpers none` rejects atomic helpers in flash. Use
+`wide` or `all` only for targets that allow those helpers.
 
 ## Memory checks
 

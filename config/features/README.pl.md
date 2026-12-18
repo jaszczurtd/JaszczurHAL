@@ -7,13 +7,13 @@ zależności.
 Po zmianie fragmentu uruchom generator:
 
 ```bash
-python3 scripts/sync_generated.py --write
+scripts/jh generate all --root . --write
 ```
 
 Wygenerowane artefakty C i CMake są przechowywane w repozytorium, dzięki czemu
 zainstalowane pakiety i buildy korzystające bezpośrednio z kompilatora nie
 wymagają Pythona. CI sprawdza je przez
-`python3 scripts/sync_generated.py --check`.
+`scripts/jh generate all --root . --check`.
 
 W produkcyjnych buildach C/C++ plik `src/hal/generated/jh_hal_features.h` jest
 dołączany przez `hal_config.h`.
@@ -54,7 +54,7 @@ Dane wejściowe projektu korzystającego z HAL można sprawdzić niezależnie od
 mechanizmu wyznaczającego konfigurację buildu:
 
 ```bash
-python3 scripts/generate_hal_features.py --lint --input-root .
+scripts/jh feature lint --root . --input-root .
 ```
 
 Kontrola bezpośrednich definicji przyjmuje zapis oparty na samej obecności
@@ -66,14 +66,13 @@ którego nie potrafi przetworzyć mechanizm odczytu konfiguracji projektu, takż
 jest zgłaszany. Manifest zawierający konfigurację projektu jest zgłaszany
 z diagnostyką `[JH-CFG-MANIFEST]`.
 
-Kontrola konfiguracji wynikowej przetwarza przez `jh-vscode` każdą platformę
+Kontrola konfiguracji wynikowej sprawdza każdą platformę
 i każdy wariant, dla których projekt się kompiluje. Ignoruje lokalny stan
 płytki zapisany w plikach pomijanych przez Git i zapisuje deterministyczne dane
 o funkcjach żądanych i wynikowych, ich skrót oraz pochodzenie:
 
 ```bash
-python3 scripts/generate_hal_features.py \
-  --lint --effective --input-root . \
+scripts/jh feature lint --root . --effective --input-root . \
   --resolution-output .build/effective-feature-resolution.json
 ```
 

@@ -1,0 +1,178 @@
+{
+  "configDirInput": {
+    "id": "libraryConfigDir",
+    "description": "Configuration directory with device_tree.json and hal_project_config.h",
+    "type": "promptString"
+  },
+  "presentation": {
+    "echo": true,
+    "reveal": "always",
+    "focus": false,
+    "panel": "shared",
+    "showReuseMessage": false,
+    "clear": true
+  },
+  "tasks": [
+    {
+      "label": "Project: Build",
+      "detail": "Ctrl+Shift+1 - build the active linkable JaszczurHAL library",
+      "args": [
+        "build"
+      ],
+      "problemMatcher": "$gcc",
+      "group": {
+        "kind": "build",
+        "isDefault": true
+      }
+    },
+    {
+      "label": "Project: Refresh IntelliSense",
+      "detail": "Ctrl+Shift+6 - build the active profile and select its compile database",
+      "args": [
+        "refresh-intellisense"
+      ],
+      "problemMatcher": "$gcc"
+    },
+    {
+      "label": "Project: Clean",
+      "detail": "Ctrl+Shift+7 - remove only the active library build and install trees",
+      "args": [
+        "clean"
+      ],
+      "problemMatcher": []
+    },
+    {
+      "label": "Project: Install library",
+      "detail": "Ctrl+Shift+0 - install the active archive, headers, and link contract",
+      "args": [
+        "install"
+      ],
+      "problemMatcher": "$gcc"
+    },
+    {
+      "label": "Project: Select board (GUI)",
+      "detail": "Ctrl+Shift+Alt+1 - select the active library target and board",
+      "args": [
+        "select",
+        "--selection",
+        "${input:libraryBoardSelection}"
+      ],
+      "problemMatcher": []
+    },
+    {
+      "label": "Project: Select board",
+      "detail": "Ctrl+Shift+Alt+2 - select the active library target and board in the terminal",
+      "args": [
+        "select",
+        "--interactive"
+      ],
+      "problemMatcher": []
+    },
+    {
+      "label": "Library: Select device tree configuration",
+      "detail": "Select an assembly and variant of a configuration directory with device_tree.json",
+      "args": [
+        "select",
+        "--config-dir",
+        "${input:libraryConfigDir}",
+        "--interactive"
+      ],
+      "problemMatcher": []
+    },
+    {
+      "label": "Library: Show active profile",
+      "detail": "Print the active target, board, build paths, and install paths",
+      "args": [
+        "config-dump"
+      ],
+      "problemMatcher": []
+    }
+  ],
+  "installHooks": {
+    "label": "Install git hooks",
+    "type": "process",
+    "command": "${workspaceFolder}/scripts/jh",
+    "args": [
+      "repository",
+      "install-hooks",
+      "--root",
+      "${workspaceFolder}"
+    ],
+    "windows": {
+      "command": "powershell.exe",
+      "args": [
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        "${workspaceFolder}/scripts/jh.ps1",
+        "repository",
+        "install-hooks",
+        "--root",
+        "${workspaceFolder}"
+      ]
+    },
+    "presentation": {
+      "reveal": "silent",
+      "panel": "shared",
+      "close": true
+    },
+    "runOptions": {
+      "runOn": "folderOpen"
+    },
+    "problemMatcher": []
+  },
+  "settings": {
+    "C_Cpp.default.configurationProvider": "",
+    "C_Cpp.errorSquiggles": "enabled",
+    "cmake.configureOnOpen": false,
+    "cmake.buildDirectory": "${workspaceFolder}/.build/vscode",
+    "C_Cpp.files.exclude": {
+      "**/.build": true
+    },
+    "files.exclude": {
+      "**/.build": true
+    },
+    "search.exclude": {
+      "**/.build": true
+    }
+  },
+  "extensions": {
+    "recommendations": [
+      "ms-vscode.cpptools",
+      "ms-vscode.cmake-tools"
+    ]
+  },
+  "keybindings": [
+    {
+      "key": "ctrl+shift+1",
+      "command": "workbench.action.tasks.runTask",
+      "args": "Project: Build"
+    },
+    {
+      "key": "ctrl+shift+6",
+      "command": "workbench.action.tasks.runTask",
+      "args": "Project: Refresh IntelliSense"
+    },
+    {
+      "key": "ctrl+shift+7",
+      "command": "workbench.action.tasks.runTask",
+      "args": "Project: Clean"
+    },
+    {
+      "key": "ctrl+shift+0",
+      "command": "workbench.action.tasks.runTask",
+      "args": "Project: Install library"
+    },
+    {
+      "key": "ctrl+shift+alt+1",
+      "command": "workbench.action.tasks.runTask",
+      "args": "Project: Select board (GUI)"
+    },
+    {
+      "key": "ctrl+shift+alt+2",
+      "command": "workbench.action.tasks.runTask",
+      "args": "Project: Select board"
+    }
+  ]
+}

@@ -13,7 +13,7 @@ devices with their wiring, status LED and clock tree. Its
 `hal_project_config.h` declares the HAL features and the variants
 (`JH_PROJECT_VARIANTS`). Its hand-written `.vscode/jaszczurhal.project.json`
 holds the tooling metadata, such as the default `assembly`.
-`scripts/examples_dispatcher.py` generates the other VS Code files from these
+`scripts/jh generate examples --root . --write` generates the other VS Code files from these
 files and builds every assembly with each variant through `jh compile`.
 The rules are described in
 [Targets and variants](../doc/en/FwProjectWorkflow.md#targets-and-variants)
@@ -129,14 +129,14 @@ board profile, resource conflicts, or hardware requirements make a
 combined application impractical, and explain the constraint in this
 catalog. A new example is a directory under `examples/` with a hand-written
 `.vscode/jaszczurhal.project.json`, a `device_tree.json` with its assemblies
-and a `hal_project_config.h`. Run `scripts/examples_dispatcher.py generate`
+and a `hal_project_config.h`. Run `scripts/jh generate examples --root . --write`
 to write its other VS Code files.
 
 Add a variant to `JH_PROJECT_VARIANTS` only when the behavior cannot be
 selected while the program runs, and limit it to some targets with `#error`
 in the header. `scripts/jh example list --root .` shows the resulting
 configurations; after a change, update the full-matrix and gate
-configuration counts pinned in `tests/test_vscode_native_workflow.py`.
+configuration counts pinned in `tools/jh/tests/check_ide_workflow.cmake`.
 
 ## Build commands
 
@@ -151,7 +151,7 @@ scripts/jh example build --root . --target stm32g474 --jobs "$(nproc)"
 ```
 
 To use the ccache release pinned by jhbase from the command line, run
-`scripts/examples_dispatcher.py build --target rp2040 --compiler-cache`.
+`scripts/jh example build --root . --target rp2040 --compiler-cache`.
 Prepare ccache with `scripts/ensure_ccache.sh` or the component updater. The quality gate
 applies the same cache to all CMake builds: host tests and sanitizers, firmware,
 libraries, examples, and CMake builds started by tests. Clean configuration,
@@ -204,11 +204,11 @@ a manifest or a header:
 
 ```bash
 scripts/jh example list --root .
-scripts/examples_dispatcher.py generate
-scripts/examples_dispatcher.py check
+scripts/jh generate examples --root . --write
+scripts/jh generate examples --root . --check
 ```
 
-`python3 scripts/sync_generated.py --write` runs `generate` together with the
+`scripts/jh generate all --root . --write` runs `generate` together with the
 other repository generators.
 
 Everything of one assembly is stored in
@@ -294,7 +294,7 @@ see [Firmware Project Workflow](../doc/en/FwProjectWorkflow.md).
 The manifest is written by hand. `settings.json`, `tasks.json`,
 `launch.json`, `keybindings.reference.json`, and `extensions.json` are
 generated from the manifest, the header, and `device_tree.json` by
-`scripts/examples_dispatcher.py generate`. To keep a wording change in them,
+`scripts/jh generate examples --root . --write`. To keep a wording change in them,
 update the generator source; a hand edit is overwritten on the next refresh.
 
 The `01_core_runtime` variant `CAPTURE` has a separate entry point because it reserves a capture input and timer/DMA resources; the base diagnostic application needs none of them.

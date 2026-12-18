@@ -134,17 +134,12 @@ to the working tree and added to the commit; the hook names each of them, so
 review them in the commit. It blocks the commit instead when a generator fails,
 when the working copy of a refreshed file holds unstaged edits of its own, or
 when the commit names paths (`git commit <path>`), whose temporary index
-cannot take extra files. Then run `python3 scripts/sync_generated.py --write`,
+cannot take extra files. Then run `scripts/jh generate all --root . --write`,
 review and stage the changes, and retry. The device type defaults come from
 the jh host CLI, which the hook builds on first use from the staged content
 (CMake 3.22 or newer, Git and a host C11/C++17 compiler) into this checkout's
 `.build/host-tools`, taking the managed checkouts from this checkout; a later
 commit with the same tool inputs reuses it.
-
-For Python steps, the hook uses `JH_COMPONENT_PYTHON` or `JH_VSCODE_PYTHON`
-when set, in that order. On Windows it otherwise selects
-`.build/windows/venv/Scripts/python.exe` when present. The default in other
-environments is `python3`.
 
 **`runalltests.sh`** - Full validation gate
 ```bash
@@ -159,8 +154,8 @@ The stages below are the only list of checks. A local run executes all of
 them in order. The Linux CI jobs install their tools with the same script and
 run the same stages with `--stage`, each exactly once, and nothing else;
 only the example builds (`examples-<target>`) run locally alone.
-`tests/test_ci_gate_stages.py` fails when the workflow and the list drift
-apart. A local run therefore checks everything Linux CI checks on the same
+CTest runs `test_ci_gate_stages` to check the workflow against this list.
+A local run therefore checks everything Linux CI checks on the same
 commit. Add a new check to a stage, never to the workflow alone.
 
 `--commit [REV]` checks out `REV` (default `HEAD`) into
@@ -173,7 +168,7 @@ toolchain are installed there from their pinned archives, and cppcheck and
 picotool are built there. The checkout, its components and tools are kept for
 the next run, so only the first one copies, installs, and builds
 everything. Run it before a push. The gate only
-checks generated artifacts; `python3 scripts/sync_generated.py --write`
+checks generated artifacts; `scripts/jh generate all --root . --write`
 refreshes them.
 
 A run leaves its builds and logs in `.build/gate/` until the next full run

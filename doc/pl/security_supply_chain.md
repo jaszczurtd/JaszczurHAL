@@ -71,16 +71,16 @@ instalację, wycofywanie aktualizacji i odzyskiwanie opisano w dokumencie
 | `third_party/cyw43_driver_version.conf` | Wersja, na której przypięty jest dołączony import CYW43, razem z osobną wersją Pico SDK, z której pochodzą pliki shared-bus Bluetooth. |
 | `src/hal/network/cyw43/vendor/SHA256SUMS` | Manifest SHA-256 wszystkich dołączonych plików CYW43, pilnowany przez `test_cyw43_dependency_boundary`. |
 | `SECURITY.md` | Zasady zgłaszania, wstępnej oceny, klasyfikacji ważności i utrzymania. |
-| `scripts/jh sbom` | Natywny generator SBOM działający offline. `scripts/generate_sbom.py` udostępnia polecenie zgodności. |
-| `scripts/sync_generated.py` | Wspólny skrypt odświeżający wszystkie generowane artefakty przechowywane w repozytorium, w tym SBOM, i weryfikujący je w trybie tylko do odczytu. |
+| `scripts/jh sbom` | Natywny generator SBOM działający offline. |
+| `scripts/jh generate all --root .` | Wspólny skrypt odświeżający wszystkie generowane artefakty przechowywane w repozytorium, w tym SBOM, i weryfikujący je w trybie tylko do odczytu. |
 | `jh release check` | Kontrola zgodności VERSION, SBOM, nazwy tagu i przynależności commitu do historii głównej gałęzi. |
 | `scripts/check_vulnerabilities.sh` | Opcjonalny skrypt uruchamiający dostępne lokalnie skanery podatności. |
-| `scripts/cve_bin_tool_triage.py` | Zamienia `security/cve-bin-tool-triage.toml` na plik OpenVEX, z którego korzysta skan `cve-bin-tool`. |
+| `jh_triage` | Zamienia `security/cve-bin-tool-triage.toml` na plik OpenVEX, z którego korzysta skan `cve-bin-tool`. |
 
 ## Generowanie SBOM
 
 ```bash
-python3 scripts/sync_generated.py --write
+scripts/jh generate all --root . --write
 ```
 
 Skrypt uruchamia `scripts/jh sbom --root .`, które odczytuje `security/third_party.json` oraz `security/esp_idf_tools.json` i zapisuje `security/sbom.cdx.json`. Generowanie jest deterministyczne; przy niezmienionych danych wejściowych wynik powinien pozostać taki sam.
@@ -143,7 +143,7 @@ do opcjonalnej kontroli podatności na podstawie SBOM.
 ## Weryfikacja aktualności SBOM
 
 ```bash
-python3 scripts/sync_generated.py --check
+scripts/jh generate all --root . --check
 ```
 
 Kontrola działa w trybie tylko do odczytu i obejmuje wszystkie śledzone pliki generowane. Porównuje między innymi wygenerowany SBOM z `security/sbom.cdx.json`. Sam SBOM sprawdzisz przez `scripts/jh sbom --root . --check` albo `./scripts/check_sbom.sh`.
@@ -191,7 +191,7 @@ również z datą wiersza w dzienniku. `cve-bin-tool` dopasowuje produkty po
 nazwie, więc potrafi zgłosić produkt innego producenta o tej samej nazwie albo
 porównać commit z datą. Wpis podaje parę producent/produkt zgłoszoną przez
 skaner, status `not_affected` lub `fixed` oraz commit komponentu, dla którego
-podjęto decyzję. `scripts/cve_bin_tool_triage.py` zamienia plik na OpenVEX,
+podjęto decyzję. `jh_triage` zamienia plik na OpenVEX,
 a skan pomija pasujące znaleziska dzięki `--filter-triage`. Po przepięciu
 komponentu wpis przestaje działać: skan znów zgłasza znaleziska, a test kończy
 się błędem, dopóki ktoś nie przejrzy decyzji. Wpisy o statusie `mitigated` mają
@@ -247,7 +247,7 @@ Utwórz tag dopiero po włączeniu commitu wydania do `main`. CI uruchamiane prz
 5. Po zmianie inwentarza, zapisu narzędzi ESP-IDF lub kodu dołączonego do
    repozytorium, przed uruchomieniem `./runalltests.sh` na drzewie roboczym,
    odśwież wygenerowane artefakty, w tym SBOM, przez
-   `python3 scripts/sync_generated.py --write`: bramka odrzuca nieaktualne
+   `scripts/jh generate all --root . --write`: bramka odrzuca nieaktualne
    artefakty. Przy commicie hook pre-commit powtarza to dla pinów dodanych
    do commita i dołącza wynik; przejrzyj zmiany artefaktów, które wypisze.
 6. Uruchom testy właściwe dla zmienionego modułu i odpowiedniego targetu.

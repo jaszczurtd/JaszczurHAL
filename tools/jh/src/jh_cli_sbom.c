@@ -553,7 +553,7 @@ static void metadata(jh_esp_t *e, esp_json_t *json,
   esp_json_array(json, "tools");
   esp_json_object(json, NULL);
   string(json, "vendor", "JaszczurHAL");
-  string(json, "name", "scripts/generate_sbom.py");
+  string(json, "name", "jh sbom");
   string(json, "version", "1");
   esp_json_object_end(json);
   esp_json_array_end(json);
@@ -693,7 +693,11 @@ int jh_cli_sbom(jh_cli_t *ctx) {
                                                 &current, &ctx->failure));
         (void)jh_cli_require(ctx, current ? HAL_OK : HAL_ECONFIG, 1,
                              "run jh sbom to refresh the generated inventory");
-      } else if (jh_cli_ok(ctx, jb_fs_mkdir(esp_parent(&e, output), true))) {
+      } else if ((ctx->args.present[opt_output] ||
+                  jh_cli_ok(ctx, jh_generated_destination(
+                                     root, "security/sbom.cdx.json",
+                                     &ctx->failure))) &&
+                 jh_cli_ok(ctx, jb_fs_mkdir(esp_parent(&e, output), true))) {
         (void)jh_cli_ok(ctx, jh_write_generated(output, jh_string_span(&result),
                                                 &changed, &ctx->failure));
       }

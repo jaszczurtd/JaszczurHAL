@@ -187,12 +187,12 @@ static bool decode_base64_icon_rgb565(const char *png_base64,
 
 ## Przygotowanie zasobu PNG w Base64
 
-Skrypt `scripts/image_to_base64.py` zamienia plik PNG na deklarację łańcucha C. Można ją osadzić w oprogramowaniu i odczytać po włączeniu `HAL_ENABLE_PNG_AS_BASE64`.
+Skrypt `scripts/jh artifact image-base64` zamienia plik PNG na deklarację łańcucha C. Można ją osadzić w oprogramowaniu i odczytać po włączeniu `HAL_ENABLE_PNG_AS_BASE64`.
 
 Wyświetlenie deklaracji C w konsoli:
 
 ```bash
-./scripts/image_to_base64.py icon.png
+./scripts/jh artifact image-base64 --file icon.png
 ```
 
 Domyślne wyjście:
@@ -205,14 +205,13 @@ static const char image[] =
 Zapis deklaracji do pliku:
 
 ```bash
-./scripts/image_to_base64.py icon.png --output icon_base64.txt
+./scripts/jh artifact image-base64 --file icon.png --output icon_base64.txt
 ```
 
-`--otput` jest akceptowane jako alias zachowany dla zgodności. Użyj
-`--name`, aby wybrać nazwę zmiennej C:
+Użyj `--name`, aby wybrać nazwę zmiennej C:
 
 ```bash
-./scripts/image_to_base64.py icon.png --name kBase64PngImage
+./scripts/jh artifact image-base64 --file icon.png --name kBase64PngImage
 ```
 
 ## Przykład: Base64 PNG do ILI9341

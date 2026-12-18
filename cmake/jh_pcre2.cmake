@@ -1,6 +1,6 @@
 include_guard(GLOBAL)
 
-# Offline verification only. Preparation belongs to component_manager.py.
+# Offline verification only. Preparation belongs to scripts/ensure_pcre2.sh.
 function(jh_add_pcre2)
     include("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/jh_jhbase.cmake")
     jh_jhbase_dir(JH_VERIFY_JHBASE_DIR)

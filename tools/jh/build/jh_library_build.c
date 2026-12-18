@@ -286,16 +286,19 @@ static bool ensure(build_t *b, const char *script, const char *component,
   const char *program;
 #ifdef _WIN32
   (void)script;
-  program = environment(b, "JH_COMPONENT_PYTHON", "python");
+  program = environment(b, "JH_BOOTSTRAP_CMAKE",
+                        b->cmake != NULL ? b->cmake : "cmake");
   jb_string_t found = {0};
   if (storage(b, jb_string_init(&found, jb_heap_allocator())) &&
       storage(b, jh_process_executable(program, b->options->base, false, &found,
                                        b->failure)))
     program = text(b, JH_PARTS(jh_string_span(&found)));
   jb_string_destroy(&found);
+  (void)push(b, &list, JH_PARTS(jh_span("-P")));
   (void)push(b, &list,
              JH_PARTS(jh_span(b->options->root),
-                      jh_span("/scripts/component_manager.py")));
+                      jh_span("/scripts/jh_components.cmake")));
+  (void)push(b, &list, JH_PARTS(jh_span("--")));
   (void)push(b, &list, JH_PARTS(jh_span("component")));
   (void)push(b, &list, JH_PARTS(jh_span(component)));
 #else

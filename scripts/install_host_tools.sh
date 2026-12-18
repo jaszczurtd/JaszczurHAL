@@ -13,11 +13,9 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
 PACKAGES=(
-    # Build and host tests. Python runs the repository scripts, PyYAML lets
-    # the tests read the CI workflow, Java runs PMD CPD, curl fetches
-    # osv-scanner.
+    # Host tools. Java runs PMD CPD and curl downloads osv-scanner.
     build-essential cmake ninja-build git curl ca-certificates python3
-    python3-yaml iproute2 default-jre-headless
+    iproute2 default-jre-headless
     # runalltests.sh --commit copies the pinned components into its checkout.
     rsync
     # Generated projects: debugging, the serial monitor, its port handoff
@@ -38,7 +36,7 @@ COMMANDS=(
     arm-none-eabi-gcc arm-none-eabi-g++ arm-none-eabi-ar arm-none-eabi-ranlib
     arm-none-eabi-objcopy arm-none-eabi-objdump openocd gdb-multiarch fuser
 )
-PYTHON_MODULES=(serial yaml)
+PYTHON_MODULES=(serial)
 
 case "${JH_WITH_INSTALLER:-}" in
     ""|[Oo][Nn]|[Tt][Rr][Uu][Ee]|[Yy]|[Yy][Ee][Ss]|1)

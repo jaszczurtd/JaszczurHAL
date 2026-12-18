@@ -30,6 +30,7 @@ static const option_spec_t options[] = {
     {"write", NULL, "Refresh the generated artifact"},
     {"check", NULL,
      "Compare the output without changing files; exit 1 on drift"},
+    {"report-file", "<path>", "Also save the generated artifact change report"},
     {"max-bytes", "<count>",
      "Maximum input bytes (JSON: default 16777216, maximum 67108864; "
      "UF2: default 134217728)"},
@@ -143,7 +144,8 @@ static const option_spec_t options[] = {
     {"ninja", "<path>", "Ninja executable for the Credentials build"},
     {"toolchain-bin", "<path>", "Compiler directory for the Credentials build"},
     {"host-environment", "<path>",
-     "Managed tools record for the Credentials build or firmware write"},
+     "Managed tools for the Credentials build, firmware write or Cortex-Debug"},
+    {"settings", "<path>", "VS Code user settings.json (ide configure-debug)"},
     {"template", "<path>",
      "Install a fresh Credentials directory from this template"},
     {"test", NULL, "Create local Credentials files from public test fixtures"},
@@ -190,6 +192,14 @@ static const option_spec_t options[] = {
     {"verified", NULL, "List only verified ports in order of match score"},
     {"require-available", NULL, "Require the selected serial port to exist"},
     {"verbose", NULL, "Set the verbose flag of the project (compile)"},
+    {"compiler-cache", NULL,
+     "Build with the pinned ccache and report statistics"},
+    {"profile", "<name>", "Compile database profile (host or stm32)"},
+    {"nm", "<path>", "Symbol reader for RP RAM checks"},
+    {"objdump", "<path>", "Disassembler for RP RAM checks"},
+    {"atomic-helpers", "<mode>", "Allowed flash helpers (none, wide or all)"},
+    {"watch", NULL,
+     "Repeat check-hardware when the tree or its bindings change"},
     {"boot", "<uf2>", "Bootloader image to merge"},
     {"application", "<uf2>", "Application image to merge"},
     {"start", "<address>", "First flash address of the UF2 region"},
@@ -208,10 +218,16 @@ static const option_spec_t options[] = {
      "Component checkout directory: verified for Pico SDK, FreeRTOS, ESP-IDF "
      "and jhbase, prepared for other components"},
     {"submodules", "<paths>", "Override the source component's submodule list"},
+    {"init-submodules", NULL,
+     "Initialize missing external SDK or kernel submodules"},
     {"entry", "<path>", "Stage runner entry point"},
     {"stage", "<name>", "Quality gate stage to run; repeatable"},
     {"template-only", NULL, "Render IDE files without project customizations"},
     {"usb-product", "<name>", "USB product name in the IDE task description"},
+    {"usb-manufacturer", "<name>", "USB manufacturer of the new project"},
+    {"by-id-hint", "<text>", "Serial by-id substring of the new project"},
+    {"module", "<name>", "Firmware module of the new project"},
+    {"force", NULL, "Replace generated project files in an existing directory"},
     {"line-width", "<count>",
      "Base64 characters per C string line (default: 96)"},
     {"code", "<path>", "VS Code command or executable path"},
@@ -227,6 +243,7 @@ static const option_spec_t options[] = {
     {"release-ref", "<ref>",
      "Git ref whose history must contain the release tag"},
     {"selection", "<choice>", "Board or assembly from the VS Code picker"},
+    {"action", "<action>", "Library workspace action"},
     {"interactive", NULL, "Read a device or board choice from the terminal"},
     {"json", NULL, "Write a versioned JSON result on stdout"},
     {"json-version", "<major>",
@@ -255,6 +272,18 @@ static const jh_command_spec_t commands[] = {
      "generate.features",
      {opt_root, opt_config_root, opt_output_root, opt_write_mode, opt_check,
       opt_count}},
+    {"generate",
+     "all",
+     "generate.all",
+     {opt_root, opt_write_mode, opt_check, opt_report_file, opt_count}},
+    {"generate",
+     "examples",
+     "generate.examples",
+     {opt_root, opt_write_mode, opt_check, opt_count}},
+    {"generate",
+     "workspace",
+     "generate.workspace",
+     {opt_root, opt_write_mode, opt_check, opt_count}},
     {"repository",
      "files",
      "repository.files",
@@ -488,22 +517,41 @@ static const jh_command_spec_t commands[] = {
      "check-uf2-range",
      "artifact.check-uf2-range",
      {opt_file, opt_start, opt_end, opt_count}},
+    {"components",
+     "source",
+     "components.source",
+     {opt_root, opt_name, opt_check, opt_git, opt_component_dir, opt_submodules,
+      opt_init_submodules, opt_count}},
+    {"components",
+     "check-manifest",
+     "components.check-manifest",
+     {opt_root, opt_component_dir, opt_name, opt_count}},
 #ifdef JH_WITH_INSTALLER
     {"components",
      "ensure",
      "components.ensure",
      {opt_root, opt_name, opt_check, opt_cmake, opt_git, opt_jobs,
-      opt_component_dir, opt_sdk_dir, opt_submodules, opt_count}},
+      opt_component_dir, opt_sdk_dir, opt_submodules, opt_init_submodules,
+      opt_count}},
 #endif
     {"example",
      "list",
      "example.list",
      {opt_root, opt_input_root, opt_example, opt_count}},
+    {"compiler-cache", "", "compiler-cache", {opt_root, opt_name, opt_count}},
+    {"tidy",
+     "files",
+     "tidy.files",
+     {opt_root, opt_build_dir, opt_profile, opt_output, opt_count}},
+    {"ram",
+     "check",
+     "ram.check",
+     {opt_file, opt_nm, opt_objdump, opt_atomic_helpers, opt_count}},
     {"example",
      "build",
      "example.build",
      {opt_root, opt_input_root, opt_target, opt_example, opt_jobs, opt_python,
-      opt_verbose, opt_count}},
+      opt_verbose, opt_compiler_cache, opt_count}},
     {"repository",
      "install-hooks",
      "repository.install-hooks",
@@ -523,6 +571,14 @@ static const jh_command_spec_t commands[] = {
      "check",
      "release.check",
      {opt_root, opt_tag, opt_release_ref, opt_count}},
+    {"docs",
+     "links",
+     "docs.links",
+     {opt_root, opt_include_hardware, opt_count}},
+    {"docs",
+     "parity",
+     "docs.parity",
+     {opt_root, opt_include_hardware, opt_count}},
     {"cpd",
      "scan",
      "cpd.scan",
@@ -542,8 +598,14 @@ static const jh_command_spec_t commands[] = {
      "vscode",
      "ide.vscode",
      {opt_root, opt_project, opt_check, opt_dry_run, opt_template_only,
-      opt_assembly, opt_target, opt_board_option, opt_name, opt_usb_product,
-      opt_count}},
+      opt_file, opt_assembly, opt_target, opt_board_option, opt_name,
+      opt_usb_product, opt_count}},
+    {"ide",
+     "create-example",
+     "ide.create-example",
+     {opt_root, opt_output, opt_name, opt_module, opt_target, opt_board_option,
+      opt_usb_manufacturer, opt_usb_product, opt_by_id_hint, opt_force,
+      opt_dry_run, opt_count}},
     {"ide",
      "sync-board-picker",
      "ide.sync-board-picker",
@@ -552,6 +614,11 @@ static const jh_command_spec_t commands[] = {
      "extensions",
      "ide.extensions",
      {opt_root, opt_code, opt_install, opt_yes, opt_count}},
+    {"ide",
+     "library",
+     "ide.library",
+     {opt_root, opt_action, opt_project_directory, opt_assembly,
+      opt_variant_option, opt_selection, opt_interactive, opt_count}},
     {"ide",
      "refresh-intellisense",
      "ide.refresh-intellisense",
@@ -587,6 +654,20 @@ static const jh_command_spec_t commands[] = {
      {opt_root, opt_project, opt_target, opt_board_option, opt_assembly,
       opt_variant_option, opt_port, opt_bootsel_volume, opt_verbose,
       opt_count}},
+    {"ide",
+     "debug-tools",
+     "ide.debug-tools",
+     {opt_root, opt_project, opt_target, opt_board_option, opt_assembly,
+      opt_variant_option, opt_verbose, opt_count}},
+    {"ide",
+     "configure-debug",
+     "ide.configure-debug",
+     {opt_root, opt_host_environment, opt_settings, opt_check, opt_yes,
+      opt_count}},
+    {"ide",
+     "check-hardware",
+     "ide.check-hardware",
+     {opt_root, opt_project, opt_watch, opt_verbose, opt_count}},
     {"ide",
      "ota-discover",
      "ide.ota-discover",
@@ -678,12 +759,12 @@ static const jh_command_spec_t commands[] = {
      "windows.tools",
      {opt_root, opt_tools_root, opt_build_dir, opt_python, opt_check,
       opt_prefer_managed, opt_cmake, opt_git, opt_count}},
+#endif
     {"esp",
      "setup",
      "esp.setup",
      {opt_root, opt_git, opt_idf_dir, opt_python, opt_check, opt_sources_only,
-      opt_submodules, opt_count}},
-#endif
+      opt_submodules, opt_init_submodules, opt_count}},
 };
 
 static const char usage[] =
@@ -704,6 +785,10 @@ static const char usage[] =
     " [options]\n"
     "       jh generate boards --root <path> (--check | --write)"
     " [--boards-root <path>] [--output-root <path>]\n"
+    "       jh generate examples --root <path> (--check | --write)\n"
+    "       jh generate workspace --root <path> (--check | --write)\n"
+    "       jh generate all --root <path> (--check | --write)"
+    " [--report-file <path>]\n"
     "       jh repository files --root <path> --git <executable> "
     "[options]\n"
     "       jh repository install-hooks --root <path> [--git <path>]"
@@ -753,8 +838,12 @@ static const char usage[] =
     " [--dry-run | --configure-only] [--compile-db | --neutral-identity]"
     " [--uf2-copy <dir>] [--ota-copy <dir>] [options]\n";
 static const char workflow_usage[] =
-#ifdef JH_WITH_INSTALLER
     "       jh esp setup --root <path> [--check | --sources-only]\n"
+    "       jh components source --root <path> --name <component>"
+    " [--component-dir <path>] [--check]\n"
+    "       jh components check-manifest --root <path> --component-dir <path>"
+    " --name <executable>\n"
+#ifdef JH_WITH_INSTALLER
     "       jh windows tools --root <path> [--check] [--prefer-managed]\n"
     "       jh components ensure --root <path> --name <component>"
     " [--check] [--jobs <count>]\n"
@@ -765,6 +854,11 @@ static const char workflow_usage[] =
     "       jh ide build|build-debug|clean --root <path> --project <path>"
     " [--assembly <name>] [--variant <id>]\n"
     "       jh ide config-dump --root <path> --project <path> [--json]\n"
+    "       jh ide debug-tools --root <path> --project <path> [--json]\n"
+    "       jh ide configure-debug --root <path> [--host-environment <path>]\n"
+    "          [--settings <path>] [--check | --yes]\n"
+    "       jh ide check-hardware --root <path> --project <path> [--watch]\n"
+    "       jh vscode --root <path> [<action>] [options]\n"
     "       jh ide ota-discover --root <path> --project <path> [--host "
     "<address>] [--json]\n"
     "       jh ide resolve-selection --root <path> --project <path>"
@@ -784,18 +878,35 @@ static const char workflow_usage[] =
     "       jh ide upload-uf2|upload-ota --root <path> --project <path>"
     " [--assembly <name>] [--variant <id>]\n"
     "       jh example build --root <path> --target <id> [--example <name>]..."
-    " [--jobs <count>]\n"
+    " [--jobs <count>] [--compiler-cache]\n"
+    "       jh compiler-cache --root <path> --name <label> [--json]\n"
+    "       jh tidy files --root <path> --build-dir <path> --profile "
+    "host|stm32 [--output <path>]\n"
+    "       jh ram check --file <ELF> --nm <path> --objdump <path> "
+    "[--atomic-helpers none|wide|all]\n"
     "       jh sbom --root <path> [--check | --output <path>]\n"
     "       jh release check --root <path> [--tag <name> --release-ref <ref>]\n"
+    "       jh docs links|parity --root <path> [--include-hardware-fixtures]\n"
     "       jh cpd scan --root <path> --tool <pmd> --file <source list>\n"
     "          --output <report> --language <cpp|python> [--minimum-tokens "
     "<count>]\n"
     "       jh cpd inspect --root <path> --file <report> [--json]\n"
     "       jh cpd gate --root <path> [--output <directory>] [--tool <pmd>]\n"
+    "          [--minimum-tokens <count>]\n"
     "       jh gate run --root <path> --entry <path> --output "
     "<stage-times.tsv>\n"
     "          --stage <name> [--stage <name>]... [--tool <interpreter>]\n"
-    "       jh ide vscode sync|check --project <path> [--root <path>]\n"
+    "       jh ide create-example --root <path> [--output <dir>] [--name "
+    "<name>]\n"
+    "          [--module <name>] [--target <id>] [--board <id>] [--force] "
+    "[--dry-run]\n"
+    "          [--usb-manufacturer <name>] [--usb-product <name>] "
+    "[--by-id-hint <text>]\n"
+    "       jh ide vscode sync|check --project <path> [--root <path>] [--file "
+    "<project additions>]\n"
+    "       jh ide library --root <path> --action <action> [--selection "
+    "<target:board> | --config-dir <path> [--assembly <id>] [--variant <id>]] "
+    "[--interactive]\n"
     "       jh ide extensions --root <path> [--install [--yes]] [--code "
     "<path>]\n"
     "       jh project clean --root <path> --project <path> [options]\n"
@@ -984,27 +1095,51 @@ static void reject_foreign_options(jh_cli_t *ctx) {
   }
 }
 
-/* Whether a command of this build accepts option id. The options from --json
- * on apply to every command, as in reject_foreign_options; the options of the
- * installer commands are absent from a build without them. */
-static bool option_listed(size_t id) {
+/* Setup and workspace management commands are separate from editor tasks. */
+static bool vscode_action(size_t id) {
+  return strcmp(commands[id].first, "ide") == 0 && id != cmd_ide_vscode &&
+         id != cmd_ide_configure_debug && id != cmd_ide_create_example &&
+         id != cmd_ide_extensions && id != cmd_ide_library &&
+         id != cmd_ide_resolve_selection;
+}
+
+/* List global options and the options accepted by at least one command in
+ * the requested interface. The launcher supplies its own HAL root. */
+static bool option_listed(size_t id, bool vscode) {
+  if (vscode && id == opt_root)
+    return false;
   if (id >= opt_machine)
     return true;
-  for (size_t c = 0; c < COUNTOF(commands); ++c)
+  for (size_t c = 0; c < COUNTOF(commands); ++c) {
+    if (vscode && !vscode_action(c))
+      continue;
     for (size_t i = 0; commands[c].accepted[i] != opt_count; ++i)
       if ((size_t)commands[c].accepted[i] == id)
         return true;
+  }
   return false;
 }
 
-static void show_help(jh_cli_t *ctx) {
+static void show_help(jh_cli_t *ctx, bool vscode) {
   jb_string_t text = {0};
   hal_status_t status = jb_string_init(&text, jb_heap_allocator());
-  jh_put(&text, &status, usage);
-  jh_put(&text, &status, workflow_usage);
-  jh_put(&text, &status, device_usage);
+  if (vscode) {
+    jh_put(&text, &status, "usage: jh-vscode [action] [options]\n\nActions:\n");
+    for (size_t i = 0; i < COUNTOF(commands); ++i) {
+      if (!vscode_action(i))
+        continue;
+      jh_put(&text, &status, "  ");
+      jh_put(&text, &status, commands[i].second);
+      jh_put(&text, &status, "\n");
+    }
+    jh_put(&text, &status, "\nOptions:\n");
+  } else {
+    jh_put(&text, &status, usage);
+    jh_put(&text, &status, workflow_usage);
+    jh_put(&text, &status, device_usage);
+  }
   for (size_t i = 0; i < COUNTOF(options) && status == HAL_OK; ++i) {
-    if (!option_listed(i))
+    if (!option_listed(i, vscode))
       continue;
     jh_put(&text, &status, "  --");
     jh_put(&text, &status, options[i].name);
@@ -1028,9 +1163,43 @@ static void show_help(jh_cli_t *ctx) {
   jb_string_destroy(&text);
 }
 
+/* Both launchers forward argv intact. Keep editor exit codes and version
+ * output here, then use the same commands and validation as 'jh ide'. */
+static bool select_vscode_action(jh_cli_t *ctx) {
+  const size_t count = jb_vector_size(&ctx->args.command);
+  if (ctx->args.present[opt_version] && !ctx->args.present[opt_help]) {
+    (void)jh_cli_stdout(ctx, jh_span("jh-vscode " JH_TOOL_VERSION "\n"));
+    return false;
+  }
+  if (count == 1 || ctx->args.present[opt_help]) {
+    show_help(ctx, true);
+    return false;
+  }
+  if (!jh_cli_require(ctx, count == 2 ? HAL_OK : HAL_EINVAL, 2,
+                      "jh-vscode takes one action"))
+    return false;
+  const char *action = jb_string_data(jh_list_at(&ctx->args.command, 1));
+  for (size_t i = 0; i < COUNTOF(commands); ++i) {
+    if (vscode_action(i) && strcmp(action, commands[i].second) == 0) {
+      ctx->command = &commands[i];
+      return true;
+    }
+  }
+  return jh_cli_error(
+      ctx, HAL_EUNSUPPORTED, 8,
+      JH_PARTS(jh_span("unsupported action '"), jh_span(action), jh_span("'")));
+}
+
 static int dispatch(jh_cli_t *ctx, size_t argc, const char *const *argv) {
   parse_arguments(ctx, argc, argv);
-  select_command(ctx);
+  if (jb_vector_size(&ctx->args.command) &&
+      strcmp(jb_string_data(jh_list_at(&ctx->args.command, 0)), "vscode") ==
+          0) {
+    if (!select_vscode_action(ctx))
+      return 0;
+  } else {
+    select_command(ctx);
+  }
   if (ctx->failure.status != HAL_OK)
     return 0;
   if (ctx->args.present[opt_json_version]) {
@@ -1045,7 +1214,7 @@ static int dispatch(jh_cli_t *ctx, size_t argc, const char *const *argv) {
       return 0;
   }
   if (ctx->args.present[opt_help] || argc == 1) {
-    show_help(ctx);
+    show_help(ctx, false);
     return 0;
   }
   if (ctx->args.present[opt_version]) {
@@ -1090,6 +1259,11 @@ static int dispatch(jh_cli_t *ctx, size_t argc, const char *const *argv) {
     return jh_cli_defaults(ctx);
   case cmd_features:
     return jh_cli_features(ctx);
+  case cmd_generate_all:
+    return jh_cli_generate_all(ctx);
+  case cmd_generate_examples:
+  case cmd_generate_workspace:
+    return jh_cli_generate_vscode(ctx);
   case cmd_repository:
     return jh_cli_repository(ctx);
   case cmd_repository_hooks:
@@ -1162,6 +1336,7 @@ static int dispatch(jh_cli_t *ctx, size_t argc, const char *const *argv) {
   case cmd_ide_debug:
   case cmd_ide_clean:
   case cmd_ide_config_dump:
+  case cmd_ide_debug_tools:
   case cmd_ide_ota_discover:
   case cmd_ide_resolve_selection:
   case cmd_ide_monitor:
@@ -1173,18 +1348,33 @@ static int dispatch(jh_cli_t *ctx, size_t argc, const char *const *argv) {
   case cmd_ide_upload_uf2:
   case cmd_ide_upload_ota:
     return jh_cli_compile(ctx);
+  case cmd_ide_check_hardware:
+    return jh_cli_ide_check_hardware(ctx);
+  case cmd_ide_configure_debug:
+    return jh_cli_ide_configure_debug(ctx);
   case cmd_ide_change_port:
     return jh_cli_ide_change_port(ctx);
   case cmd_ide_select_board:
     return jh_cli_ide_select_board(ctx);
-#ifdef JH_WITH_INSTALLER
-  case cmd_components_ensure:
-    return jh_cli_components(ctx);
-  case cmd_windows_tools:
-    return jh_cli_windows_tools(ctx);
   case cmd_esp_setup:
     return jh_cli_esp_setup(ctx);
+  case cmd_components_manifest:
+    return jh_cli_component_manifest(ctx);
+  case cmd_components_source:
+#ifdef JH_WITH_INSTALLER
+  case cmd_components_ensure:
 #endif
+    return jh_cli_components(ctx);
+#ifdef JH_WITH_INSTALLER
+  case cmd_windows_tools:
+    return jh_cli_windows_tools(ctx);
+#endif
+  case cmd_compiler_cache:
+    return jh_cli_compiler_cache(ctx);
+  case cmd_tidy:
+    return jh_cli_tidy(ctx);
+  case cmd_ram:
+    return jh_cli_ram(ctx);
   case cmd_examples_list:
   case cmd_examples_build:
     return jh_cli_examples(ctx);
@@ -1194,6 +1384,9 @@ static int dispatch(jh_cli_t *ctx, size_t argc, const char *const *argv) {
     return jh_cli_sbom(ctx);
   case cmd_release_check:
     return jh_cli_release(ctx);
+  case cmd_docs_links:
+  case cmd_docs_parity:
+    return jh_cli_docs(ctx);
   case cmd_cpd_scan:
   case cmd_cpd_inspect:
     return jh_cli_cpd(ctx);
@@ -1205,10 +1398,13 @@ static int dispatch(jh_cli_t *ctx, size_t argc, const char *const *argv) {
   case cmd_repository_check_message:
     return jh_cli_hook_text(ctx);
   case cmd_ide_vscode:
+  case cmd_ide_create_example:
   case cmd_ide_sync_board_picker:
     return jh_cli_ide_vscode(ctx);
   case cmd_ide_extensions:
     return jh_cli_ide_extensions(ctx);
+  case cmd_ide_library:
+    return jh_cli_ide_library(ctx);
   case cmd_image_base64:
     return jh_cli_image_base64(ctx);
   case cmd_ota_firewall:
@@ -1360,6 +1556,11 @@ static int run(size_t argc, const char *const *argv, bool requested_json) {
   jh_json_location_destroy(&ctx.location);
   jh_failure_destroy(&ctx.failure);
   return result;
+}
+
+/* Give each generator an independent parser, result and failure context. */
+int jh_cli_run(size_t argc, const char *const *argv) {
+  return run(argc, argv, false);
 }
 
 #ifdef _WIN32

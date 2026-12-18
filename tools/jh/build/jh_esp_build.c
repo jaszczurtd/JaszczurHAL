@@ -77,10 +77,12 @@ static hal_status_t ensure(jh_esp_t *e, const char *name, bool verify_only,
     return e->failure->status;
   const char *program;
 #ifdef _WIN32
-  program = esp_host_python(e);
+  program = esp_component_cmake(e);
+  (void)esp_push(e, &arguments, jh_span("-P"));
   (void)esp_push(e, &arguments,
                  jh_span(esp_join(e, esp_join(e, e->repo_root, "scripts"),
-                                  "component_manager.py")));
+                                  "jh_components.cmake")));
+  (void)esp_push(e, &arguments, jh_span("--"));
   (void)esp_push(e, &arguments, jh_span("component"));
   (void)esp_push(e, &arguments, jh_span(name));
 #else

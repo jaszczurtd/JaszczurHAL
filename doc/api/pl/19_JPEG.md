@@ -166,12 +166,12 @@ static bool decode_base64_jpeg_rgb565(const char *jpeg_base64,
 
 ## Przygotowanie zasobu JPEG w Base64
 
-Skrypt `scripts/image_to_base64.py` zamienia plik JPEG na deklarację łańcucha C. Można ją osadzić w oprogramowaniu i odczytać po włączeniu `HAL_ENABLE_JPEG_AS_BASE64`.
+Skrypt `scripts/jh artifact image-base64` zamienia plik JPEG na deklarację łańcucha C. Można ją osadzić w oprogramowaniu i odczytać po włączeniu `HAL_ENABLE_JPEG_AS_BASE64`.
 
 Wyświetlenie deklaracji C w konsoli:
 
 ```bash
-./scripts/image_to_base64.py icon.jpg
+./scripts/jh artifact image-base64 --file icon.jpg
 ```
 
 Domyślne wyjście:
@@ -184,14 +184,13 @@ static const char image[] =
 Zapis deklaracji do pliku:
 
 ```bash
-./scripts/image_to_base64.py icon.jpg --output icon_base64.txt
+./scripts/jh artifact image-base64 --file icon.jpg --output icon_base64.txt
 ```
 
-`--otput` jest akceptowane jako alias zachowany dla zgodności. Użyj
-`--name`, aby wybrać nazwę zmiennej C:
+Użyj `--name`, aby wybrać nazwę zmiennej C:
 
 ```bash
-./scripts/image_to_base64.py icon.jpg --name kBase64JpegImage
+./scripts/jh artifact image-base64 --file icon.jpg --name kBase64JpegImage
 ```
 
 ## Przykład: Base64 JPEG do ILI9341

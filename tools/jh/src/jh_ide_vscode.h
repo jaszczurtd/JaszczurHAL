@@ -6,6 +6,7 @@
 #include "jh_project_config.h"
 
 #define JH_VSCODE_FOLDER "${workspaceFolder}"
+#define JH_STANDALONE_NAME "jaszczurhal-vscode-example"
 #define JH_VSCODE_COMMAND "${config:jaszczurhal.vscodeEntry}"
 #define JH_VSCODE_COMMAND_WIN "${config:jaszczurhal.vscodeEntryWindows}"
 #define JH_VSCODE_DEBUG_TASK "Project: Build (Debug)"
@@ -17,9 +18,10 @@ typedef struct {
   jh_project_config_t declarations;
   jb_vector_t builds;
   jb_json_tree_view_t manifest, assemblies, task_template, task_aliases,
-      tree_check, launch_template;
+      tree_check, launch_template, project_files, keybindings;
   const char *project, *hal_relative, *module, *usb_product;
   const char *assembly, *target, *board;
+  const char *generated_build;
   bool example, picker_only;
 } jh_vscode_t;
 
@@ -27,6 +29,17 @@ const char *jh_ide_field(jh_esp_t *e, jb_json_tree_view_t object,
                          const char *key);
 void jh_ide_member(esp_json_t *json, jb_json_tree_view_t item);
 bool jh_ide_applicable_board(jb_json_tree_view_t board, const char *target);
+void jh_ide_picker(jh_vscode_t *ide, esp_json_t *json, bool library);
+bool jh_ide_recommendations(jh_esp_t *env, jb_string_t *extensions,
+                            jb_string_t *keys);
+bool jh_ide_format(jh_esp_t *e, jb_json_tree_view_t value, uint32_t indent,
+                   jb_string_t *text);
+bool jh_ide_format_json(jh_esp_t *e, jb_json_tree_view_t value, uint32_t indent,
+                        bool ascii, jb_string_t *text);
+void jh_ide_example(jh_cli_t *ctx, const char *project, const char *build,
+                    jb_string_t documents[3]);
+void jh_ide_create(jh_cli_t *ctx, jh_vscode_t *ide);
+void jh_ide_documents(jh_vscode_t *ide, jb_string_t documents[3]);
 bool jh_ide_validate_task_aliases(jh_vscode_t *ide);
 void jh_ide_copy_task_references(jh_vscode_t *ide, esp_json_t *json,
                                  jb_json_tree_view_t object, bool launch);

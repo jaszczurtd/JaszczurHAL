@@ -1,1 +1,0 @@
-"""Windows runtime adapter package."""

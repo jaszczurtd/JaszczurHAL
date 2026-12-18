@@ -1143,6 +1143,29 @@ bool cc_plan(jh_compile_ctx_t *c, jb_json_tree_t *config,
 
 /* ---- Entry ---- */
 
+static bool start_host(jh_compile_ctx_t *c, jh_failure_t *failure) {
+  c->esp_options.root = c->root;
+  c->esp_options.base = c->base;
+  c->e.options = &c->esp_options;
+  c->e.failure = failure;
+  return esp_list_init(&c->e, &c->e.strings) && load_host(c);
+}
+
+hal_status_t jh_compile_host_environment(const char *root, const char *base,
+                                         jb_json_tree_t **out,
+                                         jh_failure_t *failure) {
+  if (!root || !base || !out || !failure)
+    return jh_fail_arguments(failure);
+  jh_compile_ctx_t c = {.root = root, .base = base};
+  if (start_host(&c, failure)) {
+    *out = c.host;
+    c.host = NULL;
+  }
+  jb_json_tree_destroy(c.host);
+  jh_list_destroy(&c.e.strings);
+  return failure->status;
+}
+
 hal_status_t jh_compile_managed_cmake_root(const char *root, const char *base,
                                            const char *project,
                                            jb_string_t *out,
@@ -1150,12 +1173,8 @@ hal_status_t jh_compile_managed_cmake_root(const char *root, const char *base,
   if (!root || !base || !project || !out || !failure)
     return jh_fail_arguments(failure);
   jh_compile_ctx_t c = {.root = root, .base = base, .project_dir = project};
-  c.esp_options.root = root;
-  c.esp_options.base = base;
-  c.e.options = &c.esp_options;
-  c.e.failure = failure;
   jb_string_clear(out);
-  if (esp_list_init(&c.e, &c.e.strings) && load_host(&c)) {
+  if (start_host(&c, failure)) {
     const char *directory = managed_cmake_root(&c);
     if (directory != NULL && cc_ok(&c))
       (void)cc_storage(&c, jb_string_assign(out, directory, strlen(directory)));

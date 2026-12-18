@@ -254,6 +254,7 @@ int jh_cli_compile(jh_cli_t *ctx) {
                      strcmp(ctx->command->name, "ide.clean") == 0;
   const bool editor_build = strcmp(ctx->command->first, "ide") == 0 && !clean;
   const bool dump = strcmp(ctx->command->name, "ide.config-dump") == 0;
+  const bool debug_tools = strcmp(ctx->command->name, "ide.debug-tools") == 0;
   const bool discover = strcmp(ctx->command->name, "ide.ota-discover") == 0;
   const bool selection =
       strcmp(ctx->command->name, "ide.resolve-selection") == 0;
@@ -262,7 +263,7 @@ int jh_cli_compile(jh_cli_t *ctx) {
                        strcmp(ctx->command->name, "ide.monitor-any") == 0;
   const bool list_ports = strcmp(ctx->command->name, "ide.list-ports") == 0;
   const bool model_only =
-      dump || discover || selection || monitor || list_ports;
+      dump || debug_tools || discover || selection || monitor || list_ports;
   const bool incompatible =
       (compile_db && (configure || debug || neutral_identity)) ||
       (neutral_identity && debug) ||
@@ -347,6 +348,8 @@ int jh_cli_compile(jh_cli_t *ctx) {
       if (jh_cli_ok(ctx, jb_json_tree_root(config, &view))) {
         if (dump)
           print_config(ctx, view);
+        else if (debug_tools)
+          jh_cli_ide_debug_tools(ctx, root, view);
         else if (discover)
           jh_cli_ide_ota_discover(ctx, view);
         else if (monitor)

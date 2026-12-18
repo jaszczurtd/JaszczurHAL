@@ -79,16 +79,16 @@ and recovery are documented in
 | `third_party/cyw43_driver_version.conf` | Pinned revision of the vendored CYW43 import, including the separate Pico SDK revision behind its Bluetooth shared-bus files. |
 | `src/hal/network/cyw43/vendor/SHA256SUMS` | SHA-256 manifest of every vendored CYW43 file, enforced by `test_cyw43_dependency_boundary`. |
 | `SECURITY.md` | Reporting, triage, severity and maintenance policy. |
-| `scripts/jh sbom` | Native offline SBOM generator. `scripts/generate_sbom.py` provides a compatibility command. |
-| `scripts/sync_generated.py` | Shared refresh and read-only verification runner for all tracked generated artifacts, including the SBOM. |
+| `scripts/jh sbom` | Native offline SBOM generator.  |
+| `scripts/jh generate all --root .` | Shared refresh and read-only verification runner for all tracked generated artifacts, including the SBOM. |
 | `jh release check` | Release gate for VERSION, SBOM, tag name and mainline ancestry. |
 | `scripts/check_vulnerabilities.sh` | Optional scanner wrapper for local vulnerability checks. |
-| `scripts/cve_bin_tool_triage.py` | Turns `security/cve-bin-tool-triage.toml` into the OpenVEX file that the `cve-bin-tool` scan uses. |
+| `jh_triage` | Turns `security/cve-bin-tool-triage.toml` into the OpenVEX file that the `cve-bin-tool` scan uses. |
 
 ## Generate the SBOM
 
 ```bash
-python3 scripts/sync_generated.py --write
+scripts/jh generate all --root . --write
 ```
 
 The synchronization script runs `scripts/jh sbom --root .`, which reads `security/third_party.json` and `security/esp_idf_tools.json` and writes `security/sbom.cdx.json`. Generation is deterministic: unchanged inputs should produce the same output.
@@ -154,7 +154,7 @@ optional SBOM-based CVE check.
 ## Verify SBOM freshness
 
 ```bash
-python3 scripts/sync_generated.py --check
+scripts/jh generate all --root . --check
 ```
 
 This read-only check covers every tracked generated file. It compares the generated SBOM with `security/sbom.cdx.json`. To check the SBOM alone, run `scripts/jh sbom --root . --check` or `./scripts/check_sbom.sh`.
@@ -200,7 +200,7 @@ the date of their log row. `cve-bin-tool` matches products by name, so it can
 report another vendor's product with the same name, or compare a commit with
 a date. An entry names the vendor/product pair the scanner reports, the
 `not_affected` or `fixed` status and the component commit it was decided for.
-`scripts/cve_bin_tool_triage.py` turns the file into OpenVEX, and the scan drops
+`jh_triage` turns the file into OpenVEX, and the scan drops
 the matching findings with `--filter-triage`. After a new pin the entry no
 longer applies: the scan reports the findings again and a test fails until the
 decision is reviewed. Mitigated entries carry `reviewUntil`, with the same
@@ -253,7 +253,7 @@ Create the release tag only after its commit has been merged into `main`. Tag-tr
 4. For ESP-IDF, refresh `security/esp_idf_tools.json` from the pinned
    `tools.json` and managed Python environment, then review every tool license.
 5. After editing the inventory, the ESP-IDF tool snapshot or bundled code, run
-   `python3 scripts/sync_generated.py --write` to refresh the generated
+   `scripts/jh generate all --root . --write` to refresh the generated
    artifacts, including the SBOM, before `./runalltests.sh` checks the
    working tree: the gate rejects stale artifacts. On commit the pre-commit
    hook repeats this for the staged pins and adds the result to the commit;

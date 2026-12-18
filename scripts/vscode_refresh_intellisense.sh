@@ -20,7 +20,5 @@ case "$1" in
     *) usage ;;
 esac
 
-python3 "${REPO_ROOT}/scripts/vscode_library_workspace.py" \
-    select --selection "${selection}"
-python3 "${REPO_ROOT}/scripts/vscode_library_workspace.py" \
-    refresh-intellisense
+"${SCRIPT_DIR}/jh" ide library --root "${REPO_ROOT}" --action select --selection "${selection}"
+exec "${SCRIPT_DIR}/jh" ide library --root "${REPO_ROOT}" --action refresh-intellisense
