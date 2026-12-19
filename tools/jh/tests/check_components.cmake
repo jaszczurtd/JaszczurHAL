@@ -349,6 +349,22 @@ if(UNIX)
   endif()
 endif()
 
+# A fetch from origin that fails once, as after a stalled connection to the
+# server, is repeated.
+set(failed "${JH_WORK}/fetch-failed")
+file(WRITE "${JH_WORK}/flaky-upload-pack.sh"
+  "if [ -e '${failed}' ]; then exec git upload-pack \"$@\"; fi\n: > '${failed}'\nexit 1\n")
+file(READ "${JH_WORK}/gitconfig" gitconfig)
+file(APPEND "${JH_WORK}/gitconfig"
+  "[remote \"origin\"]\n\tuploadpack = sh '${JH_WORK}/flaky-upload-pack.sh'\n")
+release(retry)
+invoke(0 ${ensure})
+if(NOT EXISTS "${failed}")
+  message(FATAL_ERROR "The fixture did not fail the first fetch")
+endif()
+invoke(0 ${ensure} --check)
+file(WRITE "${JH_WORK}/gitconfig" "${gitconfig}")
+
 file(WRITE "${source}/tool.py" "print('fixture')\n")
 file(WRITE "${source}/__pycache__/tracked.cpython-313.pyc" "tracked\n")
 git_call("${source}" add -- tool.py __pycache__/tracked.cpython-313.pyc)

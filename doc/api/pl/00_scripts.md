@@ -351,7 +351,9 @@ katalogu wyjściowym. Ponowne użycie wyniku niczego nie usuwa. Wariant to `linu
 Windows x64); przed publikacją narzędzie musi się uruchomić.
 `JH_DEPENDENCY_ROOT` bierze zarządzane checkouty z innego checkoutu,
 sprawdzone względem pinów tego checkoutu, dzięki czemu wyeksportowane drzewo,
-np. migawka indeksu hooka, buduje się bez nich; `JH_OUTPUT_ROOT` publikuje
+np. migawka indeksu hooka, buduje się bez nich. Brakujące źródła instalatora
+bootstrap pobiera wtedy do `.build/installer-sources` tamtego checkoutu, np. po
+usunięciu jego `.build`; `JH_OUTPUT_ROOT` publikuje
 wynik w innym katalogu, dzięki czemu taka migawka używa narzędzia zbudowanego
 już w tym checkoutcie dla tych samych wejść; `JH_JHBASE_DIR` wskazuje
 zewnętrzny jhbase, którego zawartość wchodzi do klucza; `JH_BOOTSTRAP_CMAKE`
@@ -631,6 +633,11 @@ checkout z innym commitem. Katalog z plikami, który nie jest repozytorium Git,
 zastępuje tylko dla komponentów oznaczonych `clean`, z wyjątkiem jhbase,
 utf8proc i PCRE2; przy pozostałych kończy pracę błędem. `--verify-only`
 zgłasza niezgodność bez wprowadzania zmian.
+
+`jh components` ponawia nieudane pobranie przypiętego commita, najwyżej trzy
+próby co dwie sekundy, więc krótka przerwa w sieci nie zatrzymuje instalacji.
+Git rezygnuje z połączenia, które się nie otwiera, dopiero po pięciu minutach,
+więc tyle może trwać każda taka próba.
 
 Zastąpiony checkout, w którym mogą być lokalne zmiany, zostaje w
 `third_party/.jh-component-state/`, a skrypt wypisuje jego ścieżkę. Usuń go,

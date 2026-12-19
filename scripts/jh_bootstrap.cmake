@@ -57,9 +57,11 @@ cmake_minimum_required(VERSION 3.22)
 # builds the 32-bit variant. JH_DEPENDENCY_ROOT in the environment takes the
 # managed checkouts (third_party/jhbase, utf8proc, pcre2) from another
 # JaszczurHAL checkout, verified against the pins of JH_ROOT; an index
-# snapshot of the hook uses it. JH_OUTPUT_ROOT in the environment, like the
-# -D option, publishes below another directory: the hook points its snapshot
-# at the checkout's own .build/host-tools, so an unchanged tool is reused.
+# snapshot of the hook uses it. The pinned installer sources missing from its
+# .build/installer-sources are fetched there. JH_OUTPUT_ROOT in the
+# environment, like the -D option, publishes below another directory: the
+# hook points its snapshot at the checkout's own .build/host-tools, so an
+# unchanged tool is reused.
 # JH_JHBASE_DIR selects an external jhbase.
 #
 # Prerequisites on the host: CMake 3.22+, Git, a C11/C++17 compiler (GCC or
@@ -934,7 +936,9 @@ set(installer_pins "")
 if(JH_WITH_INSTALLER)
   include("${JH_ROOT}/cmake/jh_install_dependencies.cmake")
   jh_require_installer_sources("${jhbase_dir}")
-  if(NOT JH_VERIFY_ONLY AND dependency_root STREQUAL JH_ROOT)
+  # Also in another dependency root, such as the checkout of the hook's index
+  # snapshot: these sources live in its .build, which may have been removed.
+  if(NOT JH_VERIFY_ONLY)
     set(JH_PREPARE_INSTALLER_SOURCES ON)
   endif()
   jh_installer_sources("${jhbase_dir}" "${dependency_root}")

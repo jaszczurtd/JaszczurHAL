@@ -77,6 +77,11 @@ hal_status_t jh_process_scratch(jb_temp_dir_t **out, jh_failure_t *failure);
  * @return HAL_OK, HAL_EINVAL, or a filesystem or allocation error. */
 hal_status_t jh_process_publish_new(const char *path, const void *data,
                                     size_t length, bool *created);
+/** Wait milliseconds, polling canceled (NULL: never) before every step of at
+ * most 50 ms and once at the end. A signal can shorten a POSIX step.
+ * @return HAL_OK, or HAL_ECANCELED once canceled returns true. */
+hal_status_t jh_process_wait(uint32_t milliseconds, jb_cancel_fn canceled,
+                             void *context);
 /** Exclusive lock of a directory, held by one process at a time. */
 typedef struct jh_process_directory_lock jh_process_directory_lock_t;
 /** Wait until no other process holds the lock of the existing directory, then

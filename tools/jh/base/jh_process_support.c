@@ -585,6 +585,23 @@ static hal_status_t mutex_name(const char *directory,
 }
 #endif
 
+hal_status_t jh_process_wait(uint32_t milliseconds, jb_cancel_fn canceled,
+                             void *context) {
+  while (milliseconds > 0u) {
+    if (canceled != NULL && canceled(context))
+      return HAL_ECANCELED;
+    const uint32_t step = milliseconds < 50u ? milliseconds : 50u;
+#ifdef _WIN32
+    Sleep(step);
+#else
+    const struct timespec delay = {0, (long)step * 1000000L};
+    (void)nanosleep(&delay, NULL);
+#endif
+    milliseconds -= step;
+  }
+  return canceled != NULL && canceled(context) ? HAL_ECANCELED : HAL_OK;
+}
+
 static void project_lock_waiting(const char *directory, FILE *progress,
                                  bool *waiting) {
   if (!*waiting && progress != NULL) {

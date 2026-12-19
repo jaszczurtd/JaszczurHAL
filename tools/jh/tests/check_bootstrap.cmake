@@ -2,7 +2,8 @@ cmake_minimum_required(VERSION 3.22)
 # The bootstrap builds jh from an exported tree with the managed checkouts of
 # another checkout, reuses an unchanged result, rebuilds a damaged or
 # interrupted one, keys every input, keeps only the newest results without
-# their work trees and refuses a pin without its checkout. The platform checks
+# their work trees, refuses a pin without its checkout and fetches installer
+# sources missing from the other checkout into it. The platform checks
 # of the first configure are recorded, and a build with them gives the same
 # executable as the fresh configure; on Linux, a record whose packages differ
 # is replaced by fresh checks, and the managed ccache compiles.
@@ -223,9 +224,9 @@ if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux" AND machine STREQUAL "x86_64")
 elseif(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux" AND machine MATCHES "^(aarch64|arm64)$")
   set(ccache_host AARCH64_LIN)
 endif()
+file(STRINGS "${copy}/third_party/jhbase_version.conf" jhbase_rel REGEX "^JHBASE_DIR=")
+string(REGEX REPLACE "^JHBASE_DIR=" "" jhbase_rel "${jhbase_rel}")
 if(NOT ccache_host STREQUAL "")
-  file(STRINGS "${copy}/third_party/jhbase_version.conf" jhbase_rel REGEX "^JHBASE_DIR=")
-  string(REGEX REPLACE "^JHBASE_DIR=" "" jhbase_rel "${jhbase_rel}")
   file(STRINGS "${JH_HAL_SOURCE}/${jhbase_rel}/third_party/ccache_version.conf" pin_lines REGEX "^CCACHE_[A-Z0-9_]+=")
   foreach(line IN LISTS pin_lines)
     string(REGEX MATCH "^([A-Z0-9_]+)=(.*)$" ignored "${line}")
@@ -321,12 +322,46 @@ if(code EQUAL 0 OR NOT "${out}${err}" MATCHES "jhbase is missing")
   message(FATAL_ERROR "Missing managed checkouts were not reported: ${out}${err}")
 endif()
 
+# 5b. A dependency root without its .build, as the hook's checkout after the
+# directory was removed: the bootstrap fetches the pinned installer sources
+# there before it reuses or builds the tool. Git may use only local
+# transports here, so the fetch fails rather than the reuse succeeding.
+find_program(git_program NAMES git REQUIRED)
+set(deps "${JH_WORK}/dependency root")
+file(READ "${copy}/config/tooling/managed_components.json" catalog)
+string(JSON utf8proc_rel GET "${catalog}" jhbasePins utf8proc directory)
+file(STRINGS "${copy}/third_party/pcre2_version.conf" pcre2_rel REGEX "^PCRE2_DIR=")
+string(REGEX REPLACE "^PCRE2_DIR=" "" pcre2_rel "${pcre2_rel}")
+foreach(relative IN ITEMS "${jhbase_rel}" "${utf8proc_rel}" "${pcre2_rel}")
+  set(source "${JH_HAL_SOURCE}/${relative}")
+  set(target "${deps}/${relative}")
+  execute_process(COMMAND "${git_program}" -C "${source}" rev-parse HEAD
+    OUTPUT_VARIABLE revision OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
+  execute_process(COMMAND "${git_program}" -C "${source}" remote get-url origin
+    OUTPUT_VARIABLE origin OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
+  execute_process(COMMAND "${git_program}" clone -q --shared --no-checkout "${source}" "${target}"
+    COMMAND_ERROR_IS_FATAL ANY)
+  # The pinned bytes, whatever line endings the user's Git configuration asks for.
+  file(WRITE "${target}/.git/info/attributes" "* -text -eol -filter -ident -working-tree-encoding\n")
+  execute_process(COMMAND "${git_program}" -C "${target}" remote set-url origin "${origin}"
+    COMMAND_ERROR_IS_FATAL ANY)
+  execute_process(COMMAND "${git_program}" -C "${target}" checkout -q --detach "${revision}"
+    COMMAND_ERROR_IS_FATAL ANY)
+endforeach()
+set(bootstrap_environment "JH_DEPENDENCY_ROOT=${deps}" GIT_ALLOW_PROTOCOL=file)
+bootstrap(1 offline)
+unset(bootstrap_environment)
+if(offline_output MATCHES "Building jh" OR NOT EXISTS "${deps}/.build/installer-sources/locks"
+    OR EXISTS "${copy}/.build/installer-sources")
+  message(FATAL_ERROR "The bootstrap did not fetch the missing installer sources into the dependency root:\n${offline_output}")
+endif()
+file(REMOVE_RECURSE "${deps}")
+
 # 6. The launcher of this host runs the tool through the same bootstrap, and
 # JH_OUTPUT_ROOT in the environment (the hook's snapshot) reuses the result
 # published above instead of building below the tree's own .build. The Git
 # environment the hook exports for its snapshot names another repository;
 # the checkouts are still verified as their own.
-find_program(git_program NAMES git REQUIRED)
 execute_process(COMMAND "${git_program}" init -q "${JH_WORK}/other repo" RESULT_VARIABLE code)
 if(NOT code EQUAL 0)
   message(FATAL_ERROR "git init failed: ${code}")

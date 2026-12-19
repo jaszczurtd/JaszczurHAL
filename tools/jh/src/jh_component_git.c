@@ -875,6 +875,37 @@ static bool ensure_external(git_component_t *g, const git_pin_t *pin,
   return true;
 }
 
+#define FETCH_ATTEMPTS 3u
+#define FETCH_RETRY_MS 2000u
+
+/* Fetch the pin from origin. A stalled connection or a failed name lookup
+ * passes, so Git that ran and failed is run FETCH_ATTEMPTS times in all;
+ * Git that could not start or was canceled is not run again. */
+static bool fetch_origin(git_component_t *g, const git_pin_t *pin,
+                         const char *staging) {
+  jh_esp_t *e = &g->env;
+  const char *const *fetch =
+      GIT_ARGS("fetch", "--no-tags", "--depth", "1", "--", "origin", pin->ref);
+  for (unsigned attempt = 1u;; ++attempt) {
+    int code = -1;
+    const hal_status_t status = git_run(g, staging, fetch, NULL, &code);
+    if (status == HAL_OK && code == 0)
+      return true;
+    if (status != HAL_OK || attempt == FETCH_ATTEMPTS)
+      return false;
+    fprintf(e->log,
+            "Fetching %s failed; retrying in %u s (attempt %u of %u).\n",
+            pin->repo, FETCH_RETRY_MS / 1000u, attempt + 1u, FETCH_ATTEMPTS);
+    fflush(e->log);
+    const hal_status_t waited = jh_process_wait(
+        FETCH_RETRY_MS, e->options->canceled, e->options->cancel_context);
+    if (waited != HAL_OK) {
+      (void)jh_fail_text(e->failure, waited, 130, "canceled");
+      return false;
+    }
+  }
+}
+
 static bool prepare(git_component_t *g, const git_pin_t *pin,
                     const char *staging, const char **problem) {
   const bool local = checkout_revision(g, pin->path, pin->ref);
@@ -899,10 +930,7 @@ static bool prepare(git_component_t *g, const git_pin_t *pin,
                       pin->ref),
              &quiet);
   jb_string_destroy(&quiet);
-  if (!reused && !git_ok(g, staging,
-                         GIT_ARGS("fetch", "--no-tags", "--depth", "1", "--",
-                                  "origin", pin->ref),
-                         NULL))
+  if (!reused && !fetch_origin(g, pin, staging))
     return ESP_FAIL(&g->env, jh_span("cannot fetch the pinned commit "),
                     jh_span(pin->ref), jh_span(" from "), jh_span(pin->repo));
   return git_ok(g, staging, GIT_ARGS("checkout", "--detach", "FETCH_HEAD"),

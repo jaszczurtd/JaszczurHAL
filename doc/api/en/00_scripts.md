@@ -328,7 +328,9 @@ result deletes nothing. The variant is
 (`-Arch x86` builds a 32-bit process on Windows x64), and the tool must run
 before it is published. `JH_DEPENDENCY_ROOT` takes the managed checkouts
 from another checkout, verified against this checkout's pins, so an exported
-tree such as the hook's index snapshot builds without them;
+tree such as the hook's index snapshot builds without them. The bootstrap
+then fetches the installer sources missing from that checkout's
+`.build/installer-sources`, for example after its `.build` was removed;
 `JH_OUTPUT_ROOT` publishes below another directory, which lets that snapshot
 reuse the tool this checkout already built for the same inputs;
 `JH_JHBASE_DIR` selects an external jhbase whose content joins the key;
@@ -595,6 +597,11 @@ clones a missing or empty directory at the pinned ref and replaces a checkout
 at another commit. It replaces a non-Git directory that holds files only for
 components marked `clean`, except jhbase, utf8proc and PCRE2; for the others
 it stops with an error. `--verify-only` reports a mismatch without modifying it.
+
+`jh components` runs a failed fetch of the pinned commit again, up to three
+attempts two seconds apart, so a short network outage does not stop the setup.
+Git gives up on a connection that does not open only after five minutes, and
+each such attempt can take that long.
 
 A replaced checkout that may hold local work stays in
 `third_party/.jh-component-state/`, and the manager prints its path. Remove it
