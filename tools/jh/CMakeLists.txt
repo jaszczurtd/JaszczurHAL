@@ -586,6 +586,11 @@ if(BUILD_TESTING)
       # The complete hardware suite, including a 2048-node tree, took 1109 s
       # under Debug Memcheck. Leave room for slower CI hosts.
       set_tests_properties(jh_hardware PROPERTIES TIMEOUT 2400)
+    else()
+      # The sanitizers instrument each of the about 240 CLI invocations: the
+      # CLI suite took 92 s locally, four suites at a time, and ran past its
+      # native limit of 120 s in CI. Natively it takes 20 to 35 s.
+      set_tests_properties(jh_cli PROPERTIES TIMEOUT 300)
     endif()
     add_test(NAME jh_cli_memory COMMAND "${CMAKE_COMMAND}"
       "-DJH_BUILD=${CMAKE_CURRENT_BINARY_DIR}" "-DJH_CONFIG=$<CONFIG>"
