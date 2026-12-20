@@ -49,13 +49,14 @@ bool jh_cli_config_boolean(jb_json_tree_view_t value) {
   if (jb_json_tree_get_bool(value, &flag) == HAL_OK)
     return flag;
   if (jh_json_string(value, &text) && jh_python_strip(text, &text)) {
-    char lower[5] = {0};
-    if (text.length >= sizeof lower)
+    const size_t length = text.length;
+    char upper[sizeof "TRUE"] = {0};
+    if (length >= sizeof upper)
       return false;
-    for (size_t i = 0; i < text.length; ++i)
-      lower[i] = jh_ascii_to_upper(text.data[i]);
-    return strcmp(lower, "TRUE") == 0 || strcmp(lower, "ON") == 0 ||
-           strcmp(lower, "1") == 0 || strcmp(lower, "YES") == 0;
+    for (size_t i = 0; i < length; ++i)
+      upper[i] = jh_ascii_to_upper(text.data[i]);
+    return strcmp(upper, "TRUE") == 0 || strcmp(upper, "ON") == 0 ||
+           strcmp(upper, "1") == 0 || strcmp(upper, "YES") == 0;
   }
   if (jh_json_type(value) == JB_JSON_NUMBER &&
       jb_json_tree_text(value, &text) == HAL_OK) {
