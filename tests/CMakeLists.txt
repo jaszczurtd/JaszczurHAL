@@ -1355,7 +1355,6 @@ add_test(NAME test_rp_sdk_support
 add_test(NAME test_component_management
     COMMAND ${CMAKE_COMMAND}
         "-DJH_ROOT=${CMAKE_CURRENT_SOURCE_DIR}/.."
-        "-DJH_TEST_PYTHON=${Python3_EXECUTABLE}"
         "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/component_management"
         -P ${CMAKE_CURRENT_SOURCE_DIR}/test_component_management.cmake
 )
@@ -1387,11 +1386,6 @@ if(JH_ENABLE_HARDWARE_FIXTURE_CHECKS)
             -P ${CMAKE_CURRENT_SOURCE_DIR}/test_hardware_fixture_files.cmake
     )
 endif()
-add_test(NAME test_component_manager
-    COMMAND ${Python3_EXECUTABLE}
-        ${CMAKE_CURRENT_SOURCE_DIR}/test_component_manager.py
-        ${CMAKE_CURRENT_SOURCE_DIR}/..
-)
 foreach(_jh_phase IN ITEMS test_esp_idf_phase0 test_esp32s3_phase2 test_esp32s3_phase3 test_esp_ci_contract)
     add_test(NAME ${_jh_phase}
         COMMAND ${CMAKE_COMMAND}

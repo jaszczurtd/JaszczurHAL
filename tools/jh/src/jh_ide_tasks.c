@@ -1,4 +1,5 @@
 #include "jh_build_support.h"
+#include "jh_config_expression.h"
 #include "jh_ide_vscode.h"
 #include "jh_json_check.h"
 #include <string.h>
@@ -127,8 +128,51 @@ static const char *task_detail(jh_vscode_t *ide, jb_json_tree_view_t item) {
   return detail;
 }
 
+/* Reconstruct only a reference to an existing masked prompt. Copying the
+ * old task's environment could expose literal passwords in files or JSON. */
+static void ota_options(jh_vscode_t *ide, esp_json_t *json,
+                        jb_json_tree_view_t current, const char *label) {
+  const jb_json_tree_view_t ota = jh_json_field(ide->manifest, "ota");
+  const char *name = jh_ide_field(&ide->env, ota, "passwordEnv");
+  if (!jh_config_identifier(jh_span(name)))
+    return;
+  const jb_json_tree_view_t tasks = jh_json_field(current, "tasks");
+  jb_json_tree_view_t env = {0};
+  for (size_t i = 0; i < jh_json_count(tasks); ++i) {
+    const jb_json_tree_view_t task = jh_json_item(tasks, i);
+    if (equals(task, "label", label)) {
+      env = jh_json_field(jh_json_field(task, "options"), "env");
+      break;
+    }
+  }
+  const jb_json_tree_view_t inputs = jh_json_field(current, "inputs");
+  for (size_t i = 0; env.tree && i < jh_json_count(inputs); ++i) {
+    const jb_json_tree_view_t input = jh_json_item(inputs, i);
+    bool masked = false;
+    if (!equals(input, "type", "promptString") ||
+        jb_json_tree_get_bool(jh_json_field(input, "password"), &masked) !=
+            HAL_OK ||
+        !masked)
+      continue;
+    const char *id = jh_ide_field(&ide->env, input, "id");
+    if (!*id || strpbrk(id, "${}"))
+      continue;
+    const char *reference =
+        ESP_TEXT(&ide->env, jh_span("${input:"), jh_span(id), jh_span("}"));
+    if (!equals(env, name, reference))
+      continue;
+    esp_json_object(json, "options");
+    esp_json_object(json, "env");
+    esp_json_string(json, name, jh_span(reference));
+    esp_json_object_end(json);
+    esp_json_object_end(json);
+    break;
+  }
+}
+
 static void template_task(jh_vscode_t *ide, esp_json_t *json,
-                          jb_json_tree_view_t task) {
+                          jb_json_tree_view_t task,
+                          jb_json_tree_view_t current) {
   const char *detail = task_detail(ide, task);
   esp_json_object(json, NULL);
   for (size_t i = 0; i < jh_json_count(task); ++i) {
@@ -140,6 +184,9 @@ static void template_task(jh_vscode_t *ide, esp_json_t *json,
     else
       jh_ide_member(json, item);
   }
+  const char *label = "Project: Upload (OTA)";
+  if (equals(task, "label", label))
+    ota_options(ide, json, current, label);
   esp_json_object_end(json);
 }
 
@@ -521,7 +568,7 @@ void jh_ide_tasks(jh_vscode_t *ide, esp_json_t *json,
   const jb_json_tree_view_t tasks = jh_json_field(current, "tasks");
   const size_t managed = jh_json_count(ide->task_template);
   for (size_t i = 0; i < managed; ++i) {
-    template_task(ide, json, jh_json_item(ide->task_template, i));
+    template_task(ide, json, jh_json_item(ide->task_template, i), current);
     user_tasks(ide, json, tasks, i);
   }
   variant_tasks(ide, json);

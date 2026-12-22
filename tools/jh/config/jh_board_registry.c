@@ -721,7 +721,7 @@ static const jh_board_component_t *find_component(const jb_vector_t *list,
   return NULL;
 }
 
-/* A ToolingContractError: "<source>: <field> <rule>". */
+/* Keep the catalog diagnostic in the form "<source>: <field> <rule>". */
 static hal_status_t fail_contract(jh_failure_t *failure, jb_json_span_t source,
                                   const char *field, const char *rule) {
   return fail_plain(failure, JH_PARTS(source, jh_span(": "), jh_span(field),

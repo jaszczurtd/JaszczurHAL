@@ -140,7 +140,6 @@ function(jh_verify_freertos_kernel ROOT DIRECTORY)
         endif()
         message(STATUS "FreeRTOS-Kernel synchronized at ${DIRECTORY}")
     else()
-        find_package(Python3 REQUIRED COMPONENTS Interpreter)
         include("${ROOT}/cmake/jh_version_pins.cmake")
         jh_read_version_pin("${ROOT}/third_party/freertos_core_version.conf"
             FREERTOS_KERNEL_DIR _jh_kernel_default)
@@ -152,7 +151,6 @@ function(jh_verify_freertos_kernel ROOT DIRECTORY)
         endif()
         execute_process(
             COMMAND "${CMAKE_COMMAND}" -E env JH_WITH_INSTALLER=OFF
-                "JH_COMPONENT_PYTHON=${Python3_EXECUTABLE}"
                 "${CMAKE_COMMAND}" -P "${ROOT}/scripts/jh_components.cmake" --
                 component freertos --enable --repo-root "${ROOT}" ${_jh_kernel_args}
             RESULT_VARIABLE _jh_status)

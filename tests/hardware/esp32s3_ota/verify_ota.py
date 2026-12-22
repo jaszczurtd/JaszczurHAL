@@ -29,8 +29,8 @@ import serial
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
-sys.path.insert(0, str(ROOT / "scripts"))
-import project_config  # noqa: E402
+sys.path.insert(0, str(HERE.parent))
+import fixture_hardware  # noqa: E402
 
 PREFIX = "JH_ESP32_OTA "
 OTA_PORT = 8266
@@ -47,7 +47,7 @@ def jh_ota(arguments: list[str], password: str | None = None):
         environment[PASSWORD_ENV] = password
         arguments = [*arguments, "--password-env", PASSWORD_ENV]
     result = subprocess.run(
-        [project_config.jh_executable(), "ota", *arguments, "--json"],
+        [fixture_hardware.jh_executable(), "ota", *arguments, "--json"],
         env=environment, capture_output=True, check=False)
     try:
         return result.returncode, json.loads(result.stdout)

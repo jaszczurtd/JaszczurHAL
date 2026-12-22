@@ -72,7 +72,7 @@ set(images_name "Upload ESP32-S3 Phase 3 build artifacts")
 set(failure_name "Upload ESP32-S3 Phase 3 failure diagnostics")
 set(phase3 ".build/gate/esp-idf/esp32s3-phase3")
 set(gamepad ".build/gate/esp-idf/esp32-gamepad")
-set(cache_inputs "hashFiles('third_party/esp_idf_version.conf', 'security/esp_idf_tools.json', 'scripts/component_manager.py', 'scripts/jh_components.cmake', 'scripts/jh_component_bootstrap.cmake', 'tools/jh/build/jh_esp_*.c', 'config/tooling/esp_idf_components.json')")
+set(cache_inputs "hashFiles('third_party/esp_idf_version.conf', 'security/esp_idf_tools.json', 'tools/jh/src/jh_cli_esp_setup.c', 'tools/jh/src/jh_component_git.c', 'scripts/jh_components.cmake', 'scripts/jh_component_bootstrap.cmake', 'tools/jh/build/jh_esp_*.c', 'config/tooling/esp_idf_components.json')")
 
 foreach(job IN ITEMS windows linux)
     require_text("${job}" "uses: actions/cache@v5" third_party/esp-idf "~/.espressif" "${cache_inputs}")

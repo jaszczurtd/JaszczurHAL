@@ -1111,8 +1111,12 @@ hal_status_t jh_process_command_line(uint32_t pid, jb_string_t *out) {
     ++start;
   while (end > start && ascii_space(bytes[end - 1]))
     --end;
-  const hal_status_t status = jh_python_decode(
-      (jb_json_span_t){bytes + start, end - start}, false, out);
+  /* /proc can return an empty cmdline during exec or after exit. Its
+   * buffer may be null and the output is already empty. */
+  hal_status_t status = HAL_OK;
+  if (start < end)
+    status = jh_python_decode((jb_json_span_t){bytes + start, end - start},
+                              false, out);
   jb_file_release(&data);
   return status;
 #endif

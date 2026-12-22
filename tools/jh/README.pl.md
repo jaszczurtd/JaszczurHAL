@@ -1472,9 +1472,17 @@ Przy `JH_WITH_INSTALLER=OFF` polecenie `jh components source` nadal
 przygotowuje źródła z Gita, a `jh esp setup` obsługuje ESP-IDF. Na Linuksie
 CMake obsługuje także prywatne buildy cppcheck i picotool. Polecenie
 `jh components check-manifest` sprawdza pliki i dowiązania w istniejącej
-instalacji narzędzia z archiwum w starszym formacie. Starszy instalator
-nadal używa Pythona do pobierania i rozpakowywania tych archiwów, w starszych
-instalacjach Windows i gdy natywne CLI jest niedostępne.
+instalacji narzędzia. Aby zainstalować lub naprawić narzędzie z archiwum
+w prywatnym katalogu, skrypt CMake wywołuje `jh components install-archive`
+z przypiętym adresem URL, sumą SHA-256 i znacznikiem wersji. Do tej operacji
+i przygotowania narzędzi Windows buduje osobny wariant CLI z instalatorem.
+Instalator sprawdza sumę i rozpakowuje ZIP lub tar.gz do katalogu tymczasowego
+przed zastąpieniem instalacji.
+Końcowy separator w `--dir` i `--component-dir` jest opcjonalny. Prywatny
+instalator Windows może użyć katalogu narzędzi wspólnego instalatora.
+Każda podmiana ma osobną nazwę kopii zapasowej. Jeżeli po udanej instalacji
+nie uda się usunąć starego katalogu, ostrzeżenie podaje jego ścieżkę.
+Kolejne uruchomienia pozostawiają tę kopię bez zmian.
 
 `jh components ensure --root <ścieżka> --name <komponent>` instaluje albo
 sprawdza cppcheck, PMD, toolchain RISC-V lub Xtensa, minimalny CMake
@@ -1485,7 +1493,7 @@ To samo polecenie przygotowuje źródła Git z katalogu HAL, w tym Unity, Pico S
 FreeRTOS i ESP-IDF z przypiętymi podmodułami. Dla Pico SDK, FreeRTOS, ESP-IDF
 i jhbase `--component-dir <ścieżka>` wskazuje checkout, którym zarządza
 wywołujący, a jh tylko go sprawdza. Pozostałe komponenty jh przygotowuje w tym
-katalogu, tak jak `--dir` w `scripts/component_manager.py`. jh zastępuje tam
+katalogu, tak jak przy `--dir` w skryptach `ensure_*.sh`. jh zastępuje tam
 tylko pusty katalog albo czysty checkout. Poprzedni checkout zachowuje, chyba
 że sam go zainstalował i checkout się nie zmienił. Odmawia dla katalogu z
 innymi plikami, katalogu głównego systemu plików i katalogu bieżącego.

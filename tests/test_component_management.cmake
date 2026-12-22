@@ -193,7 +193,7 @@ string(SUBSTRING "${verifier}" 0 ${end} verifier)
 string(REGEX REPLACE "[ \r\n\t]+" " " verifier "${verifier}")
 foreach(command IN ITEMS
         [=[components ensure --root "${ROOT}" --name freertos --component-dir "${DIRECTORY}" --check]=]
-        [=[JH_WITH_INSTALLER=OFF "JH_COMPONENT_PYTHON=${Python3_EXECUTABLE}" "${CMAKE_COMMAND}" -P "${ROOT}/scripts/jh_components.cmake" -- component freertos --enable]=])
+        [=[JH_WITH_INSTALLER=OFF "${CMAKE_COMMAND}" -P "${ROOT}/scripts/jh_components.cmake" -- component freertos --enable]=])
     string(FIND "${verifier}" "${command}" at)
     if(at LESS 0)
         message(FATAL_ERROR "Missing FreeRTOS verifier: ${command}")
@@ -380,20 +380,18 @@ run_components(0 "${ensure} riscv-toolchain --check\n"
     component riscv-toolchain --verify-only --dir .build/component-tools/riscv-toolchain)
 run_components(0 "esp setup --root ${repo} --python $ENV{JH_COMPONENT_PYTHON} --check\n"
     component esp-idf --verify-only)
-if(JH_TEST_PYTHON)
-    # A direct invocation of the old CLI in a checkout with the adapter
-    # must reach the same native verifier as the public launchers.
-    set(saved_entry "${entry}")
-    set(entry "${JH_TEST_PYTHON}" "${root}/scripts/component_manager.py")
-    file(TOUCH "${repo}/scripts/jh_components.cmake")
-    set(ENV{JH_BOOTSTRAP_CMAKE} "${CMAKE_COMMAND}")
-    run_components(0 "${ensure} cjson --check\n" component cjson --verify-only)
-    run_components(0 "${ensure} cjson --check\n${ensure} esp-idf --check\n"
-        source-components --verify-only)
-    run_components(0 "${ensure} cjson --check\n${ensure} cppcheck --check\n" all --verify-only)
-    set(entry "${saved_entry}")
+# Direct use of the CMake entry must select the same verifier as the launchers.
+run_components(0 "${ensure} cjson --check\n${ensure} esp-idf --check\n"
+    source-components --verify-only)
+run_components(0 "${ensure} cjson --check\n${ensure} cppcheck --check\n" all --verify-only)
+set(ENV{JH_ENABLE_ESP_IDF} 1)
+run_components(0 "esp setup --root ${repo} --python $ENV{JH_COMPONENT_PYTHON}\n" component esp-idf)
+run_components(1 "" component esp-idf --verify-only --no-submodules)
+if(NOT stderr MATCHES "complete recursive submodule set")
+    message(FATAL_ERROR "ESP-IDF accepted partial submodules: ${stderr}")
 endif()
-foreach(definition IN ITEMS "HAL_ENABLE_FREERTOS=0" "-DHAL_ENABLE_OTHER=2" "$<BOOL:0>"
+unset(ENV{JH_ENABLE_ESP_IDF})
+foreach(definition IN ITEMS "HAL_ENABLE_WIFI=0" "HAL_ENABLE_FREERTOS=0" "-DHAL_ENABLE_OTHER=2" "$<BOOL:0>"
         "HAL_ENABLE_FREERTOS = 0" "$<1:HAL_$<1:ENABLE>_FREERTOS=0>")
     set(ENV{EXTRA_HAL_DEFINES} "${definition}")
     run_components(1 "" component freertos --force)
@@ -417,7 +415,6 @@ run_components(0 "components source --root ${repo} --name cjson --check\n"
     component cjson --verify-only)
 run_components(0 "esp setup --root ${repo} --python $ENV{JH_COMPONENT_PYTHON} --idf-dir ${repo}/idf --init-submodules\n"
     component esp-idf --enable --dir idf)
-set(ENV{JH_COMPONENT_PYTHON} "$ENV{JH_FIXTURE_TOOL}")
 if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux")
     file(READ "${repo}/config/tooling/managed_components.json" data)
     string(JSON data SET "${data}" jhbasePins pmd
@@ -425,20 +422,34 @@ if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux")
     file(WRITE "${repo}/config/tooling/managed_components.json" "${data}")
     file(COPY "${root}/config/tooling/artifacts.json" DESTINATION "${repo}/config/tooling")
     file(WRITE "${repo}/third_party/jhbase/third_party/pmd.conf"
-        "PMD_VERSION=1.2.3\nPMD_URL=https://fixture.invalid/pmd.zip\nPMD_SHA256=digest\n")
+        "PMD_VERSION=1.2.3\nPMD_URL=https://fixture.invalid/pmd.zip\nPMD_SHA256=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n")
     run_components(1 "" component pmd --verify-only)
+    # OFF needs the installer only when the old archive must be replaced.
+    # This fake responds with invalid JSON. The resulting failure must reach
+    # the caller without a second extraction attempt or interpreter fallback.
+    run_components(1 "bootstrap FALSE\ncomponents install-archive --root ${repo} --component-dir ${repo}/third_party/pmd --name pmd --url https://fixture.invalid/pmd.zip --sha256 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa --stamp pmd|1.2.3|aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa --json\n"
+        component pmd)
 endif()
-run_components(0 "${root}/scripts/component_manager.py component pmd --repo-root ${repo}\n"
-    component pmd)
-# Without a prebuilt CLI, OFF must continue to verify the old layout. The
-# result file of the failed bootstrap does not stay behind.
+# Without a prebuilt CLI, OFF compiles a temporary verifier offline. An
+# unsuccessful probe must not leave the partial result or a local cache.
 unset(ENV{JH_COMPONENT_EXECUTABLE})
 file(MAKE_DIRECTORY "${fixture}/tmp")
 set(ENV{TMPDIR} "${fixture}/tmp")
-file(WRITE "${repo}/scripts/jh_bootstrap.cmake"
-    "file(WRITE \"\${JH_RESULT_FILE}\" partial)\nmessage(FATAL_ERROR unavailable)\n")
-run_components(0 "${root}/scripts/component_manager.py component cjson --verify-only --repo-root ${repo}\n"
+file(WRITE "${repo}/scripts/jh_bootstrap.cmake" [=[
+if(JH_VERIFY_ONLY)
+    file(WRITE "${JH_RESULT_FILE}" partial)
+    message(FATAL_ERROR unavailable)
+endif()
+if(NOT JH_OFFLINE_BOOTSTRAP OR NOT JH_OUTPUT_ROOT MATCHES "/jh-component-[a-zA-Z0-9]+/[.]build$")
+    message(FATAL_ERROR "Verification tried to install the CLI")
+endif()
+file(WRITE "${JH_OUTPUT_ROOT}/probe" "")
+file(WRITE "${JH_RESULT_FILE}" "$ENV{JH_FIXTURE_TOOL}\n")
+]=])
+run_components(0 "components source --root ${repo} --name cjson --check\n"
     component cjson --verify-only)
+file(APPEND "${repo}/scripts/jh_bootstrap.cmake" "message(FATAL_ERROR failed)\n")
+run_components(1 "" component cjson --verify-only)
 file(GLOB left "${fixture}/tmp/*")
 if(left)
     message(FATAL_ERROR "A failed bootstrap left ${left}")

@@ -43,7 +43,8 @@ Build and test outputs go in `.build/`; managed dependencies are installed in `t
 
 ## Shared tool configuration
 
-The version-controlled files in `config/tooling/` supply configuration to scripts, generators, CMake, and workstation setup tools. Each JSON document has `schemaVersion: 1` and describes one configuration area:
+The following files in `config/tooling/` use schema version 1. They supply
+configuration to scripts, generators, CMake and workstation setup tools.
 
 | Data file | Ownership |
 |---|---|
@@ -51,7 +52,16 @@ The version-controlled files in `config/tooling/` supply configuration to script
 | `board_components.json` | Defines valid board components, providers, and exclusive slots. |
 | `managed_components.json` | Defines managed source/tool components, validation metadata, default order, and compatibility launchers. |
 
-Python scripts read this configuration through `scripts/tooling_contract.py` and resolve named output paths through `scripts/repository_layout.py`. Normal CMake configuration does not parse these JSON files. Instead, it uses `cmake/generated/jh_board_components_registry.cmake`, which the board generator creates from `board_components.json`.
+`jh generate features`, `jh generate boards` and `jh generate device-defaults`
+read their output paths from `generatedArtifacts` in `artifacts.json`.
+The paths are relative to the repository root. CMake loads the board
+component registry from `cmake/generated/jh_board_components_registry.cmake`,
+which `jh generate boards` creates from `board_components.json`.
+
+The [component scripts](#managed-component-scripts) and `jh components`
+use `managed_components.json` to select dependencies. For private archive
+installations, `jh` reads the names of the pin, manifest, version stamp and
+exclusions file from `archiveMetadata` in `artifacts.json`.
 
 After changing board-component configuration or other generator inputs, regenerate the tracked outputs and check that they are up to date:
 
@@ -477,8 +487,11 @@ selects an externally managed checkout.
 Use `jh esp` to build, inspect, or flash a firmware project. VS Code and the
 example dispatcher build with the same backend through `jh compile`.
 The library runner calls the backend directly. Component source lists and
-dependencies come from `config/tooling/esp_idf_components.json`. Existing scripts
-can still invoke `scripts/build_esp_idf.py flash`, which forwards to `jh esp flash`.
+dependencies come from `config/tooling/esp_idf_components.json`. Use `jh esp flash`
+to program a device from a verified build.
+The measurement script in the pinned jhbase revision `65116e1` still calls
+`scripts/build_esp_idf.py flash`. This compatibility entry forwards that
+request to `jh esp flash`. New callers should use `jh` directly.
 
 | Command | Behavior |
 |---|---|
@@ -580,9 +593,10 @@ repositories, versions, archives and SHA-256 digests. The component order
 and names come from `config/tooling/managed_components.json`.
 With `JH_WITH_INSTALLER=OFF`, `jh components source` still prepares Git
 checkouts and `jh esp setup` handles ESP-IDF. On Linux, CMake can rebuild
-private cppcheck and picotool installations. The legacy installer calls
-`scripts/component_manager.py` to download and extract fresh or replacement
-archives, for Windows setup in this mode and when the native CLI is unavailable.
+private cppcheck and picotool installations. The smaller CLI verifies existing
+archives. To install or repair an archive or prepare Windows tools, CMake
+builds a separate `jh` with installer support. These operations need the
+installer build dependencies. ESP-IDF still uses its own Python tools.
 
 The focused helpers read tracked pins from `third_party/*_version.conf`.
 Normally use `third_party/update_components.sh`; call an individual helper only
@@ -898,23 +912,16 @@ STM32G474 packages carry the generated feature/board headers, resolved board
 JSON, link-signature header, and reference source; a direct compiler consumer
 can compile and link those package artifacts without invoking Python.
 
-### `scripts/project_config.py`
-
-Python scripts call `jh_executable()` to locate the host tool. It uses
-`JH_EXECUTABLE` unless `JH_EXECUTABLE_ROOT` names another checkout.
-If needed, the bootstrap prepares `jh` and the module sets both variables
-for child processes. `run_jh()` returns the exit code and JSON output.
+### `jh config`
 
 `jh config inspect` evaluates the project header. `jh config build` selects
 a target and variant and collects feature requests and their sources. The
 [jh README](../../../tools/jh/README.md#project-configuration) describes
 the reader and its 64-bit arithmetic.
 
-The `cmake` subcommand forwards its arguments to `jh config cmake`. That
-native command checks the build's feature requests and writes its features,
-definitions, targets, variants and macro values as a CMake file. CMake calls
-it directly, without this adapter or Python, after verifying the prepared
-tool; configure never builds the tool. A value outside the
+`jh config cmake` checks the requested features and writes the features,
+definitions, targets, variants and macro values to a CMake file. At configure
+time CMake verifies and runs the prepared CLI. A value outside the
 64-bit range or over a limit of `jh` has no integer, and only reading that
 value through `jh_project_value()` fails; an invalid literal in any value
 fails the configure. Diagnostics use the `[JH-CFG-TARGET]`,
@@ -922,12 +929,12 @@ fails the configure. Diagnostics use the `[JH-CFG-TARGET]`,
 header rules are described in
 [Targets and variants](../../en/FwProjectWorkflow.md#targets-and-variants).
 
-### `scripts/device_tree_project.py`
+### `jh hardware list` and `jh hardware resolve`
 
 Hardware test scripts use `jh hardware list` to read the assemblies in
 [`device_tree.json`](../../en/FwProjectWorkflow.md#device-tree-projects).
-The module calls `jh hardware resolve` to read an assembly's hardware and,
-when requested, the pin numbers for its board. It writes no build files.
+They call `jh hardware resolve` to read an assembly's hardware and,
+when requested, the pin numbers for its board. These commands do not write build files.
 
 Library runners obtain the build directory name from `jh library key`.
 
@@ -1000,15 +1007,6 @@ may be repeated, it also compares an ESP-IDF build's `sdkconfig` with the
 default tree of `TARGET`; the `esp-idf` gate stage passes the configurations
 of its fixture builds. The [jh README](../../../tools/jh/README.md) describes
 both commands.
-
-### `scripts/tooling_contract.py` and `scripts/repository_layout.py`
-
-Import-only loaders for the versioned data models under `config/tooling/`.
-`tooling_contract.py` validates the common schema and typed fields;
-`repository_layout.py` exposes named archive metadata and tracked generated
-artifact paths. Domain catalogs remain separate JSON documents rather than one
-global string module. The inventory, projection commands, and format-ownership
-rules are defined in [Tooling interfaces](#tooling-interfaces).
 
 ### `jh ide vscode`
 

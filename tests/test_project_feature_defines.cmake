@@ -266,17 +266,28 @@ expect_equal("${_jh_tool}" "${_jh_output_root}/${_jh_variant}/copy/bin/${_jh_exe
     "The verified jh")
 set(ENV{JH_OUTPUT_ROOT} "${_jh_saved_output_root}")
 file(REMOVE_RECURSE "${_jh_output_root}")
-# The Python tools inherit the environment the same way.
-include("${JH_ROOT}/cmake/jh_python.cmake")
-jh_find_python(_jh_python)
+# Run the public launcher with the same foreign environment. The result
+# must come from this checkout even if the caller exported a different CLI.
+if(CMAKE_HOST_WIN32)
+    set(_jh_command powershell.exe -NoProfile -ExecutionPolicy Bypass
+        -File "${JH_ROOT}/scripts/jh.ps1")
+else()
+    set(_jh_command "${JH_ROOT}/scripts/jh")
+endif()
+set(_jh_other_output "${FIXTURE}/generated/other-root.cmake")
+file(REMOVE "${_jh_other_output}")
 execute_process(
-    COMMAND "${_jh_python}" "${JH_ROOT}/scripts/project_config.py" cmake
+    COMMAND ${_jh_command} config cmake --root "${JH_ROOT}"
         --target rp2040 --config-dir "${FIXTURE}"
-        --output "${FIXTURE}/generated/other-root.cmake"
+        --output "${_jh_other_output}"
     RESULT_VARIABLE _jh_other_result
     ERROR_VARIABLE _jh_other_error)
-if(NOT _jh_other_result EQUAL 0)
-    message(FATAL_ERROR "project_config.py used another checkout's jh: ${_jh_other_error}")
+if(NOT _jh_other_result EQUAL 0 OR NOT EXISTS "${_jh_other_output}")
+    message(FATAL_ERROR "jh config cmake failed with another checkout's environment: ${_jh_other_error}")
+endif()
+file(READ "${_jh_other_output}" _jh_other_config)
+if(NOT _jh_other_config MATCHES "PROBE" OR NOT _jh_other_config MATCHES "AUDIO")
+    message(FATAL_ERROR "The launcher lost the project's declared variants")
 endif()
 set(ENV{JH_EXECUTABLE} "${_jh_saved_tool}")
 set(ENV{JH_EXECUTABLE_ROOT} "${_jh_saved_tool_root}")
@@ -324,14 +335,16 @@ expect_equal("${JH_PROJECT_FEATURES}" "" "Missing project configuration")
 # Arguments reach the reader unchanged: a macro would read the backslash of a
 # Windows path as an escape sequence and stop the configure.
 set(_jh_backslash_dir "${JH_TEST_BINARY_DIR}/jh_project_feature_back\\slash")
-# Python keeps the backslash on every host; CMake file() makes it a separator.
-jh_find_python(_jh_python)
-execute_process(
-    COMMAND "${_jh_python}" -c
-        "import pathlib, sys\ndirectory = pathlib.Path(sys.argv[1])\ndirectory.mkdir(parents=True, exist_ok=True)\n(directory / 'hal_project_config.h').write_text('#define HAL_ENABLE_WIFI\\n')"
-        "${_jh_backslash_dir}"
-    RESULT_VARIABLE _jh_backslash_result)
-expect_equal("${_jh_backslash_result}" "0" "Backslash fixture")
+write_fixture(backslash_input "#define HAL_ENABLE_WIFI\n")
+if(CMAKE_HOST_WIN32)
+    file(COPY "${FIXTURE}/hal_project_config.h" DESTINATION "${_jh_backslash_dir}")
+else()
+    # file() converts a literal backslash to a separator even on Unix.
+    execute_process(COMMAND mkdir -p "${_jh_backslash_dir}"
+        COMMAND_ERROR_IS_FATAL ANY)
+    execute_process(COMMAND cp "${FIXTURE}/hal_project_config.h" "${_jh_backslash_dir}/"
+        COMMAND_ERROR_IS_FATAL ANY)
+endif()
 jh_read_project_config(
     ROOT "${JH_ROOT}"
     CONFIG_DIR "${_jh_backslash_dir}"

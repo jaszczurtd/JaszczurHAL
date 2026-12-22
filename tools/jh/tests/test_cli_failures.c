@@ -370,6 +370,10 @@ static void cli_destroy(jh_cli_t *ctx) {
   jh_failure_destroy(&ctx->failure);
 }
 
+#ifdef _WIN32
+#include "check_windows_firewall.h"
+#endif
+
 static void expect_read_diagnostic(size_t argc, const char *const *argv) {
   jh_cli_t ctx = {0};
   cli_dispatch(&ctx, argc, argv);
@@ -881,6 +885,31 @@ static void check_esp_editor(const char *root, const char *project,
   jb_string_destroy(&local);
 }
 
+/* Older generated manifests point at a removed file in this checkout.
+ * Only that exact path uses native flash. Keep project extensions intact. */
+static void check_esp_runners(const char *root, const char *project,
+                              const char *self, const char *path,
+                              const char *original) {
+  const unsigned before = esp_flashes;
+  const char *const runners[] = {"custom-flash.py", "scripts/build_esp_idf.py"};
+  for (size_t i = 0; i < COUNTOF(runners); ++i) {
+    char config[4096];
+    const int size = snprintf(
+        config, sizeof config, "{\"espIdf\":{\"runner\":\"%s%s%s\"},%s",
+        i ? root : "", i ? "/" : "", runners[i], original + 1);
+    if (size <= 0 || (size_t)size >= sizeof config ||
+        !write_text(path, config)) {
+      expect(false, "prepare the ESP flash runner");
+      break;
+    }
+    check_upload(root, project, self, "upload", "COM8", 0);
+    expect(esp_flashes == before + i,
+           i ? "historical HAL runner path uses native flash"
+             : "project flash runner replaces native ESP flash");
+  }
+  expect(write_text(path, original), "restore ESP fixture");
+}
+
 static void check_esp_manifests(const char *root, const char *build_root,
                                 const char *self) {
   jb_string_t project = {0}, vscode = {0}, build = {0}, artifacts = {0};
@@ -1021,20 +1050,11 @@ static void check_esp_manifests(const char *root, const char *build_root,
     expect(esp_flashes == 3,
            "explicit override still requires an available port");
     bypass = false;
-    char custom[1024];
-    const int size = snprintf(custom, sizeof custom,
-                              "{\"espIdf\":{\"runner\":\"custom-flash.py\"},%s",
-                              files[0].text + 1);
-    if (size > 0 && (size_t)size < sizeof custom &&
-        join_path(jb_string_data(&vscode), files[0].name, &file) &&
-        write_text(jb_string_data(&file), custom)) {
-      check_upload(root, jb_string_data(&project), self, "upload", "COM8", 0);
-      expect(esp_flashes == 3,
-             "project flash runner replaces native ESP flash");
-      expect(write_text(jb_string_data(&file), files[0].text),
-             "restore ESP fixture");
-    } else
-      expect(false, "prepare a project flash runner");
+    if (join_path(jb_string_data(&vscode), files[0].name, &file))
+      check_esp_runners(root, jb_string_data(&project), self,
+                        jb_string_data(&file), files[0].text);
+    else
+      expect(false, "locate the ESP fixture");
     esp_output = NULL;
   }
   /* The application and its expected hash travel together, even after a
@@ -1564,6 +1584,9 @@ int main(int argc, char **argv) {
   check_esp_manifests(argv[1], argv[2], argv[0]);
   check_cache_race(argv[1], argv[2], argv[0]);
   check_serial_commands();
+#ifdef _WIN32
+  check_windows_firewall();
+#endif
   jb_string_t editor = {0};
   if (jb_string_init(&editor, jb_heap_allocator()) == HAL_OK &&
       jh_path_join(argv[2], "editor serial fixture", &editor) == HAL_OK) {

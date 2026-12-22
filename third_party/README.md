@@ -232,7 +232,7 @@ Pico SDK pinned here: `tests/test_rp_sdk_support.cmake` checks that the SDK
 detects the pinned triple and that the compiler accepts one of the Zcmp flag
 sets the SDK probes. jhbase also pins the Xtensa toolchain of its ESP32-S3
 profile. HAL takes its Xtensa compiler from ESP-IDF instead, and
-`tests/test_component_manager.py` checks that the jhbase pin names the same
+`tests/check_component_contracts.cmake` checks that the jhbase pin names the same
 release and SHA-256 sums as the ESP-IDF tools manifest.
 
 Native Windows host archives are pinned in `windows_tools_version.conf`.

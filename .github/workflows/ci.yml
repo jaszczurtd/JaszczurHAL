@@ -33,7 +33,7 @@ jobs:
           path: |
             third_party/esp-idf
             ~/.espressif
-          key: esp-idf-${{ runner.os }}-${{ hashFiles('third_party/esp_idf_version.conf', 'security/esp_idf_tools.json', 'scripts/component_manager.py', 'scripts/jh_components.cmake', 'scripts/jh_component_bootstrap.cmake', 'tools/jh/build/jh_esp_*.c', 'config/tooling/esp_idf_components.json') }}
+          key: esp-idf-${{ runner.os }}-${{ hashFiles('third_party/esp_idf_version.conf', 'security/esp_idf_tools.json', 'tools/jh/src/jh_cli_esp_setup.c', 'tools/jh/src/jh_component_git.c', 'scripts/jh_components.cmake', 'scripts/jh_component_bootstrap.cmake', 'tools/jh/build/jh_esp_*.c', 'config/tooling/esp_idf_components.json') }}
 
       - name: Cache authenticated Windows tools
         uses: actions/cache@v5
@@ -93,20 +93,12 @@ jobs:
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
 
-      - name: Test serial fixtures and legacy component management
+      - name: Test serial fixtures
         shell: powershell
         run: |
           $python = '.\.build\windows\venv\Scripts\python.exe'
-          $tests = @(
-            'tests/test_serial_io.py',
-            'tests/test_component_manager.py'
-          )
-          foreach ($test in $tests) {
-            & $python $test .
-            if ($LASTEXITCODE -ne 0) {
-              throw "$test failed with exit code $LASTEXITCODE"
-            }
-          }
+          & $python 'tests/test_serial_io.py' .
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Build ESP32-S3 Phase 3 fixture with pinned ESP-IDF
         id: esp32_phase3_build
@@ -375,7 +367,7 @@ jobs:
           & cmake --version
           foreach ($platform in @('x64', 'Win32')) {
             $build = Join-Path $state.buildRoot "jh-$platform"
-            & cmake -S tools/jh -B $build -A $platform `
+            & cmake -S tools/jh -B $build -A $platform -DBUILD_TESTING=ON -DJH_WITH_INSTALLER=ON `
               "-DPython3_EXECUTABLE=$($state.python)"
             if ($LASTEXITCODE -ne 0) { throw "jh $platform configure failed." }
             & cmake --build $build --config Release --parallel 2
@@ -543,7 +535,7 @@ jobs:
           path: |
             third_party/esp-idf
             ~/.espressif
-          key: esp-idf-${{ runner.os }}-${{ hashFiles('third_party/esp_idf_version.conf', 'security/esp_idf_tools.json', 'scripts/component_manager.py', 'scripts/jh_components.cmake', 'scripts/jh_component_bootstrap.cmake', 'tools/jh/build/jh_esp_*.c', 'config/tooling/esp_idf_components.json') }}
+          key: esp-idf-${{ runner.os }}-${{ hashFiles('third_party/esp_idf_version.conf', 'security/esp_idf_tools.json', 'tools/jh/src/jh_cli_esp_setup.c', 'tools/jh/src/jh_component_git.c', 'scripts/jh_components.cmake', 'scripts/jh_component_bootstrap.cmake', 'tools/jh/build/jh_esp_*.c', 'config/tooling/esp_idf_components.json') }}
 
       # The NVD mirror is not always reachable. A daily cache keeps the full
       # download to one per day, and restore-keys hand the scan the last good

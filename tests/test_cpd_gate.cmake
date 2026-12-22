@@ -56,6 +56,9 @@ foreach(path IN ITEMS src/utils/unity.c src/hal/network/wireguard/core/wireguard
   lacks("${production}" "/${path}" "production scope")
 endforeach()
 contains("${tests_examples}" "/tools/jh/tests/c_layer_consumer.c\n" "host tool tests")
+contains("${scripts_python}" "/tests/test_serial_io.py\n" "serial protocol tests")
+contains("${scripts_python}" "/vscode/runtime/serial_io.py\n" "serial protocol implementation")
+lacks("${scripts_python}" "/tests/hardware/" "hardware fixture exclusion")
 if(NOT scripts_python MATCHES "^([^\n]+\\.py\n)+$")
   message(FATAL_ERROR "Expected nonempty Python-only scope, got ${scripts_python}")
 endif()
@@ -74,13 +77,14 @@ set(config "${repo}/config/tooling/cpd.json")
 file(WRITE "${config}" "${policy}")
 foreach(path IN ITEMS src/main.c src/temporary/generated.c src/wrong-extension.cpp
     tests/fixture/app.c tests/fixture/.build/CMakeCCompilerId.c tests/hardware/board_check/app.c
-    tools/jh/tests/test.c tools/quality/triage.c examples/example.c scripts/tool.py scripts/tool.sh scripts/.build/generated.py)
+    tools/jh/tests/test.c tools/quality/triage.c examples/example.c scripts/tool.py scripts/tool.sh
+    scripts/.build/generated.py tests/hardware/verify.py tests/host.py vscode/runtime/serial.py)
   file(WRITE "${repo}/${path}" "")
 endforeach()
 scan_sources("${repo}" 109 53)
 if(NOT production STREQUAL "${repo}/src/main.c\n${repo}/tools/quality/triage.c\n"
     OR NOT tests_examples STREQUAL "${repo}/examples/example.c\n${repo}/tests/fixture/app.c\n${repo}/tools/jh/tests/test.c\n"
-    OR NOT scripts_python STREQUAL "${repo}/scripts/tool.py\n")
+    OR NOT scripts_python STREQUAL "${repo}/scripts/tool.py\n${repo}/tests/host.py\n${repo}/vscode/runtime/serial.py\n")
   message(FATAL_ERROR "Wrong CPD scope:\n${production}${tests_examples}${scripts_python}")
 endif()
 

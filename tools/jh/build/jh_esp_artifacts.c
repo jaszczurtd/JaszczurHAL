@@ -1,6 +1,6 @@
 /* Toolchain provenance (jh_esp_idf_toolchain.json) and the artifact
- * validation and manifest (jh_esp_idf_artifacts.json) of an ESP-IDF build,
- * as scripts/build_esp_idf.py checks and writes them. The CMakeCache.txt
+ * validation and manifest (jh_esp_idf_artifacts.json) of an ESP-IDF build.
+ * The CMakeCache.txt
  * entries come from the reader `jh firmware read` uses
  * (jh_build_metadata.h). C11. */
 #include "jh_build_metadata.h"

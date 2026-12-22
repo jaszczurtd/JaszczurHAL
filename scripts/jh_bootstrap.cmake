@@ -938,7 +938,7 @@ if(JH_WITH_INSTALLER)
   jh_require_installer_sources("${jhbase_dir}")
   # Also in another dependency root, such as the checkout of the hook's index
   # snapshot: these sources live in its .build, which may have been removed.
-  if(NOT JH_VERIFY_ONLY)
+  if(NOT JH_VERIFY_ONLY AND NOT JH_OFFLINE_BOOTSTRAP)
     set(JH_PREPARE_INSTALLER_SOURCES ON)
   endif()
   jh_installer_sources("${jhbase_dir}" "${dependency_root}")

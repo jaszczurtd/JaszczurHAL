@@ -5,6 +5,7 @@
 #include <string.h>
 
 #ifdef JH_WITH_INSTALLER
+#include "jh_component_archive.h"
 #include "jh_component_install.h"
 #include "jh_esp_internal.h"
 #include "jh_process_support.h"
@@ -660,6 +661,60 @@ const char *jh_component_shared_tool(jh_cli_t *ctx, const char *jhbase,
 }
 #endif
 
+static int component_result(jh_cli_t *ctx, const char *name, const char *tools,
+                            const char *executable, bool changed) {
+  if (ctx->failure.status != HAL_OK)
+    return 0;
+  if (ctx->json) {
+    jh_result_begin(ctx, jh_cli_list_bytes(&ctx->strings) * 2 + 256, 8);
+    jh_result_text(ctx, "command", ctx->command->name);
+    jh_result_text(ctx, "status", "HAL_OK");
+    jh_result_text(ctx, "name", name);
+    if (tools != NULL)
+      jh_result_text(ctx, "toolsRoot", tools);
+    if (executable != NULL) {
+      jh_result_text(ctx, "path", executable);
+      jh_result_boolean(ctx, "changed", changed);
+    }
+    (void)jh_result_finish(ctx);
+  } else if (executable != NULL)
+    (void)jh_cli_stdout(
+        ctx, jh_cli_join(ctx, JH_PARTS(jh_span(executable), jh_span("\n"))));
+  return 0;
+}
+
+#ifdef JH_WITH_INSTALLER
+int jh_cli_component_archive(jh_cli_t *ctx) {
+  if (!jh_cli_value(ctx, opt_root, "install-archive requires --root") ||
+      !jh_cli_value(ctx, opt_component_dir,
+                    "missing archive --component-dir") ||
+      !jh_cli_value(ctx, opt_name, "missing archive --name") ||
+      !jh_cli_value(ctx, opt_url, "missing archive --url") ||
+      !jh_cli_value(ctx, opt_sha256, "missing archive --sha256") ||
+      !jh_cli_value(ctx, opt_stamp, "missing archive --stamp") ||
+      !jh_cli_install_cancellation(ctx))
+    return 0;
+  const char *excluded[] = {ctx->args.values[opt_exclude], NULL};
+  const jh_component_archive_t spec = {
+      .root = jh_cli_checkout(ctx),
+      .directory = jh_cli_path(ctx, ctx->args.values[opt_component_dir],
+                               ctx->base, false),
+      .name = ctx->args.values[opt_name],
+      .url = ctx->args.values[opt_url],
+      .sha256 = ctx->args.values[opt_sha256],
+      .stamp = ctx->args.values[opt_stamp],
+      .ca_file =
+          ctx->args.present[opt_ca_file] ? ctx->args.values[opt_ca_file] : NULL,
+      .exclusions = ctx->args.present[opt_exclude] ? excluded : NULL,
+      .check = ctx->args.present[opt_check]};
+  if (ctx->failure.status != HAL_OK)
+    return 0;
+  bool changed = false;
+  const char *path = jh_component_archive(ctx, &spec, &changed);
+  return component_result(ctx, spec.name, NULL, path, changed);
+}
+#endif
+
 int jh_cli_components(jh_cli_t *ctx) {
   const bool ensure = strcmp(ctx->command->second, "ensure") == 0;
   if (!jh_cli_value(ctx, opt_root,
@@ -741,22 +796,5 @@ int jh_cli_components(jh_cli_t *ctx) {
 #ifdef JH_WITH_INSTALLER
   }
 #endif
-  if (ctx->failure.status != HAL_OK)
-    return 0;
-  if (ctx->json) {
-    jh_result_begin(ctx, jh_cli_list_bytes(&ctx->strings) * 2 + 256, 8);
-    jh_result_text(ctx, "command", ctx->command->name);
-    jh_result_text(ctx, "status", "HAL_OK");
-    jh_result_text(ctx, "name", name);
-    if (tools != NULL)
-      jh_result_text(ctx, "toolsRoot", tools);
-    if (executable != NULL) {
-      jh_result_text(ctx, "path", executable);
-      jh_result_boolean(ctx, "changed", changed);
-    }
-    (void)jh_result_finish(ctx);
-  } else if (executable != NULL)
-    (void)jh_cli_stdout(
-        ctx, jh_cli_join(ctx, JH_PARTS(jh_span(executable), jh_span("\n"))));
-  return 0;
+  return component_result(ctx, name, tools, executable, changed);
 }

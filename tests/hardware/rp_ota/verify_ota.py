@@ -18,7 +18,6 @@ ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import fixture_hardware  # noqa: E402
-import project_config  # noqa: E402
 from vscode.runtime.serial_io import (  # noqa: E402
     open_serial_port,
     read_line,
@@ -126,7 +125,7 @@ def jh_ota(arguments: list[str], password: str | None = None):
         environment[PASSWORD_ENV] = password
         arguments = [*arguments, "--password-env", PASSWORD_ENV]
     result = subprocess.run(
-        [project_config.jh_executable(), "ota", *arguments, "--json"],
+        [fixture_hardware.jh_executable(), "ota", *arguments, "--json"],
         env=environment,
         capture_output=True,
         check=False,
@@ -367,7 +366,7 @@ def main() -> int:
     image_b = args.artifact_dir / "hardware-B.ota"
     signed_a = args.artifact_dir / "hardware-A.signed.ota"
     signed_b = args.artifact_dir / "hardware-B.signed.ota"
-    executable = project_config.jh_executable()
+    executable = fixture_hardware.jh_executable()
     for image, generation, version in (
         (image_a, generation_a, "hw-A"),
         (image_b, generation_b, "hw-B"),

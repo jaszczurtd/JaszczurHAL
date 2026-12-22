@@ -1016,8 +1016,8 @@ static bool esp_plan(jh_compile_ctx_t *c, jb_json_tree_view_t config,
   }
   cc_set(c, plan, "espInputs", cc_root(inputs));
 
-  /* A project extension still takes the legacy runner's flash arguments.
-   * Generated projects naming our compatibility script use native flash. */
+  /* A project extension still takes the original flash arguments. Older
+   * manifests name the HAL compatibility adapter. Use native flash directly. */
   if (c->options->upload && cc_has(esp, "runner")) {
     const char *runner = cc_str(c, cc_get(esp, "runner"));
     jb_json_span_t name = {0};

@@ -42,7 +42,6 @@ Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
 
 $RepoRoot = $PSScriptRoot
-$ComponentManager = Join-Path $RepoRoot 'scripts\component_manager.py'
 $ToolConfig = Join-Path $RepoRoot 'third_party\windows_tools_version.conf'
 $Requirements = Join-Path $RepoRoot 'third_party\windows_requirements.txt'
 $VenvRoot = Join-Path $RepoRoot '.build\windows\venv'
@@ -331,10 +330,12 @@ function Get-BootstrapArchive {
     }
 }
 
+# Read the whole native response before indexing. Windows PowerShell 5.1 can
+# stop a producer early with Select-Object -First 1 and set LASTEXITCODE to -1.
 function Get-BootstrapCMakeVersion {
     param([string]$CMake)
     try {
-        $reported = (& $CMake --version | Select-Object -First 1)
+        $reported = @(& $CMake --version)[0]
         if ($LASTEXITCODE -eq 0 -and $reported -match 'cmake version (\d+\.\d+)') {
             return [version]$Matches[1]
         }
@@ -356,7 +357,7 @@ function Test-BootstrapNinja {
     param([string]$Ninja)
     if (-not $Ninja) { return $false }
     try {
-        $reported = (& $Ninja --version | Select-Object -First 1)
+        $reported = @(& $Ninja --version)[0]
         return ($LASTEXITCODE -eq 0 -and $reported -match '^\d+\.\d+')
     } catch { return $false }
 }
@@ -367,13 +368,13 @@ function Add-BootstrapNinja {
     $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
     if (-not (Test-Path -LiteralPath $vswhere -PathType Leaf)) { return }
     $arguments = @('-latest', '-products', '*', '-requires', 'Microsoft.VisualStudio.Component.VC.Tools.x86.x64')
-    $version = & $vswhere @arguments -property installationVersion | Select-Object -First 1
+    $version = @(& $vswhere @arguments -property installationVersion)[0]
     if ($LASTEXITCODE -ne 0 -or $version -notmatch '^18\.') { return }
     $ninja = Get-Command ninja.exe -CommandType Application -ErrorAction SilentlyContinue |
         Select-Object -First 1 -ExpandProperty Source
     if (-not (Test-BootstrapNinja $ninja)) {
         $ninja = $null
-        $installation = & $vswhere @arguments -property installationPath | Select-Object -First 1
+        $installation = @(& $vswhere @arguments -property installationPath)[0]
         if ($LASTEXITCODE -eq 0 -and $installation) {
             $candidate = Join-Path $installation 'Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja\ninja.exe'
             if ((Test-Path -LiteralPath $candidate -PathType Leaf) -and (Test-BootstrapNinja $candidate)) {
@@ -388,16 +389,13 @@ function Add-BootstrapNinja {
 function Initialize-Jh {
     param([string]$CMake)
     $result = Join-Path ([IO.Path]::GetTempPath()) ('jh-windows-' + [guid]::NewGuid().ToString('N') + '.txt')
-    $previousPath = $env:Path
     try {
         $bootstrap = @("-DJH_ROOT=$RepoRoot", "-DJH_RESULT_FILE=$result")
         if ($VerifyOnly) { $bootstrap += '-DJH_VERIFY_ONLY=ON' }
-        elseif ($UseNativeInstaller) { Add-BootstrapNinja $CMake }
         $bootstrap += @('-P', (Join-Path $RepoRoot 'scripts\jh_bootstrap.cmake'))
         Invoke-Checked $CMake $bootstrap 'Preparing the jh host CLI' | Out-Host
         return (Get-Content -LiteralPath $result -Raw -Encoding UTF8).Trim()
     } finally {
-        $env:Path = $previousPath
         Remove-Item -LiteralPath $result -ErrorAction SilentlyContinue
     }
 }
@@ -492,61 +490,59 @@ Prepare-HostSettings
 Ensure-ManagedPython
 
 $UseNativeInstaller = -not $env:JH_WITH_INSTALLER -or $env:JH_WITH_INSTALLER -match '^(ON|1|TRUE|YES|Y)$'
-if ($UseNativeInstaller) {
-    $BootstrapCMake = Find-BootstrapCMake
-    $env:Path = "$(Split-Path -Parent $BootstrapCMake);$env:Path"
-    $componentEntry = @('-P', (Join-Path $RepoRoot 'scripts\jh_components.cmake'), '--')
-    foreach ($component in @('jhbase', 'utf8proc', 'pcre2')) {
-        if ($component -eq 'jhbase' -and $env:JH_JHBASE_DIR) { continue }
-        $bootstrapSource = $componentEntry + @('component', $component, '--repo-root', $RepoRoot)
-        if ($VerifyOnly) { $bootstrapSource += '--verify-only' } else { $bootstrapSource += '--force' }
-        Invoke-Checked $BootstrapCMake $bootstrapSource "Preparing bootstrap input $component"
-    }
+$BootstrapCMake = Find-BootstrapCMake
+$env:Path = "$(Split-Path -Parent $BootstrapCMake);$env:Path"
+$componentEntry = @('-P', (Join-Path $RepoRoot 'scripts\jh_components.cmake'), '--')
+foreach ($component in @('jhbase', 'utf8proc', 'pcre2')) {
+    if ($component -eq 'jhbase' -and $env:JH_JHBASE_DIR) { continue }
+    $bootstrapSource = $componentEntry + @('component', $component, '--repo-root', $RepoRoot)
+    if ($VerifyOnly) { $bootstrapSource += '--verify-only' } else { $bootstrapSource += '--force' }
+    Invoke-Checked $BootstrapCMake $bootstrapSource "Preparing bootstrap input $component"
+}
+
+$setupPath = $env:Path
+$previousToolsPath = $env:JH_WINDOWS_TOOLS_PATH
+try {
+    if (-not $VerifyOnly) { Add-BootstrapNinja $BootstrapCMake }
     $Jh = Initialize-Jh $BootstrapCMake
     $env:JH_COMPONENT_EXECUTABLE = $Jh
     $env:JH_COMPONENT_EXECUTABLE_ROOT = $RepoRoot
-}
-
-$componentArguments = @('source-components', '--repo-root', $RepoRoot)
-if ($VerifyOnly) { $componentArguments += '--verify-only' } else { $componentArguments += '--force' }
-if ($UseNativeInstaller) {
+    $componentArguments = @('source-components', '--repo-root', $RepoRoot)
+    if ($VerifyOnly) { $componentArguments += '--verify-only' } else { $componentArguments += '--force' }
     Invoke-Checked $BootstrapCMake ($componentEntry + $componentArguments) 'Synchronizing source components'
-} else {
-    Invoke-Checked $VenvPython (@($ComponentManager) + $componentArguments) 'Synchronizing source components'
-}
 
-# The example matrix and its cache tests use the compiler cache pinned by jhbase.
-if ($UseNativeInstaller) {
-    $ccacheArguments = @('components', 'ensure', '--root', $RepoRoot, '--name', 'ccache')
-    if ($VerifyOnly) { $ccacheArguments += '--check' }
-    Invoke-Checked $Jh $ccacheArguments 'Preparing the pinned compiler cache'
-} else {
-    $ccacheArguments = @($ComponentManager, 'component', 'ccache', '--repo-root', $RepoRoot)
+    # The example matrix and its cache tests use the compiler cache pinned by jhbase.
+    $ccacheArguments = @('component', 'ccache', '--repo-root', $RepoRoot)
     if ($VerifyOnly) { $ccacheArguments += '--verify-only' }
-    Invoke-Checked $VenvPython $ccacheArguments 'Preparing the pinned compiler cache'
-}
+    Invoke-Checked $BootstrapCMake ($componentEntry + $ccacheArguments) 'Preparing the pinned compiler cache'
 
-if ($UseNativeInstaller) {
-    $toolArguments = @(
-        'windows', 'tools', '--root', $RepoRoot, '--tools-root', $ToolsRoot,
-        '--build-dir', $BuildRoot, '--python', $VenvPython, '--cmake', $BootstrapCMake
-    )
-    if ($VerifyOnly) { $toolArguments += '--check' }
-    if ($Force) { $toolArguments += '--prefer-managed' }
-    Invoke-Checked $Jh $toolArguments 'Preparing native Windows tools'
-    Add-ResolvedToolsToPath -Native
-} else {
-    $toolArguments = @(
-        $ComponentManager, 'windows-tools', '--repo-root', $RepoRoot,
-        '--tools-root', $ToolsRoot, '--build-root', $BuildRoot
-    )
-    if ($VerifyOnly) { $toolArguments += '--verify-only' }
-    if ($Force) { $toolArguments += '--prefer-managed' }
-    Invoke-Checked $VenvPython $toolArguments 'Preparing native Windows tools'
-    Add-ResolvedToolsToPath
-    Sync-HostEnvironment
-    $Jh = Initialize-Jh 'cmake'
+    if ($UseNativeInstaller) {
+        $env:Path = $setupPath
+        $toolArguments = @(
+            'windows', 'tools', '--root', $RepoRoot, '--tools-root', $ToolsRoot,
+            '--build-dir', $BuildRoot, '--python', $VenvPython, '--cmake', $BootstrapCMake
+        )
+        if ($VerifyOnly) { $toolArguments += '--check' }
+        if ($Force) { $toolArguments += '--prefer-managed' }
+        Invoke-Checked $Jh $toolArguments 'Preparing native Windows tools'
+    } else {
+        # Ninja may be needed to build the private installer. Keep it out
+        # of the system tool search so verify-only sees the same candidates.
+        $env:JH_WINDOWS_TOOLS_PATH = $setupPath
+        $toolArguments = @(
+            'windows-tools', '--repo-root', $RepoRoot,
+            '--tools-root', $ToolsRoot, '--build-root', $BuildRoot
+        )
+        if ($VerifyOnly) { $toolArguments += '--verify-only' }
+        if ($Force) { $toolArguments += '--prefer-managed' }
+        Invoke-Checked $BootstrapCMake ($componentEntry + $toolArguments) 'Preparing native Windows tools'
+    }
+} finally {
+    $env:Path = $setupPath
+    $env:JH_WINDOWS_TOOLS_PATH = $previousToolsPath
 }
+Add-ResolvedToolsToPath -Native:$UseNativeInstaller
+if (-not $UseNativeInstaller) { Sync-HostEnvironment }
 if (-not $FirmwareOnly) {
     $cortexDebugArguments = @(
         'ide', 'configure-debug', '--root', $RepoRoot, '--host-environment', $HostEnvironment

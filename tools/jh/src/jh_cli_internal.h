@@ -142,6 +142,11 @@ typedef enum {
   opt_language,
   opt_minimum_tokens,
   opt_component_dir,
+  opt_url,
+  opt_stamp,
+  opt_exclude,
+  opt_ca_file,
+  opt_riscv_gcc,
   opt_submodules,
   opt_init_submodules,
   opt_entry,
@@ -231,6 +236,7 @@ typedef enum {
   cmd_components_manifest,
 #ifdef JH_WITH_INSTALLER
   cmd_components_ensure,
+  cmd_components_archive,
 #endif
   cmd_examples_list,
   cmd_compiler_cache,
@@ -429,6 +435,7 @@ int jh_cli_ota_firewall(jh_cli_t *ctx);
 int jh_cli_windows_inventory(jh_cli_t *ctx);
 int jh_cli_components(jh_cli_t *ctx);
 int jh_cli_component_manifest(jh_cli_t *ctx);
+int jh_cli_component_archive(jh_cli_t *ctx);
 int jh_cli_esp_setup(jh_cli_t *ctx);
 #ifdef JH_WITH_INSTALLER
 const char *jh_component_ccache(jh_cli_t *ctx, const char *root);

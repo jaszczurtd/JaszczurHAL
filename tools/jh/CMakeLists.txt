@@ -188,7 +188,7 @@ endif()
 target_sources(jh PRIVATE src/jh_cli_components.c src/jh_component_git.c src/jh_cli_esp_setup.c
   src/jh_component_manifest.c)
 if(JH_WITH_INSTALLER)
-  target_sources(jh PRIVATE src/jh_cli_windows_tools.c)
+  target_sources(jh PRIVATE src/jh_cli_windows_tools.c src/jh_component_archive.c)
   target_link_libraries(jh PRIVATE jb::tool_recipes jb::installer jb::archive)
   target_compile_definitions(jh PRIVATE JH_WITH_INSTALLER=1)
 endif()
@@ -348,7 +348,9 @@ if(BUILD_TESTING)
   get_target_property(_jh_failure_sources jh SOURCES)
   # The failure harness uses the CLI without the optional archive installer.
   # Source checkouts, manifest checks and ESP setup are available in both builds.
-  list(REMOVE_ITEM _jh_failure_sources src/main.c src/jh_cli_windows_tools.c)
+  # Windows firewall calls are intercepted in the test translation unit.
+  list(REMOVE_ITEM _jh_failure_sources src/main.c src/jh_cli_windows_tools.c src/jh_firewall_windows.c
+    src/jh_component_archive.c)
   add_library(jh_failure_objects OBJECT ${_jh_failure_sources} json/jh_json_file.c
     build/jh_compile_run.c)
   target_link_libraries(jh_failure_objects PRIVATE jh_host jh_device jh_build Threads::Threads pcre2-8-static)
@@ -454,11 +456,43 @@ if(BUILD_TESTING)
     "-DJH_WORK=${CMAKE_CURRENT_BINARY_DIR}/release-check ż"
     -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_release_metadata.cmake")
   set_tests_properties(test_release_metadata PROPERTIES LABELS cli TIMEOUT 60)
+  if(WIN32 AND JH_WITH_INSTALLER)
+    add_executable(jh_windows_tool_fixture tests/windows_tool_fixture.c)
+    jh_tool_target(jh_windows_tool_fixture)
+    jh_limit_test_memory(jh_windows_tool_fixture)
+    set(jh_windows_fixture "$<TARGET_FILE:jh_windows_tool_fixture>")
+  endif()
   add_test(NAME jh_components COMMAND "${CMAKE_COMMAND}" "-DJH=$<TARGET_FILE:jh>"
+    "-DJH_MODEL=$<TARGET_FILE:jh_library_test>" "-DJH_SUFFIX=${CMAKE_EXECUTABLE_SUFFIX}"
     "-DJH_WORK=${CMAKE_CURRENT_BINARY_DIR}/components-check"
     "-DJH_WITH_INSTALLER=${JH_WITH_INSTALLER}" "-DJH_HAL_SOURCE=${_jh_hal_root}"
     -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_components.cmake")
-  set_tests_properties(jh_components PROPERTIES TIMEOUT 180)
+  if(WIN32)
+    # The recursive Git fixtures launch hundreds of native git processes.
+    set_tests_properties(jh_components PROPERTIES TIMEOUT 600)
+  else()
+    set_tests_properties(jh_components PROPERTIES TIMEOUT 180)
+  endif()
+  if(JH_WITH_INSTALLER)
+    find_program(JH_TEST_OPENSSL openssl HINTS "$ENV{ProgramFiles}/Git/usr/bin"
+      "$ENV{ProgramFiles}/Git/mingw64/bin" REQUIRED)
+    add_executable(jh_archive_fixture tests/test_component_manager.c
+      "${_jh_cli_jhbase}/tests/https_fixture.c")
+    target_include_directories(jh_archive_fixture PRIVATE "${_jh_cli_jhbase}/tests")
+    target_link_libraries(jh_archive_fixture PRIVATE jb::host Threads::Threads)
+    if(WIN32)
+      target_link_libraries(jh_archive_fixture PRIVATE ws2_32)
+    endif()
+    jh_tool_target(jh_archive_fixture)
+    jh_limit_test_memory(jh_archive_fixture)
+    add_test(NAME test_component_manager COMMAND "${CMAKE_COMMAND}"
+      "-DJH=$<TARGET_FILE:jh>" "-DJH_HAL_SOURCE=${_jh_hal_root}"
+      "-DJH_WINDOWS_FIXTURE=${jh_windows_fixture}"
+      "-DJH_FIXTURE=$<TARGET_FILE:jh_archive_fixture>" "-DOPENSSL=${JH_TEST_OPENSSL}"
+      "-DJH_WORK=${CMAKE_CURRENT_BINARY_DIR}/archive check"
+      -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_component_manager.cmake")
+    set_tests_properties(test_component_manager PROPERTIES TIMEOUT 180)
+  endif()
   # The feature registry commands on edited copies of the HAL configuration.
   add_test(NAME jh_features COMMAND "${CMAKE_COMMAND}" "-DJH=$<TARGET_FILE:jh>"
     "-DJH_HAL_SOURCE=${CMAKE_CURRENT_SOURCE_DIR}/../.."
@@ -563,6 +597,14 @@ if(BUILD_TESTING)
     jh_monitor_core APPEND PROPERTY LABELS test_vscode_native_upload)
   set_property(TEST jh_serial jh_monitor jh_monitor_core jh_cli_failures
     APPEND PROPERTY LABELS test_vscode_windows_serial)
+  set_property(TEST jh_serial jh_monitor jh_monitor_core
+    APPEND PROPERTY LABELS test_vscode_serial_persistent)
+  set_property(TEST jh_rp_artifacts APPEND PROPERTY LABELS test_rp_ota_artifacts)
+  if(WIN32)
+    set_property(TEST jh_cli_failures APPEND PROPERTY LABELS test_ota_firewall_config)
+  elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    set_property(TEST jh_cli APPEND PROPERTY LABELS test_ota_firewall_config)
+  endif()
   set_property(TEST jh_bootsel jh_bootsel_platform jh_cli_failures
     APPEND PROPERTY LABELS test_vscode_windows_bootsel)
   set_property(TEST jh_ide_tools jh_cli_failures jh_monitor_core

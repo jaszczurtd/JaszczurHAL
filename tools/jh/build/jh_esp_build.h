@@ -21,7 +21,7 @@ typedef enum {
   JH_ESP_ACTION_FLASH
 } jh_esp_action_t;
 
-/** One invocation, as the options of build_esp_idf.py. Paths are UTF-8; an
+/** One invocation of jh esp. Paths are UTF-8; an
  * empty string marks an option the caller did not give. Relative project,
  * output, source, include directory and link library paths resolve against
  * the project directory as the runner did; a relative project or project

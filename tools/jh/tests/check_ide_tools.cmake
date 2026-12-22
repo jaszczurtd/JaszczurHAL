@@ -19,6 +19,16 @@ file(COPY "${root}/examples/13_adc/device_tree.json" DESTINATION "${consumer}")
 file(MAKE_DIRECTORY "${editor}")
 file(COPY "${root}/examples/13_adc/.vscode/jaszczurhal.project.json" DESTINATION "${editor}")
 file(WRITE "${editor}/settings.json" [=[{"jaszczurhal.uploadPort":"COM17","editor.tabSize":2}]=])
+# An OTA project can pass a masked VS Code input to the CLI. Keep this
+# binding when replacing the managed task, without copying arbitrary values.
+file(READ "${editor}/jaszczurhal.project.json" manifest)
+string(JSON manifest SET "${manifest}" ota [[{"passwordEnv":"PROBE_OTA_PASSWORD"}]])
+file(WRITE "${editor}/jaszczurhal.project.json" "${manifest}")
+file(WRITE "${editor}/tasks.json" [=[{
+  "inputs":[{"id":"devicePin","type":"promptString","password":true}],
+  "tasks":[{"label":"Project: Upload (OTA)","options":{"env":{
+    "PROBE_OTA_PASSWORD":"${input:devicePin}","EXTRA":"literal-marker"}}}]
+}]=])
 set(extra "${consumer}/extra.json")
 set(spec [=[{"schemaVersion":1,"after":"Project: Upload (UF2 / BOOTSEL)",
  "task":{"label":"Extra task","type":"process","command":"example"},
@@ -41,11 +51,24 @@ foreach(index RANGE 0 ${end})
       message(FATAL_ERROR "Extra task in wrong position")
     endif()
     math(EXPR matches "${matches}+1")
+  elseif(name STREQUAL "Project: Upload (OTA)")
+    set(ota "${index}")
   endif()
   set(previous "${name}")
 endforeach()
 if(NOT matches EQUAL 1 OR NOT tab EQUAL 2 OR settings MATCHES "uploadPort")
   message(FATAL_ERROR "Wrong consumer tasks or settings")
+endif()
+string(JSON binding GET "${tasks}" tasks ${ota} options env PROBE_OTA_PASSWORD)
+if(NOT binding STREQUAL [[${input:devicePin}]] OR tasks MATCHES "literal-marker")
+  message(FATAL_ERROR "Incorrect OTA password prompt binding")
+endif()
+string(JSON unsafe SET "${tasks}" tasks ${ota} options env PROBE_OTA_PASSWORD [["literal-marker"]])
+file(WRITE "${editor}/tasks.json" "${unsafe}")
+invoke(0 ide vscode sync ${args} --json)
+file(READ "${editor}/tasks.json" sanitized)
+if("${stdout}${stderr}${sanitized}" MATCHES "literal-marker")
+  message(FATAL_ERROR "A literal OTA password was copied to the generated task or output")
 endif()
 set(keys "${editor}/keybindings.reference.json")
 file(READ "${keys}" bindings)

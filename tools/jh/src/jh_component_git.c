@@ -104,15 +104,21 @@ static bool matching_origin(git_component_t *g, const char *directory,
   return matching;
 }
 
-static bool checkout_revision(git_component_t *g, const char *directory,
-                              const char *reference) {
+static const char *revision_problem(git_component_t *g, const char *directory,
+                                    const char *reference) {
   jb_fs_info_t info = {0};
+  const hal_status_t seen = jb_fs_status(directory, false, &info);
+  if (seen == HAL_ENOENT)
+    return "missing checkout";
+  if (seen != HAL_OK || info.kind != JB_FS_DIRECTORY)
+    return "cannot access checkout directory";
   const char *git = esp_join(&g->env, directory, ".git");
-  return jb_fs_status(directory, false, &info) == HAL_OK &&
-         info.kind == JB_FS_DIRECTORY &&
-         jb_fs_status(git, false, &info) == HAL_OK &&
-         (info.kind == JB_FS_DIRECTORY || info.kind == JB_FS_REGULAR) &&
-         git_value(g, directory, GIT_ARGS("rev-parse", "HEAD"), reference);
+  if (jb_fs_status(git, false, &info) != HAL_OK ||
+      (info.kind != JB_FS_DIRECTORY && info.kind != JB_FS_REGULAR))
+    return "non-git directory";
+  return git_value(g, directory, GIT_ARGS("rev-parse", "HEAD"), reference)
+             ? NULL
+             : "HEAD differs from the pin";
 }
 
 static bool valid_ref(const char *ref) {
@@ -512,7 +518,7 @@ static bool check_entry(git_component_t *g, const char *directory,
 static bool clean_checkout(git_component_t *g, const char *directory,
                            const char *repo, const char *reference,
                            unsigned depth, const char **problem) {
-  if (depth > 32 || !checkout_revision(g, directory, reference) ||
+  if (depth > 32 || revision_problem(g, directory, reference) != NULL ||
       !matching_origin(g, directory, repo)) {
     if (*problem == NULL)
       *problem = ESP_TEXT(&g->env, jh_span("unexpected revision or origin in "),
@@ -824,10 +830,9 @@ static bool submodule_status(git_component_t *g, const char *directory,
 static bool check_pin(git_component_t *g, const git_pin_t *pin,
                       const char *directory, submodule_action_t action,
                       bool exact, const char **problem) {
-  if (!checkout_revision(g, directory, pin->ref)) {
-    *problem = "checkout is missing or HEAD differs from the pin";
+  *problem = revision_problem(g, directory, pin->ref);
+  if (*problem != NULL)
     return false;
-  }
   if (!matching_origin(g, directory, pin->repo)) {
     *problem = "configured origin differs from the pin";
     return false;
@@ -908,7 +913,7 @@ static bool fetch_origin(git_component_t *g, const git_pin_t *pin,
 
 static bool prepare(git_component_t *g, const git_pin_t *pin,
                     const char *staging, const char **problem) {
-  const bool local = checkout_revision(g, pin->path, pin->ref);
+  const bool local = revision_problem(g, pin->path, pin->ref) == NULL;
   const char *format = strlen(pin->ref) == 40 ? "--object-format=sha1"
                                               : "--object-format=sha256";
   if (!git_ok(g, staging, GIT_ARGS("init", "-q", "--template=", format),
@@ -1647,7 +1652,7 @@ static bool replace_checkout(git_component_t *g, const git_pin_t *pin,
       (void)ESP_FAIL(e, jh_span("component destination must be a directory: "),
                      jh_span(pin->path));
     } else if (exists && !pin->clean && !pin->preserve_changes &&
-               checkout_revision(g, pin->path, pin->ref)) {
+               revision_problem(g, pin->path, pin->ref) == NULL) {
       const char *current = esp_resolve(e, pin->path, e->repo_root);
       checkout_layout_t layout;
       if (inspect_checkout_layout(g, current, &layout)) {

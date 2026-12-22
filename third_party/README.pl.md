@@ -253,7 +253,7 @@ toolchainu RISC-V. Podbicie tego pinu w jhbase musi pasować do przypiętego tu
 Pico SDK: `tests/test_rp_sdk_support.cmake` sprawdza, czy SDK wykrywa przypięty
 triple i czy kompilator przyjmuje któryś z zestawów flag Zcmp testowanych
 przez SDK. jhbase przypina też toolchain Xtensa dla swojego profilu ESP32-S3.
-HAL bierze kompilator Xtensa z ESP-IDF, a `tests/test_component_manager.py`
+HAL bierze kompilator Xtensa z ESP-IDF, a `tests/check_component_contracts.cmake`
 sprawdza, czy pin jhbase wskazuje to samo wydanie i te same sumy SHA-256 co
 manifest narzędzi ESP-IDF.
 

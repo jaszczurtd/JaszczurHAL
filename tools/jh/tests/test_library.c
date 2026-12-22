@@ -871,6 +871,32 @@ static int fixture_esptool_write(int argc, char **argv) {
   return fixture_env("JH_TEST_ESP_FLASH_FAIL") ? 17 : 0;
 }
 
+/* Stand in for both interpreters of esp setup. The SDK must receive a
+ * separate bytecode cache, and a check must leave it untouched. */
+static int setup_interpreter(int argc, char **argv, const char *installed) {
+  if (argc == 4 && strcmp(argv[1], "-c") == 0) {
+    if (strcmp(argv[3], "[\"esp-coredump\",\"esptool\"]") != 0)
+      return 2;
+    printf("{\"missing\":[],\"versions\":{\"esp-coredump\":\"%s\","
+           "\"esptool\":\"5.3.1\"}}\n",
+           esp_is_file(installed) ? "1.16.0" : "1.17.0");
+    return 0;
+  }
+  if (argc > 2 && strcmp(argv[1], "-m") == 0 && strcmp(argv[2], "pip") == 0) {
+    bool changed = false;
+    if (jb_file_write_atomic(installed, "ok", 2, false, &changed) != HAL_OK)
+      return 3;
+  } else {
+    const char *cache = fixture_env("PYTHONPYCACHEPREFIX");
+    if (argc < 5 || strstr(argv[1], "idf_tools.py") == NULL || !cache)
+      return 4;
+    if (!fixture_env("PYTHONDONTWRITEBYTECODE") &&
+        jb_fs_mkdir(cache, true) != HAL_OK)
+      return 5;
+  }
+  return component_request(argc, argv);
+}
+
 static int run_fixture(int argc, char **argv) {
   /* The fixture copies this binary under SDK tool names to exercise the
    * provenance and Ninja checks through real child processes. */
@@ -1041,9 +1067,12 @@ int main(int argc, char **argv) {
   jh_failure_init(&failure);
   const jh_esp_options_t options = {0};
   jh_esp_t esp = {.options = &options, .failure = &failure};
-  const int result = esp_environment_capture(&esp, &fixture_environment)
-                         ? run_fixture(argc, argv)
-                         : 70;
+  int result = 70;
+  if (esp_environment_capture(&esp, &fixture_environment)) {
+    const char *installed = fixture_env("JH_TEST_ESP_SETUP");
+    result = installed ? setup_interpreter(argc, argv, installed)
+                       : run_fixture(argc, argv);
+  }
   jh_list_destroy(&fixture_environment);
   jh_failure_destroy(&failure);
   return result;

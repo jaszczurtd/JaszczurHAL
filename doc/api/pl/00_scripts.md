@@ -43,7 +43,9 @@ Pliki wynikowe kompilacji i testów trafiają do `.build/`, a zarządzane zależ
 
 ## Wspólna konfiguracja narzędzi
 
-W katalogu `config/tooling/` znajdują się wersjonowane dane konfiguracyjne używane przez skrypty, generatory, CMake i narzędzia przygotowujące komputer. Każdy plik JSON ma `schemaVersion: 1` i opisuje jeden obszar konfiguracji:
+Poniższe pliki w `config/tooling/` korzystają z wersji 1 schematu.
+Zawierają konfigurację dla skryptów, generatorów, CMake i narzędzi
+przygotowujących środowisko pracy.
 
 | Plik danych | Znaczenie |
 |---|---|
@@ -51,7 +53,16 @@ W katalogu `config/tooling/` znajdują się wersjonowane dane konfiguracyjne uż
 | `board_components.json` | Definiuje prawidłowe komponenty płytek, providerów i wzajemnie wykluczające się grupy. |
 | `managed_components.json` | Definiuje zarządzane komponenty źródłowe/narzędziowe, metadane walidacji, domyślną kolejność oraz skrypty startowe zgodności. |
 
-Skrypty Pythona odczytują tę konfigurację przez `scripts/tooling_contract.py`, a ścieżki nazwanych plików wynikowych ustalają przez `scripts/repository_layout.py`. Podczas zwykłej konfiguracji CMake nie odczytuje tych plików JSON: korzysta z `cmake/generated/jh_board_components_registry.cmake`, który generator płytek tworzy na podstawie `board_components.json`.
+Polecenia `jh generate features`, `jh generate boards` i `jh generate device-defaults`
+odczytują ścieżki plików wynikowych z sekcji `generatedArtifacts` w `artifacts.json`.
+Ścieżki są względne wobec katalogu głównego repozytorium. CMake wczytuje
+rejestr komponentów płytek z `cmake/generated/jh_board_components_registry.cmake`.
+Plik ten tworzy `jh generate boards` na podstawie `board_components.json`.
+
+[Skrypty komponentów](#skrypty-komponentów-zarządzanych) i `jh components` wybierają
+zależności na podstawie `managed_components.json`. Przy instalacji z archiwum
+w prywatnym katalogu `jh` odczytuje nazwy plików pinu, manifestu, znacznika
+wersji i wykluczeń z sekcji `archiveMetadata` w `artifacts.json`.
 
 Po zmianie konfiguracji komponentów płytki lub innych danych wejściowych generatora odśwież pliki generowane, a następnie sprawdź ich aktualność:
 
@@ -507,8 +518,11 @@ repozytorium.
 Użyj `jh esp`, aby zbudować, sprawdzić lub wgrać firmware. VS Code i dispatcher
 przykładów korzystają przy kompilacji z tego samego backendu przez `jh compile`.
 Runner bibliotek wywołuje backend bezpośrednio. Źródła i zależności komponentów
-określa `config/tooling/esp_idf_components.json`. Dotychczasowe skrypty mogą
-wywoływać `scripts/build_esp_idf.py flash`, który uruchamia `jh esp flash`.
+określa `config/tooling/esp_idf_components.json`. Polecenie
+`jh esp flash` wgrywa zweryfikowany obraz na urządzenie.
+Skrypt pomiarowy w wersji jhbase `65116e1` nadal wywołuje
+`scripts/build_esp_idf.py flash`. Ten adapter zgodności przekazuje
+żądanie do `jh esp flash`. W nowych skryptach używaj bezpośrednio `jh`.
 
 | Polecenie | Zachowanie |
 |---|---|
@@ -613,10 +627,11 @@ repozytoria Git, wersje, archiwa i sumy SHA-256. Kolejność i nazwy określa
 `config/tooling/managed_components.json`. Przy `JH_WITH_INSTALLER=OFF`
 polecenie `jh components source` nadal przygotowuje źródła z Gita,
 a `jh esp setup` obsługuje ESP-IDF. Na Linuksie CMake może przebudować
-prywatne instalacje cppcheck i picotool. Starszy instalator wywołuje
-`scripts/component_manager.py` do pobrania i rozpakowania nowych lub
-wymienianych archiwów, przy instalacji na Windows w tym trybie oraz
-w razie braku natywnego CLI.
+prywatne instalacje cppcheck i picotool. Mniejszy wariant CLI weryfikuje
+istniejące instalacje z archiwów. Do instalacji lub naprawy archiwum albo
+przygotowania narzędzi Windows CMake buduje osobny `jh` z obsługą instalatora.
+Wymaga to zależności potrzebnych do kompilacji instalatora. ESP-IDF nadal
+korzysta z własnych narzędzi w Pythonie.
 
 Dedykowane skrypty wczytują wersje zapisane w
 `third_party/*_version.conf`. Normalnie używaj
@@ -948,23 +963,16 @@ generowane nagłówki modułów i płytki, rozwiązany JSON płytki, nagłówek 
 linkowania oraz źródło referencyjne; projekt korzystający bezpośrednio z
 kompilatora może skompilować i zlinkować te artefakty bez wywoływania Pythona.
 
-### `scripts/project_config.py`
-
-Skrypty Pythona ustalają ścieżkę do `jh` przez `jh_executable()`. Funkcja
-używa `JH_EXECUTABLE`, chyba że `JH_EXECUTABLE_ROOT` wskazuje inny checkout.
-W razie potrzeby bootstrap przygotowuje `jh`, a moduł ustawia obie zmienne
-dla procesów potomnych. `run_jh()` zwraca kod zakończenia i wynik w JSON.
+### `jh config`
 
 `jh config inspect` odczytuje nagłówek projektu. `jh config build` wybiera
 platformę i wariant oraz zbiera żądania funkcji wraz z ich źródłami.
 [README jh](../../../tools/jh/README.pl.md#konfiguracja-projektu) opisuje
 czytnik i jego 64-bitową arytmetykę.
 
-Podpolecenie `cmake` przekazuje argumenty do `jh config cmake`. To natywne
-polecenie sprawdza żądane funkcje i zapisuje funkcje, definicje, targety,
-warianty i wartości makr jednej kompilacji jako plik CMake. CMake wywołuje
-je bezpośrednio, bez tego adaptera i Pythona, po sprawdzeniu przygotowanego
-programu; configure nie buduje narzędzia. Wartość spoza
+`jh config cmake` sprawdza żądane funkcje i zapisuje funkcje, definicje,
+targety, warianty i wartości makr jednej kompilacji jako plik CMake. Podczas
+konfiguracji CMake sprawdza i uruchamia przygotowany program. Wartość spoza
 zakresu 64 bitów albo ponad limit `jh` nie ma liczby i błędem kończy się tylko
 odczyt tej wartości przez `jh_project_value()`; błędny literał w dowolnej
 wartości przerywa configure. Diagnostyka używa prefiksów
@@ -972,13 +980,13 @@ wartości przerywa configure. Diagnostyka używa prefiksów
 Zasady dotyczące nagłówka opisuje część
 [platformy i warianty](../../pl/FwProjectWorkflow.md#platformy-i-warianty).
 
-### `scripts/device_tree_project.py`
+### `jh hardware list` i `jh hardware resolve`
 
 Skrypty testów sprzętowych odczytują listę montaży z pliku
 [`device_tree.json`](../../pl/FwProjectWorkflow.md#projekty-z-device-tree)
-przez `jh hardware list`. Moduł wywołuje `jh hardware resolve`, aby odczytać
+przez `jh hardware list`. Wywołują `jh hardware resolve`, aby odczytać
 opis sprzętu wybranego montażu i opcjonalnie numery pinów na jego płytce.
-Nie zapisuje przy tym plików kompilacji.
+Oba polecenia pozostawiają pliki kompilacji bez zmian.
 
 Runnery bibliotek pobierają nazwę katalogu kompilacji z `jh library key`.
 
@@ -1051,16 +1059,6 @@ ani przykład nie może nadpisywać makra zegara Pico SDK. Opcja
 `sdkconfig` kompilacji ESP-IDF z domyślnym drzewem `TARGET`; etap bramki
 `esp-idf` przekazuje konfiguracje swoich kompilacji fixture'ów. Oba polecenia
 opisuje [README jh](../../../tools/jh/README.pl.md).
-
-### `scripts/tooling_contract.py` oraz `scripts/repository_layout.py`
-
-Moduły do wczytywania wersjonowanych modeli danych z
-`config/tooling/`. `tooling_contract.py` waliduje wspólny schemat i pola o
-zadeklarowanych typach; `repository_layout.py` udostępnia nazwane metadane
-archiwów oraz wersjonowane ścieżki plików generowanych. Katalogi domenowe pozostają
-oddzielnymi dokumentami JSON zamiast jednego globalnego modułu tekstowego.
-Wykaz danych, polecenia generujące pliki oraz zasady utrzymania formatu są
-zdefiniowane w [Interfejsach narzędziowych](#interfejsy-narzędziowe).
 
 ### `jh ide vscode`
 

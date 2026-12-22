@@ -178,7 +178,7 @@ static const option_spec_t options[] = {
     {"slot-size", "<bytes>",
      "OTA payload capacity advertised by the device (excluding the RP header)"},
     {"sha256", "<hex>",
-     "Expected SHA-256 of the OTA input file or ESP flash manifest"},
+     "Expected SHA-256 of the archive, OTA input file or ESP flash manifest"},
     {"mode", "<pico|probe|esp|any>",
      "Port class the monitor waits for without a port (default: pico)"},
     {"lock-policy", "<wait|replace-own|replace-any>",
@@ -217,6 +217,12 @@ static const option_spec_t options[] = {
     {"component-dir", "<path>",
      "Component checkout directory: verified for Pico SDK, FreeRTOS, ESP-IDF "
      "and jhbase, prepared for other components"},
+    {"url", "<url>", "Pinned HTTPS or local file URL of the archive"},
+    {"stamp", "<text>", "Version stamp of the archive installation"},
+    {"exclude", "<path>", "Archive member to omit and record in the manifest"},
+    {"ca-file", "<path>", "PEM trust store for the archive download"},
+    {"riscv-gcc", "<path>",
+     "Verified RISC-V GCC in the private tools directory"},
     {"submodules", "<paths>", "Override the source component's submodule list"},
     {"init-submodules", NULL,
      "Initialize missing external SDK or kernel submodules"},
@@ -525,7 +531,8 @@ static const jh_command_spec_t commands[] = {
     {"components",
      "check-manifest",
      "components.check-manifest",
-     {opt_root, opt_component_dir, opt_name, opt_count}},
+     {opt_root, opt_component_dir, opt_name, opt_url, opt_sha256, opt_stamp,
+      opt_count}},
 #ifdef JH_WITH_INSTALLER
     {"components",
      "ensure",
@@ -533,6 +540,11 @@ static const jh_command_spec_t commands[] = {
      {opt_root, opt_name, opt_check, opt_cmake, opt_git, opt_jobs,
       opt_component_dir, opt_sdk_dir, opt_submodules, opt_init_submodules,
       opt_count}},
+    {"components",
+     "install-archive",
+     "components.install-archive",
+     {opt_root, opt_name, opt_component_dir, opt_url, opt_sha256, opt_stamp,
+      opt_exclude, opt_check, opt_ca_file, opt_count}},
 #endif
     {"example",
      "list",
@@ -758,7 +770,7 @@ static const jh_command_spec_t commands[] = {
      "tools",
      "windows.tools",
      {opt_root, opt_tools_root, opt_build_dir, opt_python, opt_check,
-      opt_prefer_managed, opt_cmake, opt_git, opt_count}},
+      opt_prefer_managed, opt_cmake, opt_git, opt_riscv_gcc, opt_count}},
 #endif
     {"esp",
      "setup",
@@ -842,11 +854,15 @@ static const char workflow_usage[] =
     "       jh components source --root <path> --name <component>"
     " [--component-dir <path>] [--check]\n"
     "       jh components check-manifest --root <path> --component-dir <path>"
-    " --name <executable>\n"
+    " --name <executable> [--url <url> --sha256 <hex> --stamp <text>]\n"
 #ifdef JH_WITH_INSTALLER
     "       jh windows tools --root <path> [--check] [--prefer-managed]\n"
     "       jh components ensure --root <path> --name <component>"
     " [--check] [--jobs <count>]\n"
+    "       jh components install-archive --root <path> --component-dir "
+    "<path>\n"
+    "          --name <executable> --url <url> --sha256 <hex> --stamp <text>"
+    " [--exclude <path>] [--ca-file <path>] [--check]\n"
 #endif
     "       jh example list --root <path>\n"
     "       jh ide refresh-intellisense --root <path> --project <path>"
@@ -1190,6 +1206,21 @@ static bool select_vscode_action(jh_cli_t *ctx) {
       JH_PARTS(jh_span("unsupported action '"), jh_span(action), jh_span("'")));
 }
 
+static bool validate_json_version(jh_cli_t *ctx) {
+  if (ctx->args.present[opt_json_version]) {
+    if (!jh_cli_require(ctx, ctx->json ? HAL_OK : HAL_EINVAL, 2,
+                        "--json-version requires --json"))
+      return false;
+    const size_t requested =
+        jh_cli_count(ctx, opt_json_version, 1, UINT32_MAX,
+                     "--json-version requires an unsigned major version");
+    if (!jh_cli_require(ctx, requested == 1 ? HAL_OK : HAL_EUNSUPPORTED, 2,
+                        "unsupported JSON result version; supported: 1"))
+      return false;
+  }
+  return true;
+}
+
 static int dispatch(jh_cli_t *ctx, size_t argc, const char *const *argv) {
   parse_arguments(ctx, argc, argv);
   if (jb_vector_size(&ctx->args.command) &&
@@ -1202,17 +1233,8 @@ static int dispatch(jh_cli_t *ctx, size_t argc, const char *const *argv) {
   }
   if (ctx->failure.status != HAL_OK)
     return 0;
-  if (ctx->args.present[opt_json_version]) {
-    if (!jh_cli_require(ctx, ctx->json ? HAL_OK : HAL_EINVAL, 2,
-                        "--json-version requires --json"))
-      return 0;
-    const size_t requested =
-        jh_cli_count(ctx, opt_json_version, 1, UINT32_MAX,
-                     "--json-version requires an unsigned major version");
-    if (!jh_cli_require(ctx, requested == 1 ? HAL_OK : HAL_EUNSUPPORTED, 2,
-                        "unsupported JSON result version; supported: 1"))
-      return 0;
-  }
+  if (!validate_json_version(ctx))
+    return 0;
   if (ctx->args.present[opt_help] || argc == 1) {
     show_help(ctx, false);
     return 0;
@@ -1366,6 +1388,8 @@ static int dispatch(jh_cli_t *ctx, size_t argc, const char *const *argv) {
 #endif
     return jh_cli_components(ctx);
 #ifdef JH_WITH_INSTALLER
+  case cmd_components_archive:
+    return jh_cli_component_archive(ctx);
   case cmd_windows_tools:
     return jh_cli_windows_tools(ctx);
 #endif

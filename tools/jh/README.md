@@ -1441,9 +1441,17 @@ development package (`libssl-dev` on Debian and Ubuntu).
 With `JH_WITH_INSTALLER=OFF`, `jh components source` still prepares Git
 checkouts and `jh esp setup` handles ESP-IDF. On Linux, CMake also manages
 private cppcheck and picotool builds. `jh components check-manifest` verifies
-the files and links in an existing legacy tool archive installation. The
-legacy installer still uses Python to download and extract those archives,
-for older Windows installations and when a native CLI is unavailable.
+the files and links in an existing installation. To install or repair an
+archive in a private directory, the CMake adapter calls
+`jh components install-archive` with the pinned URL, SHA-256 and version
+stamp. It builds a separate installer-enabled CLI for this operation and
+for Windows setup. The installer checks the digest and extracts the ZIP or
+tar.gz into a temporary directory before replacing the installation.
+Trailing separators in `--dir` and `--component-dir` are optional. A private
+Windows install can reuse a tools root managed by the shared installer.
+Each replacement uses a unique backup name. A cleanup warning reports the
+old tree's location after a successful install. Later runs leave that
+backup alone.
 
 `jh components ensure --root <path> --name <component>` installs or checks
 cppcheck, PMD, the RISC-V or Xtensa toolchain, the minimum CMake, or ccache.
@@ -1454,7 +1462,7 @@ The same command prepares the Git sources in the HAL catalog, including
 Unity, Pico SDK, FreeRTOS and ESP-IDF with their pinned submodules. For Pico SDK,
 FreeRTOS, ESP-IDF and jhbase, `--component-dir <path>` selects a checkout the
 caller manages, and jh only verifies it. Other components are prepared in that
-directory, like `--dir` of `scripts/component_manager.py`. There jh replaces
+directory, as with `--dir` in the `ensure_*.sh` scripts. There jh replaces
 only an empty directory or a clean checkout, and keeps the previous checkout
 unless jh installed it and it is unchanged. It refuses a directory with other
 files, a file system root and the working directory.

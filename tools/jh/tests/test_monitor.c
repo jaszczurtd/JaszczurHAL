@@ -612,6 +612,23 @@ static bool set_environment(const char *name, const char *value) {
 #endif
 }
 
+#ifndef _WIN32
+/* Keep the exited child in /proc until the caller reaps it. Unlike an
+ * absent PID, this gives us a successful read of zero bytes. */
+static void check_empty_cmdline(pid_t child, jb_string_t *text) {
+  siginfo_t info = {0};
+  if (!expect(child > 0 &&
+                  waitid(P_PID, (id_t)child, &info, WEXITED | WNOWAIT) == 0,
+              "wait for the child without reaping it"))
+    return;
+  (void)expect(jh_process_command_line(jh_process_id(), text) == HAL_OK &&
+                   jb_string_size(text) > 0 &&
+                   jh_process_command_line((uint32_t)child, text) == HAL_OK &&
+                   jb_string_size(text) == 0,
+               "an empty command line clears the previous result");
+}
+#endif
+
 static void test_process(const char *temporary) {
   jb_string_t text = {0}, again = {0}, old = {0};
   if (!expect(jb_string_init(&text, jb_heap_allocator()) == HAL_OK &&
@@ -665,6 +682,7 @@ static void test_process(const char *temporary) {
               ? 0
               : 1);
   }
+  check_empty_cmdline(lone, &text);
   int lone_status = 0;
   (void)expect(lone > 0 && waitpid(lone, &lone_status, 0) == lone &&
                    WIFEXITED(lone_status) && WEXITSTATUS(lone_status) == 0,

@@ -1,5 +1,5 @@
-/* The build and artifacts actions of scripts/build_esp_idf.py: stages,
- * version pin, managed components (scripts/ensure_*.sh until stage 6), SDK
+/* The build and artifacts actions of jh esp: stages,
+ * version pin, managed components, SDK
  * preparation, the exported ESP-IDF environment, idf.py reconfigure,
  * cmake --build, the device tree ABI pass and the failure diagnostic. C11. */
 #include "jh_esp_internal.h"
@@ -35,7 +35,7 @@ void jh_esp_result_destroy(jh_esp_result_t *result) {
   memset(result, 0, sizeof *result);
 }
 
-/* ---- Version pin (component_manager.parse_config) ---- */
+/* ---- Version pin ---- */
 
 /* Values of third_party/esp_idf_version.conf. */
 bool esp_load_sdk_pin(jh_esp_t *e, jh_esp_pin_t *pin) {
@@ -269,7 +269,7 @@ static bool export_environment(jh_esp_t *e) {
       !esp_storage(e, jb_string_init(&text, jb_heap_allocator())) ||
       !esp_storage(e, jb_string_init(&error_text, jb_heap_allocator())))
     goto done;
-  /* component_manager.python_environment() */
+  /* Keep the SDK checkout free of Python bytecode. */
   const char *cache = esp_environment_get(&baseline, "PYTHONPYCACHEPREFIX");
   if (cache == NULL || cache[0] == '\0')
     (void)esp_environment_set(

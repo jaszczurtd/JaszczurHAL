@@ -226,7 +226,8 @@ not depend on the host.
 
 The CPD stage uses the authenticated PMD 7.26.0 distribution managed under
 `third_party/pmd`. It scans C/C++ implementation files rather than headers and
-Python files below `scripts/`, while excluding generated and vendored sources.
+Python files under `scripts/`, `tests/` and `vscode/`. The scan excludes
+`tests/hardware/`, generated files and vendored sources.
 Every C/C++ duplicate group from 100 tokens blocks in production, tests, and
 examples; every Python-script group from 50 tokens also blocks. No baseline or
 allowlist can hide an existing group. The report computes the union of

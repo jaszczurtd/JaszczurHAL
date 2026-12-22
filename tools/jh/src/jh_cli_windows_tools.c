@@ -1,7 +1,9 @@
 #include "jh_build_support.h"
+#include "jh_component_archive.h"
 #include "jh_component_install.h"
 #include "jh_esp_internal.h"
 #include "jh_host_tools.h"
+#include "jh_json_digest.h"
 #include <jb/archive.h>
 #include <jb/filesystem.h>
 #include <jb/installer.h>
@@ -49,65 +51,109 @@ static bool siblings(jh_cli_t *ctx, const char *program,
   return true;
 }
 
-static bool compatible(win_tool_t *tool, const char *program) {
-  jh_cli_t *ctx = tool->ctx;
-  const char *name = tool->recipe->name;
-  const char *const args[] = {tool->recipe->probe, NULL};
+static const char *probe_output(jh_cli_t *ctx, const char *program,
+                                const char *arg, bool include_error) {
+  const char *const args[] = {arg, NULL};
   jh_process_capture_t output = {0};
   uint32_t code;
   const hal_status_t status =
       jh_host_capture(program, ctx->base, args, 15000, &output, &code);
-  const char *combined =
-      jh_cli_text(ctx, JH_PARTS(jh_string_span(&output.out), jh_span("\n"),
-                                jh_string_span(&output.error)));
+  const char *combined = NULL;
+  if (status == HAL_OK && code == 0) {
+    const jb_json_span_t extra =
+        include_error ? jh_string_span(&output.error) : jh_span("");
+    combined = jh_cli_text(
+        ctx, JH_PARTS(jh_string_span(&output.out), jh_span("\n"), extra));
+  }
   jh_host_capture_destroy(&output);
-  if (status != HAL_OK || code != 0)
+  return combined;
+}
+
+static bool word_char(char c) { return isalnum((unsigned char)c) || c == '_'; }
+
+/* The private installer accepts mixed-case banners and picotool commands
+ * listed as individual words in either output stream. */
+static bool mentions(const char *text, const char *term, bool whole_word) {
+  const size_t n = strlen(term);
+  for (const char *p = text; *p; ++p) {
+    if (_strnicmp(p, term, n) != 0)
+      continue;
+    if (!whole_word || ((p == text || !word_char(p[-1])) && !word_char(p[n])))
+      return true;
+  }
+  return false;
+}
+
+static bool picotool_ready(win_tool_t *tool, const char *program,
+                           const char *combined, bool shared) {
+  const char *tag = strstr(combined, "picotool v");
+  if (tag == NULL || mentions(combined, "without usb support", false))
     return false;
-  const char *version = combined + strcspn(combined, "0123456789");
+  tag += strlen("picotool v");
+  const size_t length = strspn(tool->version, "0123456789.");
+  if (!length || strspn(tag, "0123456789.") != length ||
+      strncmp(tag, tool->version, length) != 0)
+    return false;
+  const char *lines = probe_output(tool->ctx, program, "help", !shared);
+  if (!lines)
+    return false;
+  if (shared)
+    return strstr(lines, "picotool load ") &&
+           strstr(lines, "picotool verify ") &&
+           strstr(lines, "picotool reboot ") && strstr(lines, "picotool seal ");
+  return mentions(lines, "load", true) && mentions(lines, "verify", true) &&
+         mentions(lines, "reboot", true) && mentions(lines, "seal", true);
+}
+
+static bool version_ready(const char *text, bool cmake, bool shared) {
+  const char *version = text + strcspn(text, "0123456789");
   char *tail = NULL;
-  const unsigned long major = strtoul(version, &tail, 10);
-  const bool has_minor = *tail == '.' && jh_ascii_is_digit(tail[1]);
-  const unsigned long minor = has_minor ? strtoul(tail + 1, &tail, 10) : 0;
+  unsigned long major;
+  for (;;) {
+    major = strtoul(version, &tail, 10);
+    if (*tail == '.' && jh_ascii_is_digit(tail[1]))
+      break;
+    if (shared || !*tail)
+      return false;
+    version = tail + strcspn(tail, "0123456789");
+  }
+  const unsigned long minor = strtoul(tail + 1, &tail, 10);
+  if (cmake)
+    return major == 3 && minor >= 20;
   const unsigned long patch = *tail == '.' && jh_ascii_is_digit(tail[1])
                                   ? strtoul(tail + 1, NULL, 10)
                                   : 0;
-  if (strcmp(name, "cmake") == 0) {
-    return major == 3 && has_minor && minor >= 20;
-  }
-  if (strcmp(name, "openocd") == 0)
-    return strstr(combined, "Open On-Chip Debugger 0.12") != NULL &&
+  return major || minor || patch;
+}
+
+static bool compatible(void *opaque, const char *program) {
+  win_tool_t *tool = opaque;
+  jh_cli_t *ctx = tool->ctx;
+  const char *name = tool->recipe->name;
+  const bool shared = !ctx->args.present[opt_riscv_gcc];
+  const char *combined = probe_output(ctx, program, tool->recipe->probe, true);
+  if (!combined)
+    return false;
+  if (strcmp(name, "picotool") == 0)
+    return picotool_ready(tool, program, combined, shared);
+  if (strcmp(name, "openocd") == 0) {
+    const char *banner = "Open On-Chip Debugger 0.12";
+    return (shared ? strstr(combined, banner) != NULL
+                   : mentions(combined, banner, false)) &&
            jh_ide_has_all_debug_scripts(ctx, program);
+  }
+  if (!version_ready(combined, strcmp(name, "cmake") == 0, shared))
+    return false;
   if (strcmp(name, "gnu-arm") == 0) {
     static const char *const suite[] = {
         "arm-none-eabi-g++.exe",     "arm-none-eabi-ar.exe",
         "arm-none-eabi-ranlib.exe",  "arm-none-eabi-objcopy.exe",
         "arm-none-eabi-objdump.exe", "arm-none-eabi-gdb.exe"};
-    return has_minor && (major || minor || patch) &&
-           strstr(combined, "arm-none-eabi") != NULL &&
+    return (shared ? strstr(combined, "arm-none-eabi") != NULL
+                   : mentions(combined, "arm-none-eabi", false)) &&
            siblings(ctx, program, suite, COUNTOF(suite));
   }
-  if (strcmp(name, "picotool") == 0) {
-    const char *tag = strstr(combined, "picotool v");
-    if (tag == NULL || strstr(combined, "without USB support") ||
-        strstr(combined, "without usb support"))
-      return false;
-    tag += strlen("picotool v");
-    const size_t length = strspn(tool->version, "0123456789.");
-    if (!length || strspn(tag, "0123456789.") != length ||
-        strncmp(tag, tool->version, length) != 0)
-      return false;
-    const char *const help[] = {"help", NULL};
-    const hal_status_t probe =
-        jh_host_capture(program, ctx->base, help, 15000, &output, &code);
-    const char *lines = jb_string_data(&output.out);
-    const bool ready =
-        probe == HAL_OK && code == 0 && strstr(lines, "picotool load ") &&
-        strstr(lines, "picotool verify ") &&
-        strstr(lines, "picotool reboot ") && strstr(lines, "picotool seal ");
-    jh_host_capture_destroy(&output);
-    return ready;
-  }
-  return has_minor && (major || minor || patch);
+  return true;
 }
 
 typedef struct {
@@ -233,6 +279,72 @@ static bool win_pin(jh_cli_t *ctx, const char *root, win_tool_t *tool) {
       3, "invalid Windows archive pin");
 }
 
+/* Keep the original URL/digest pin, version stamp and content manifest for
+ * installations outside the shared installer. The OpenOCD ZIP contains one
+ * excluded filename, whose exact spelling is part of the stamp. */
+static const char *private_tool(win_tool_t *tool, const char *root,
+                                const char *directory) {
+  jh_cli_t *ctx = tool->ctx;
+  const char *const excluded[] = {tool->exclude, NULL};
+  char digest[65];
+  jh_sha256_data_hex(tool->exclude, strlen(tool->exclude), digest);
+  const char *stamp = jh_cli_text(
+      ctx, JH_PARTS(jh_span(tool->recipe->name), jh_span("|"),
+                    jh_span(tool->version), jh_span("|"), jh_span(tool->digest),
+                    jh_span("|exclude-"), jh_span(digest)));
+  const jh_component_archive_t spec = {.root = root,
+                                       .directory = directory,
+                                       .name = tool->name,
+                                       .url = tool->asset,
+                                       .sha256 = tool->digest,
+                                       .stamp = stamp,
+                                       .exclusions =
+                                           *tool->exclude ? excluded : NULL,
+                                       .check = ctx->args.present[opt_check],
+                                       .verify = compatible,
+                                       .context = tool};
+  bool changed = false;
+  if (ctx->failure.status != HAL_OK)
+    return NULL;
+  return jh_component_archive(ctx, &spec, &changed);
+}
+
+static const char *shared_tool(win_tool_t *tool, const char *tools,
+                               const char *directory) {
+  jh_cli_t *ctx = tool->ctx;
+  tool->cache = jh_cli_path(ctx, "downloads", tools, false);
+  const char *stamp = jh_cli_text(
+      ctx, JH_PARTS(jh_span("windows|1|"), jh_span(tool->asset), jh_span("|"),
+                    jh_span(tool->digest), jh_span("|"), jh_span(tool->name),
+                    jh_span("|"), jh_span(tool->exclude)));
+  bool changed = false;
+  const jb_install_options_t options = {.destination = directory,
+                                        .stamp = stamp,
+                                        .check_only =
+                                            ctx->args.present[opt_check],
+                                        .lock_timeout_ms = UINT32_MAX,
+                                        .canceled = jh_cli_canceled,
+                                        .verify = verify_win_tool,
+                                        .prepare = prepare_win_tool,
+                                        .context = tool};
+  const char *program = NULL;
+  if (ctx->failure.status != HAL_OK)
+    return NULL;
+  hal_status_t status = jb_install_tree(&options, &changed);
+  if (status == HAL_OK && options.check_only && changed)
+    status = HAL_ECONFIG;
+  if (status == HAL_OK)
+    status = find_binary(tool, directory, &program);
+  if (status != HAL_OK) {
+    (void)jh_cli_error(ctx, status, status == HAL_ECANCELED ? 130 : 3,
+                       JH_PARTS(jh_span("cannot ensure Windows tool "),
+                                jh_span(tool->recipe->name), jh_span(" in "),
+                                jh_span(directory)));
+    return NULL;
+  }
+  return program;
+}
+
 static const char *resolve_recipe(jh_cli_t *ctx, const char *root,
                                   const char *tools,
                                   const win_recipe_t *recipe) {
@@ -254,43 +366,16 @@ static const char *resolve_recipe(jh_cli_t *ctx, const char *root,
       return candidate;
     }
   }
-  tool.cache = jh_cli_path(ctx, "downloads", tools, false);
-  const char *stamp = jh_cli_text(
-      ctx, JH_PARTS(jh_span("windows|1|"), jh_span(tool.asset), jh_span("|"),
-                    jh_span(tool.digest), jh_span("|"), jh_span(tool.name),
-                    jh_span("|"), jh_span(tool.exclude)));
-  bool changed = false;
-  const jb_install_options_t options = {.destination = directory,
-                                        .stamp = stamp,
-                                        .check_only =
-                                            ctx->args.present[opt_check],
-                                        .lock_timeout_ms = UINT32_MAX,
-                                        .canceled = jh_cli_canceled,
-                                        .verify = verify_win_tool,
-                                        .prepare = prepare_win_tool,
-                                        .context = &tool};
-  const char *program = NULL;
-  if (ctx->failure.status != HAL_OK)
-    return NULL;
-  hal_status_t status = jb_install_tree(&options, &changed);
-  if (status == HAL_OK && options.check_only && changed)
-    status = HAL_ECONFIG;
-  if (status == HAL_OK)
-    status = find_binary(&tool, directory, &program);
-  if (status != HAL_OK) {
-    (void)jh_cli_error(ctx, status, status == HAL_ECANCELED ? 130 : 3,
-                       JH_PARTS(jh_span("cannot ensure Windows tool "),
-                                jh_span(recipe->name), jh_span(" in "),
-                                jh_span(directory)));
-    return NULL;
-  }
-  fprintf(stderr, "Resolved %s (managed): %s\n", recipe->name, program);
+  const char *program = ctx->args.present[opt_riscv_gcc]
+                            ? private_tool(&tool, root, directory)
+                            : shared_tool(&tool, tools, directory);
+  if (program)
+    fprintf(stderr, "Resolved %s (managed): %s\n", recipe->name, program);
   return program;
 }
 
 static bool arm_probe(jh_cli_t *ctx, const char *program, const char *build) {
-  /* The probe runs below the build root, whose path length it checks; also
-   * --check creates that root, as the Python manager does. */
+  /* The probe exercises the real build root's path length even in --check. */
   if (!jh_cli_require(ctx, jb_fs_mkdir(build, true), 3,
                       "cannot create GNU Arm probe directory"))
     return false;
@@ -402,6 +487,49 @@ static void publish_tools(jh_cli_t *ctx, const char *root, const char *tools,
   (void)jh_cli_require(ctx, jb_file_lock_release(&lock), 3,
                        "cannot release Windows tool-state lock");
 }
+
+static bool resolve_tools(jh_cli_t *ctx, const char *root, const char *tools,
+                          const char **paths) {
+  const bool shared = !ctx->args.present[opt_riscv_gcc];
+  if (shared && !jh_cli_ok(ctx, jb_download_global_init()))
+    return false;
+  for (size_t i = 0; i < COUNTOF(recipes) && ctx->failure.status == HAL_OK; ++i)
+    paths[i] = resolve_recipe(ctx, root, tools, &recipes[i]);
+  if (shared)
+    jb_download_global_cleanup();
+  return ctx->failure.status == HAL_OK;
+}
+
+static const char *resolve_riscv(jh_cli_t *ctx, const char *root,
+                                 const char *cmake) {
+  /* In the private layout jh_components.cmake already checked the archive
+   * and the compiler version below the caller's tools root. */
+  if (ctx->args.present[opt_riscv_gcc])
+    return jh_cli_path(ctx, ctx->args.values[opt_riscv_gcc], ctx->base, true);
+  const char *base = NULL, *shared = NULL;
+  if (!jh_component_roots(ctx, root, &base, &shared))
+    return NULL;
+  bool changed = false;
+  return jh_component_shared_tool(ctx, base, shared, cmake, JB_TOOL_WINDOWS_X64,
+                                  JB_TOOL_RISCV, ctx->args.present[opt_check],
+                                  &changed);
+}
+
+static bool riscv_ready(jh_cli_t *ctx, const char *riscv) {
+  static const char *const suite[] = {
+      "riscv32-unknown-elf-g++.exe", "riscv32-unknown-elf-ar.exe",
+      "riscv32-unknown-elf-ranlib.exe", "riscv32-unknown-elf-objdump.exe",
+      "riscv32-unknown-elf-objcopy.exe"};
+  /* The private Windows layout also requires objcopy. */
+  const size_t count =
+      ctx->args.present[opt_riscv_gcc] ? COUNTOF(suite) : COUNTOF(suite) - 1;
+  return jh_cli_require(ctx,
+                        riscv && file_exists(riscv) &&
+                                siblings(ctx, riscv, suite, count)
+                            ? HAL_OK
+                            : HAL_ECONFIG,
+                        3, "resolved RISC-V toolchain is incomplete");
+}
 #endif
 
 int jh_cli_windows_tools(jh_cli_t *ctx) {
@@ -418,6 +546,8 @@ int jh_cli_windows_tools(jh_cli_t *ctx) {
       !jh_cli_value(ctx, opt_tools_root,
                     "windows tools requires --tools-root") ||
       !jh_cli_value(ctx, opt_build_dir, "windows tools requires --build-dir") ||
+      (ctx->args.present[opt_riscv_gcc] &&
+       !jh_cli_value(ctx, opt_riscv_gcc, "--riscv-gcc requires a path")) ||
       !jh_cli_install_cancellation(ctx))
     return 0;
   const char *root = jh_cli_checkout(ctx);
@@ -426,31 +556,10 @@ int jh_cli_windows_tools(jh_cli_t *ctx) {
   const char *build =
       jh_cli_path(ctx, ctx->args.values[opt_build_dir], ctx->base, true);
   const char *paths[COUNTOF(recipes)] = {0};
-  const hal_status_t initialized = jb_download_global_init();
-  if (!jh_cli_ok(ctx, initialized))
+  if (ctx->failure.status != HAL_OK || !resolve_tools(ctx, root, tools, paths))
     return 0;
-  for (size_t i = 0; i < COUNTOF(recipes) && ctx->failure.status == HAL_OK; ++i)
-    paths[i] = resolve_recipe(ctx, root, tools, &recipes[i]);
-  jb_download_global_cleanup();
-  if (ctx->failure.status != HAL_OK)
-    return 0;
-  const char *base = NULL, *shared = NULL;
-  if (!jh_component_roots(ctx, root, &base, &shared))
-    return 0;
-  bool changed = false;
-  const char *riscv = jh_component_shared_tool(
-      ctx, base, shared, paths[0], JB_TOOL_WINDOWS_X64, JB_TOOL_RISCV,
-      ctx->args.present[opt_check], &changed);
-  static const char *const suite[] = {
-      "riscv32-unknown-elf-g++.exe", "riscv32-unknown-elf-ar.exe",
-      "riscv32-unknown-elf-ranlib.exe", "riscv32-unknown-elf-objdump.exe"};
-  if (ctx->failure.status == HAL_OK &&
-      jh_cli_require(ctx,
-                     riscv && siblings(ctx, riscv, suite, COUNTOF(suite))
-                         ? HAL_OK
-                         : HAL_ECONFIG,
-                     3, "resolved RISC-V toolchain is incomplete") &&
-      arm_probe(ctx, paths[2], build))
+  const char *riscv = resolve_riscv(ctx, root, paths[0]);
+  if (riscv_ready(ctx, riscv) && arm_probe(ctx, paths[2], build))
     publish_tools(ctx, root, tools, build, paths, riscv);
   if (ctx->failure.status == HAL_OK && ctx->json) {
     jh_result_begin(ctx, 2 * (strlen(tools) + strlen(build)) + 256, 8);

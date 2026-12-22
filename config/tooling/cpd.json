@@ -10,7 +10,7 @@
   "roots": {
     "production": ["src", "tools/jh", "tools/quality"],
     "tests_examples": ["tests", "examples", "tools/jh/tests"],
-    "scripts_python": ["scripts"]
+    "scripts_python": ["scripts", "tests", "vscode"]
   },
   "excludedPathParts": [".build"],
   "excludedPrefixes": ["tests/hardware/"],
@@ -29,6 +29,8 @@
     {"name": "portable-hal", "prefix": "src/hal/", "excludePrefix": "src/hal/impl/"},
     {"name": "portable-other"},
     {"name": "tools", "prefix": "tools/"},
-    {"name": "scripts-python", "prefix": "scripts/"}
+    {"name": "scripts-python", "prefix": "scripts/"},
+    {"name": "tests", "prefix": "tests/"},
+    {"name": "vscode", "prefix": "vscode/"}
   ]
 }
