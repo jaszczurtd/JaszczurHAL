@@ -10,7 +10,8 @@ cmake_minimum_required(VERSION 3.22)
 # JH_VERIFY_ONLY, which firmware configure uses, returns a ready result built
 # from the same sources and otherwise fails without building or creating
 # anything. On Windows the Visual Studio developer environment of the Ninja
-# build keeps non-ASCII directories.
+# build keeps non-ASCII directories, and the editor entries take the jh
+# prepared by another CMake.
 # Arguments: JH_HAL_SOURCE (this checkout), JH_WORK (scratch directory).
 if(NOT IS_DIRECTORY "${JH_HAL_SOURCE}" OR JH_WORK STREQUAL "")
   message(FATAL_ERROR "JH_HAL_SOURCE and JH_WORK are required")
@@ -416,6 +417,25 @@ if(NOT code EQUAL 0)
   message(FATAL_ERROR "The launcher did not list the repository: ${code}\n${err}")
 endif()
 jh_expect_listing("${JH_WORK}/git.raw" "${JH_WORK}/launcher.raw" "The launcher changed the bytes of the tool's stdout")
+if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Windows")
+  # The editor entries bootstrap with the CMake saved by runmefirst.ps1,
+  # which is often not the one that prepared jh. A wrapper that changes the
+  # build type gives the same change of key.
+  file(TO_NATIVE_PATH "${CMAKE_COMMAND}" native_cmake)
+  set(saved_cmake "${JH_WORK}/saved-cmake.cmd")
+  file(WRITE "${saved_cmake}" "@\"${native_cmake}\" -DJH_BUILD_TYPE=Debug %*\r\n@exit /b %ERRORLEVEL%\r\n")
+  set(host_environment "${JH_WORK}/host-environment.json")
+  file(WRITE "${host_environment}" "{\"tools\":{\"cmake\":\"${saved_cmake}\"}}\n")
+  execute_process(COMMAND "${CMAKE_COMMAND}" -E env "JH_DEPENDENCY_ROOT=${JH_HAL_SOURCE}"
+      "JH_OUTPUT_ROOT=${output}" --unset=JH_JHBASE_DIR --unset=JH_BOOTSTRAP_CMAKE
+      "JH_WINDOWS_HOST_ENVIRONMENT=${host_environment}"
+      ${launcher} -ManagedEnvironment --version --json
+    RESULT_VARIABLE code OUTPUT_VARIABLE out ERROR_VARIABLE err)
+  if(NOT code EQUAL 0 OR NOT out MATCHES "^{\"formatVersion\":1,\"command\":\"version\",\"status\":\"HAL_OK\""
+     OR err MATCHES "Building jh")
+    message(FATAL_ERROR "The editor entry did not reuse the prepared jh: ${code}\n${out}\n${err}")
+  endif()
+endif()
 
 # 7. Windows: a CMake without the generator of the installed Visual Studio
 # builds in the developer environment of that installation. Taking it keeps a

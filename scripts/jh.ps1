@@ -19,7 +19,8 @@
     CMake generator for the tool build; empty selects Visual Studio.
 
 .PARAMETER ManagedEnvironment
-    Load the host tools saved by runmefirst.ps1 for this checkout.
+    Load the host tools saved by runmefirst.ps1 for this checkout. A jh
+    already built from these sources runs even when another CMake built it.
 
 .PARAMETER Arguments
     Everything else is passed to jh unchanged.
@@ -75,11 +76,22 @@ if (-not (Get-Command $CMake -ErrorAction SilentlyContinue)) {
 }
 $Result = Join-Path ([IO.Path]::GetTempPath()) ('jh-bootstrap-' + [Guid]::NewGuid().ToString('N') + '.txt')
 try {
-    # Progress goes to the console as error output; stdout stays with the tool.
-    & $CMake "-DJH_ROOT=$RepoRoot" "-DJH_ARCH=$Arch" "-DJH_GENERATOR=$Generator" `
-        "-DJH_RESULT_FILE=$Result" -P $Bootstrap 2>&1 | ForEach-Object { [Console]::Error.WriteLine("$_") }
-    if ($LASTEXITCODE -ne 0) {
-        exit $LASTEXITCODE
+    $Prepared = $false
+    if ($ManagedEnvironment) {
+        # runmefirst.ps1 builds jh with the CMake it finds first. The saved
+        # CMake can be another version, which changes the build key, so take
+        # the jh prepared from these sources and build only when there is none.
+        & $CMake "-DJH_ROOT=$RepoRoot" "-DJH_ARCH=$Arch" '-DJH_VERIFY_ONLY=ON' `
+            "-DJH_RESULT_FILE=$Result" -P $Bootstrap *> $null
+        $Prepared = $LASTEXITCODE -eq 0
+    }
+    if (-not $Prepared) {
+        # Progress goes to the console as error output; stdout stays with the tool.
+        & $CMake "-DJH_ROOT=$RepoRoot" "-DJH_ARCH=$Arch" "-DJH_GENERATOR=$Generator" `
+            "-DJH_RESULT_FILE=$Result" -P $Bootstrap 2>&1 | ForEach-Object { [Console]::Error.WriteLine("$_") }
+        if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+        }
     }
     # CMake writes the result as UTF-8; Windows PowerShell 5.1 would read it
     # as ANSI and lose a non-ASCII path.
