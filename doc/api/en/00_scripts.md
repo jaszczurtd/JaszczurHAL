@@ -489,9 +489,9 @@ example dispatcher build with the same backend through `jh compile`.
 The library runner calls the backend directly. Component source lists and
 dependencies come from `config/tooling/esp_idf_components.json`. Use `jh esp flash`
 to program a device from a verified build.
-The measurement script in the pinned jhbase revision `65116e1` still calls
-`scripts/build_esp_idf.py flash`. This compatibility entry forwards that
-request to `jh esp flash`. New callers should use `jh` directly.
+The ESP32-S3 measurement script in jhbase uses `jh esp build` and
+`jh esp flash` from the same HAL checkout. Use `--no-flash` with
+`measure_device.sh` to build the image without opening a serial port.
 
 | Command | Behavior |
 |---|---|

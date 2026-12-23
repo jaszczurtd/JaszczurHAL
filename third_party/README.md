@@ -182,10 +182,9 @@ Python, esptool, and ESP-IDF tool-registry provenance. The default output is
 directory below the project or repository `.build` root.
 
 Project, fixture, and CI builds use `jh esp build`, and `jh esp flash` programs
-the board. `scripts/build_esp_idf.py flash` remains for existing scripts and
-forwards to `jh esp flash`. ESP32-S3 includes baseline system/sync/GPIO/ADC/
-serial/simple-PWM/timer backends. Its feature-resolved component graph adds
-UART, I2C controller/target, SPI, PWM_FREQ, RMT/RGB, PCNT, stack-guard
+the board. ESP32-S3 includes baseline system/sync/GPIO/ADC/serial/simple-PWM/
+timer backends. Its feature-resolved component graph adds UART, I2C
+controller/target, SPI, PWM_FREQ, RMT/RGB, PCNT, stack-guard
 configuration, native connectivity/services, and optional APP_TASK1 dispatch.
 
 `security/esp_idf_tools.json` is the reviewed snapshot of the pin-selected tool

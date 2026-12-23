@@ -198,11 +198,10 @@ wyjściowy to `<project>/.build/esp-idf/<target>/<board>/`; `--output` może wyb
 inny katalog poniżej `.build` projektu lub repozytorium.
 
 Projekty, konfiguracje testowe i CI kompilują się przez `jh esp build`, a
-`jh esp flash` wgrywa firmware na płytkę. `scripts/build_esp_idf.py flash`
-pozostaje dla dotychczasowych skryptów i uruchamia `jh esp flash`. ESP32-S3
-obejmuje bazowe implementacje systemu,
-synchronizacji, GPIO, ADC, portu szeregowego, prostego PWM i timera. Graf
-komponentów wyznaczony na podstawie aktywnych funkcji dodaje UART, I2C w roli
+`jh esp flash` wgrywa firmware na płytkę. ESP32-S3 obejmuje bazowe
+implementacje systemu, synchronizacji, GPIO, ADC, portu szeregowego, prostego
+PWM i timera. Graf komponentów wyznaczony na podstawie aktywnych funkcji
+dodaje UART, I2C w roli
 kontrolera lub targetu, SPI, PWM_FREQ, RMT/RGB, PCNT, konfigurację ochrony stosu,
 natywną łączność i usługi oraz opcjonalne kierowanie pracy do APP_TASK1.
 

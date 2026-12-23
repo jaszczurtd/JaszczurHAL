@@ -520,9 +520,9 @@ przykładów korzystają przy kompilacji z tego samego backendu przez `jh compil
 Runner bibliotek wywołuje backend bezpośrednio. Źródła i zależności komponentów
 określa `config/tooling/esp_idf_components.json`. Polecenie
 `jh esp flash` wgrywa zweryfikowany obraz na urządzenie.
-Skrypt pomiarowy w wersji jhbase `65116e1` nadal wywołuje
-`scripts/build_esp_idf.py flash`. Ten adapter zgodności przekazuje
-żądanie do `jh esp flash`. W nowych skryptach używaj bezpośrednio `jh`.
+Skrypt pomiarowy ESP32-S3 w jhbase używa `jh esp build` i `jh esp flash`
+z tego samego katalogu HAL. Uruchom `measure_device.sh` z opcją `--no-flash`,
+żeby zbudować obraz bez otwierania portu szeregowego.
 
 | Polecenie | Zachowanie |
 |---|---|

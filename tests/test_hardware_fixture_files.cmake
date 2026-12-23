@@ -121,32 +121,6 @@ invoke(0 feature lint --effective --input-root "${hardware}" --root "${root}" --
 invoke(0 docs links --root "${root}" --include-hardware-fixtures)
 invoke(0 docs parity --root "${root}" --include-hardware-fixtures)
 
-# jhbase 65116e1 still invokes the flash adapter. Exercise its CLI against
-# an isolated launcher, without the retired project_config module or a port.
-if(UNIX)
-    set(compat "${JH_WORK}/legacy HAL")
-    file(COPY "${root}/scripts/build_esp_idf.py" DESTINATION "${compat}/scripts")
-    file(WRITE "${compat}/scripts/jh" [=[#!/bin/sh
-printf '%s\n' "$@"
-exit 39
-]=])
-    file(CHMOD "${compat}/scripts/jh" PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE)
-    execute_process(COMMAND "${JH_TEST_PYTHON}" -B "${compat}/scripts/build_esp_idf.py"
-        flash --project "device test" --assembly esp32s3-zero --target esp32s3
-        --name jhbase_device --output "output dir" --link-library libjhbase.a
-        --include-dir include --include-dir generated --port "fixture port"
-        WORKING_DIRECTORY "${JH_WORK}/cwd" OUTPUT_VARIABLE forwarded RESULT_VARIABLE rc)
-    if(NOT rc EQUAL 39)
-        message(FATAL_ERROR "Flash launcher exit code lost: ${rc}")
-    endif()
-    contains("${forwarded}" "esp\nflash\n--root\n${compat}\n" "legacy ESP flash checkout")
-    foreach(option IN ITEMS "project=device test" assembly=esp32s3-zero target=esp32s3
-            name=jhbase_device "output=output dir" link-library=libjhbase.a
-            include-dir=include include-dir=generated "port=fixture port")
-        contains("${forwarded}" "--${option}\n" "legacy ESP flash argument")
-    endforeach()
-endif()
-
 # Exercise the Python verifiers themselves with a synthetic ESP report and
 # a fake clock/serial stream for the RP verifier deadline tests.
 execute_process(COMMAND "${JH_TEST_PYTHON}" -B "${root}/tests/test_hardware_verifiers.py" "${root}"
