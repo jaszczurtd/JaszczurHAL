@@ -50,8 +50,10 @@ foreach(command IN ITEMS ${commands} pkg-config)
         scanner_script("${work}/tools/${command}" "exit 0")
     endif()
 endforeach()
+# The system copies: a wrapper found on the caller's PATH may look its command
+# up again on the PATH below, find the double in tools/ and loop.
 foreach(command IN ITEMS dirname readlink mktemp rm sha256sum sed tail cp chmod)
-    find_program(program_${command} "${command}" REQUIRED)
+    find_program(program_${command} "${command}" PATHS /usr/bin /bin NO_DEFAULT_PATH REQUIRED)
     scanner_script("${work}/tools/${command}" "exec \"${program_${command}}\" \"$@\"")
 endforeach()
 
