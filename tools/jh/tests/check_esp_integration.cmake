@@ -216,9 +216,15 @@ if(UNIX)
   set(invalid_tree "${cold}/invalid-device-tree.json")
   file(WRITE "${invalid_tree}" "{")
   file(WRITE "${project_wait}/jh_esp_idf_failure.txt" "previous diagnostic\n")
+  # The memory checkers slow the helper down: under Valgrind it took 9 s on
+  # an idle host and 44 s on a loaded one, and a CI host ran past 20 s.
+  set(wait_limit 20)
+  if(DEFINED ENV{JH_TEST_WRAPPER})
+    set(wait_limit 300)
+  endif()
   execute_process(COMMAND ${model} esp-wait-project "${cold}" "${fw}"
     "${project_wait}" esp32s3 waveshare-esp32-s3-zero "${invalid_tree}"
-    RESULT_VARIABLE rc OUTPUT_QUIET ERROR_VARIABLE err TIMEOUT 20)
+    RESULT_VARIABLE rc OUTPUT_QUIET ERROR_VARIABLE err TIMEOUT ${wait_limit})
   file(READ "${project_wait}/jh_esp_idf_failure.txt" diagnostic)
   if(NOT rc EQUAL 1 OR NOT diagnostic STREQUAL "previous diagnostic\n")
     message(FATAL_ERROR "ESP-IDF rewrote an old diagnostic after the project lock: ${rc}\n${err}\n${diagnostic}")
