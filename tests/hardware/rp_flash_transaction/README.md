@@ -48,10 +48,16 @@ vscode/entry/jh-vscode upload \
 ```
 
 Run the verifier; it queries the status, runs the transaction probes, then
-the load probe, and expects a clean fault record and running tasks after each
-phase:
+the load probe, and expects a clean fault record, running tasks and the same
+reset reason after each phase:
 
 ```sh
-python3 tests/hardware/rp_flash_transaction/verify_flash_transaction.py \
+scripts/jh fixture verify rp_flash_transaction \
   --port /dev/serial/by-id/<device>
 ```
+
+The verifier waits up to 20 s for each answer and three times as long for the
+load probe; `--timeout-ms` sets the wait for an answer. The command exits with
+1 when a report differs from the expected one and with 3 when no report arrives
+in time or the device drops off USB during the load probe. On Windows run
+`.\scripts\jh.ps1` with the `COM` port.

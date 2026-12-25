@@ -41,10 +41,14 @@ obrazu sprzed wgrania, więc weryfikator przed przyjęciem raportu czeka na pó�
 sekundy ciszy:
 
 ```sh
-python3 tests/hardware/stm32_storage_scan/verify_stm32_storage_scan.py \
+scripts/jh fixture verify stm32_storage_scan \
   --port /dev/serial/by-id/<wirtualny port ST-LINK>
 ```
 
 Weryfikator przechodzi, gdy raport parzystego rozruchu ma wszystkie bity
 werdyktu, 10/10 przebiegów z maską, 4/4 zapisy KV, `persist=1`, `wdg=1`, co
 najmniej cztery klucze, pojemność indeksu co najmniej 32 i pracujący skan.
+Wynik zawiera ostatnie linie stanowiska. Polecenie kończy się kodem 1, gdy
+sprawdzenie nie przejdzie, i kodem 3, gdy raport parzystego rozruchu nie
+przyjdzie przed upływem `--timeout-ms` (domyślnie 120 s). W Windows uruchom
+`.\scripts\jh.ps1` z portem `COM`.

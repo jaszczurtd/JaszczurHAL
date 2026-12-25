@@ -106,6 +106,30 @@ hal_status_t jh_hardware_board_json(jh_hardware_t *hardware, jb_string_t *out,
   return h->memory.status;
 }
 
+hal_status_t jh_hardware_pin(const jh_hardware_t *hardware, const char *node,
+                             const char *signal, int64_t *pin,
+                             jh_failure_t *failure) {
+  if (hardware == NULL || hardware->state == NULL || node == NULL ||
+      signal == NULL || pin == NULL || failure == NULL)
+    return jh_fail_arguments(failure);
+  const jh_hw_t *h = hardware->state;
+  const jb_json_tree_view_t nodes = jh_json_field(
+      jh_json_field(jh_hardware_model(hardware), "hardware"), "nodes");
+  if (nodes.tree == NULL)
+    return jh_fail_text(failure, HAL_ESTATE, 3,
+                        "hardware has not been resolved");
+  const jb_json_tree_view_t endpoint = jh_json_field(
+      jh_json_field(jh_json_field(jh_json_field(nodes, node), "signals"),
+                    signal),
+      "endpoint");
+  if (jh_board_encode_pin(endpoint, pin))
+    return HAL_OK;
+  return jh_fail(failure, HAL_ECONFIG, 2,
+                 JH_PARTS(jh_span(node), jh_span("."), jh_span(signal),
+                          jh_span(" has no SoC pin in "),
+                          jh_span(h->assembly_name)));
+}
+
 static jb_json_tree_view_t can_channels(jh_hw_t *h,
                                         jb_json_tree_view_t hardware,
                                         jb_json_tree_view_t board) {
@@ -168,6 +192,79 @@ static jb_json_tree_view_t can_channels(jh_hw_t *h,
   jb_json_tree_t *can = jh_hw_object(h);
   jh_hw_set(h, can, "channels", jh_hw_root(channels));
   return jh_hw_root(can);
+}
+
+/* True when a net of the assembly ends on SoC GPIO id. */
+static bool net_reaches(jh_hw_t *h, jb_json_tree_view_t nets,
+                        jb_json_tree_view_t id) {
+  for (size_t i = 0; i < jh_json_count(nets); ++i) {
+    const jb_json_tree_view_t endpoint =
+        jh_json_field(jh_json_item(nets, i), "endpoint");
+    if (jh_hw_is(jh_json_field(endpoint, "domain"), "soc-gpio") &&
+        jh_hw_equal(h, jh_json_field(endpoint, "id"), id))
+      return true;
+  }
+  return false;
+}
+
+/* Append to list, a "ranges" or "values" pin set, each SoC pin of a released
+ * reservation that a net of the assembly reaches. */
+static size_t expose_reached(jh_hw_t *h, jb_json_tree_view_t nets,
+                             jb_json_tree_view_t pins, bool ranges,
+                             jb_json_tree_t *list) {
+  size_t added = 0;
+  for (size_t i = 0; i < jh_json_count(pins); ++i) {
+    const jb_json_tree_view_t pin = jh_json_item(pins, i),
+                              id = jh_json_field(pin, "id");
+    if (!jh_hw_is(jh_json_field(pin, "domain"), "soc-gpio") ||
+        !net_reaches(h, nets, id))
+      continue;
+    jb_json_tree_view_t item = id;
+    if (ranges) {
+      jb_json_tree_t *range = jh_hw_object(h);
+      jh_hw_set(h, range, "first", id);
+      jh_hw_set(h, range, "last", id);
+      item = jh_hw_root(range);
+    }
+    jh_hw_append(h, list, item);
+    ++added;
+  }
+  return added;
+}
+
+/* The gpio of the board for the assembly. A released reservation leaves the
+ * table, and each of its pins that a net reaches belongs to the project from
+ * then on: it joins the exposed pins, which the GPIO checks of the ESP32
+ * backends accept at run time. */
+static jb_json_tree_view_t assembly_gpio(jh_hw_t *h,
+                                         jb_json_tree_view_t hardware,
+                                         jb_json_tree_view_t gpio) {
+  const jb_json_tree_view_t reservations = jh_json_field(gpio, "reservations"),
+                            states = jh_json_field(hardware, "reservations"),
+                            nets = jh_json_field(hardware, "nets"),
+                            exposed = jh_json_field(gpio, "exposedPins");
+  const bool ranges =
+      jh_json_type(jh_json_field(exposed, "ranges")) == JB_JSON_ARRAY;
+  const char *set = ranges ? "ranges" : "values";
+  jb_json_tree_t *new_gpio = jh_hw_copy(h, gpio), *kept = jh_hw_object(h),
+                 *list = jh_hw_copy(h, jh_json_field(exposed, set));
+  size_t added = 0;
+  for (size_t i = 0; i < jh_json_count(reservations); ++i) {
+    const jb_json_tree_view_t item = jh_json_item(reservations, i);
+    const char *key = jh_hw_key(h, item);
+    if (jh_hw_bool(jh_json_field(jh_json_field(states, key), "released")))
+      added +=
+          expose_reached(h, nets, jh_json_field(item, "pins"), ranges, list);
+    else
+      jh_hw_set(h, kept, key, item);
+  }
+  jh_hw_set(h, new_gpio, "reservations", jh_hw_root(kept));
+  if (added != 0) {
+    jb_json_tree_t *new_exposed = jh_hw_copy(h, exposed);
+    jh_hw_set(h, new_exposed, set, jh_hw_root(list));
+    jh_hw_set(h, new_gpio, "exposedPins", jh_hw_root(new_exposed));
+  }
+  return jh_hw_root(new_gpio);
 }
 
 jb_json_tree_view_t jh_hw_assembly_board(jh_hw_t *h, jb_json_tree_view_t model,
@@ -265,19 +362,8 @@ jb_json_tree_view_t jh_hw_assembly_board(jh_hw_t *h, jb_json_tree_view_t model,
     jh_hw_set(h, devices, "statusLed", jh_hw_root(led));
   }
   jh_hw_set(h, result, "devices", jh_hw_root(devices));
-  const jb_json_tree_view_t gpio = jh_json_field(board, "gpio"),
-                            reservations = jh_json_field(gpio, "reservations");
-  jb_json_tree_t *new_gpio = jh_hw_copy(h, gpio), *kept = jh_hw_object(h);
-  for (size_t i = 0; i < jh_json_count(reservations); ++i) {
-    const jb_json_tree_view_t item = jh_json_item(reservations, i);
-    const char *key = jh_hw_key(h, item);
-    if (!jh_hw_bool(jh_json_field(
-            jh_json_field(jh_json_field(hardware, "reservations"), key),
-            "released")))
-      jh_hw_set(h, kept, key, item);
-  }
-  jh_hw_set(h, new_gpio, "reservations", jh_hw_root(kept));
-  jh_hw_set(h, result, "gpio", jh_hw_root(new_gpio));
+  jh_hw_set(h, result, "gpio",
+            assembly_gpio(h, hardware, jh_json_field(board, "gpio")));
   jh_hw_set(h, result, "can", can_channels(h, hardware, board));
   jh_hw_keys(h, jh_json_field(h->target->root, "components"), components);
   jh_hw_keys(h, jh_hw_root(board_components), components);

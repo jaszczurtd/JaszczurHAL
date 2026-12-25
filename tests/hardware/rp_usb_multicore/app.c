@@ -68,6 +68,17 @@ static void start_run(void) {
   HAL_ATOMIC_STORE(&s_running, true, HAL_ATOMIC_RELEASE);
 }
 
+/* Producer n runs on core n: keep the first core that broke this, so later
+ * records on the right core cannot hide it. */
+static void observe_core(uint8_t producer) {
+  const uint8_t seen =
+      HAL_ATOMIC_LOAD(&s_observed_core[producer], HAL_ATOMIC_ACQUIRE);
+  if (seen == 0xffu || seen == producer) {
+    HAL_ATOMIC_STORE(&s_observed_core[producer], (uint8_t)get_core_num(),
+                     HAL_ATOMIC_RELEASE);
+  }
+}
+
 static void run_producer(uint8_t producer) {
   if (HAL_ATOMIC_LOAD(&s_done[producer], HAL_ATOMIC_ACQUIRE)) {
     hal_delay_ms(1u);
@@ -82,8 +93,7 @@ static void run_producer(uint8_t producer) {
     return;
   }
 
-  HAL_ATOMIC_STORE(&s_observed_core[producer], (uint8_t)get_core_num(),
-                   HAL_ATOMIC_RELEASE);
+  observe_core(producer);
   const int length = snprintf(s_record[producer], sizeof(s_record[producer]),
                               "JHUSB2 core=%u seq=%06lu token=%08lx\n",
                               (unsigned int)producer, (unsigned long)sequence,

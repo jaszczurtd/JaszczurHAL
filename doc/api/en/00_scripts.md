@@ -563,8 +563,9 @@ Builds `tests/hardware/rp_usb_multicore` and
 
 It cleans only the two managed fixture build trees below `.build/hardware/`.
 `--jobs N` controls CMake parallelism. Run this helper explicitly; neither
-`runalltests.sh` nor CI invokes it. The corresponding Python verifiers require
-physical boards and, for SDLogger, an SPI SD card.
+`runalltests.sh` nor CI invokes it. Their verifiers, `jh fixture verify
+rp_usb_multicore` and the SDLogger Python script, require physical boards and,
+for SDLogger, an SPI SD card.
 
 ### `scripts/lib/build_artifacts.sh`
 

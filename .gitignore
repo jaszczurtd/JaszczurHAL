@@ -36,6 +36,7 @@ third_party/libyaml/
 third_party/tomlc17/
 third_party/pcre2/
 third_party/.jh-component-state/
+third_party/.jh-new-*/
 
 # IDE / editor
 .vscode/

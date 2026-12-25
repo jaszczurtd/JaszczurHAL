@@ -2401,7 +2401,7 @@
       "supplier": {
         "name": "jaszczurtd"
       },
-      "purl": "pkg:github/jaszczurtd/jhbase@7f015d8008dd11fbfc73950d900b769774c3d65f",
+      "purl": "pkg:github/jaszczurtd/jhbase@81eb2c45e88e30b614f506fb7efdd2d7bcb7dec0",
       "externalReferences": [
         {
           "type": "website",
@@ -2421,7 +2421,7 @@
       "properties": [
         {
           "name": "jaszczurhal:commit",
-          "value": "7f015d8008dd11fbfc73950d900b769774c3d65f"
+          "value": "81eb2c45e88e30b614f506fb7efdd2d7bcb7dec0"
         },
         {
           "name": "jaszczurhal:notes",
@@ -2624,5 +2624,5 @@
       ]
     }
   ],
-  "serialNumber": "urn:uuid:5810617b-8f4e-50fd-4f37-b89a39285931"
+  "serialNumber": "urn:uuid:2c52f402-1c26-fdd6-6772-6e3aca72193a"
 }

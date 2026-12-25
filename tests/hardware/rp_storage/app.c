@@ -24,15 +24,26 @@ static hal_status_t s_littlefs_status = HAL_NONE;
 static uint32_t s_boot_count;
 static bool s_startup_formatted;
 
+/* Total and used bytes of the mounted LittleFS; a failed query leaves zero. */
+static hal_status_t littlefs_size(size_t *total, size_t *used) {
+  hal_status_t status = hal_littlefs_total_bytes_ex(total);
+  if (status == HAL_OK) {
+    status = hal_littlefs_used_bytes_ex(used);
+  }
+  return status;
+}
+
 static void prepare_status(void) {
+  size_t total = 0u;
+  size_t used = 0u;
+  const hal_status_t size_status = littlefs_size(&total, &used);
   const int length = snprintf(
       (char *)s_response, sizeof(s_response),
       "JHSTORAGE1 eeprom=%d commit=%d count=%lu littlefs=%d "
-      "startup_format=%u total=%lu used=%lu\n",
+      "startup_format=%u size=%d total=%lu used=%lu\n",
       (int)s_eeprom_status, (int)s_commit_status, (unsigned long)s_boot_count,
-      (int)s_littlefs_status, s_startup_formatted ? 1u : 0u,
-      (unsigned long)hal_littlefs_total_bytes(),
-      (unsigned long)hal_littlefs_used_bytes());
+      (int)s_littlefs_status, s_startup_formatted ? 1u : 0u, (int)size_status,
+      (unsigned long)total, (unsigned long)used);
   s_response_length =
       length > 0 && (size_t)length < sizeof(s_response) ? (size_t)length : 0u;
   s_response_offset = 0u;
@@ -42,12 +53,14 @@ static void prepare_format_result(void) {
   const hal_status_t format_status = hal_littlefs_format_ex();
   const hal_status_t mount_status =
       format_status == HAL_OK ? hal_littlefs_begin_ex() : HAL_EIO;
-  const int length =
-      snprintf((char *)s_response, sizeof(s_response),
-               "JHSTORAGE-FORMAT format=%d mount=%d total=%lu used=%lu\n",
-               (int)format_status, (int)mount_status,
-               (unsigned long)hal_littlefs_total_bytes(),
-               (unsigned long)hal_littlefs_used_bytes());
+  size_t total = 0u;
+  size_t used = 0u;
+  const hal_status_t size_status = littlefs_size(&total, &used);
+  const int length = snprintf(
+      (char *)s_response, sizeof(s_response),
+      "JHSTORAGE-FORMAT format=%d mount=%d size=%d total=%lu used=%lu\n",
+      (int)format_status, (int)mount_status, (int)size_status,
+      (unsigned long)total, (unsigned long)used);
   s_response_length =
       length > 0 && (size_t)length < sizeof(s_response) ? (size_t)length : 0u;
   s_response_offset = 0u;

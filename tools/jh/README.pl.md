@@ -300,6 +300,62 @@ a pozostałe błędy niezerowy kod i komunikat na stderr. SIGTERM i SIGHUP
 kończą proces bez usuwania jego znacznika. Następny monitor lub upload usuwa
 znacznik po sprawdzeniu, że proces się zakończył.
 
+## Weryfikatory stanowisk sprzętowych
+
+`jh fixture verify <fixture> --port <port>` sprawdza, co firmware stanowiska
+z `tests/hardware` zgłasza przez port szeregowy. Bez nazwy albo z nieznaną
+nazwą kończy się kodem 2 i wypisuje znane stanowiska. Każde stanowisko
+przyjmuje tylko opcje, których używa: `--target`, `--board` i `--runtime`
+podają target, płytkę i runtime firmware, `--records` liczbę rekordów, które
+firmware wysyła z każdego rdzenia, `--require-bus` traktuje pominięte
+sprawdzenie wspólnej magistrali `stm32_fdcan_canhat` jako błąd, a
+`--timeout-ms` zmienia czas oczekiwania na raport, domyślnie zależny od
+stanowiska, najwyżej 2147483647 ms.
+
+Stanowiska echa `rp_freertos_smp` i `rp_usb_cdc_echo` wysyłają `--size`
+bajtów i przez pierwsze `--pause-ms` nic nie odbierają. Z `--identity`
+`rp_usb_cdc_echo` resetuje płytkę i porównuje jej numer seryjny z numerem,
+który dla portu pokazuje `jh serial list`. `--dtr-stuck-ms` ustala, jak długo
+to stanowisko trzyma port zamknięty z DTR w górze; Windows tego nie potrafi
+i wymaga `0`, co pomija sprawdzenie. `stm32_uart` porównuje numer seryjny
+z `--serial`, z `--skip-reset` pomija resety płytki i w trakcie sprawdzeń
+zmienia prędkość oraz format ramki otwartego portu.
+
+Port jest blokowany na wyłączność. DTR i RTS idą w górę, jak oczekują
+stanowiska RP i STM32, a dla ESP32-S3 zostają w stanie niskim, bo inaczej
+port USB Serial/JTAG zresetowałby układ. Na port ESP32-S3, którego jeszcze
+nie ma, na przykład zaraz po wgraniu, polecenie czeka w ramach timeoutu,
+a port, który zawiedzie w trakcie przebiegu, otwiera ponownie. Gdy stanowisko
+zresetuje płytkę, port otwiera się ponownie pod tą samą nazwą, kiedy
+urządzenie wróci.
+
+Stanowiska ESP32-S3 i STM32 raportują same: polecenie czyta ich linie, aż
+raport przejdzie albo minie timeout. Stanowiska STM32 najpierw odrzucają to,
+co ST-LINK trzyma jeszcze z obrazu sprzed wgrania, aż przez pół sekundy nie
+przyjdą żadne dane. Linia 4096 bajtów bez znaku nowej linii nie jest raportem
+i zostaje pominięta.
+
+Stanowisko, które sprawdza piny zgłaszane przez firmware albo deskryptory
+swojego targetu i płytki, wymaga `--root` i `--assembly`. Przed otwarciem
+portu polecenie rozwiązuje `tests/hardware/<fixture>/device_tree.json`
+z checkoutu `--root` dla tego montażu, tak jak `jh hardware resolve`, i bierze
+z niego numery pinów HAL, identyfikatory targetu i płytki oraz porównywane
+wartości deskryptorów. Nieznany montaż, drzewo urządzeń bez któregoś z pinów
+albo deskryptor bez którejś z wartości kończy się kodem 2.
+
+`esp32s3_phase1` przyjmuje też `--report <path>` zamiast `--port` i sprawdza
+pierwszy raport zapisanego logu monitora; log bez raportu albo log, którego
+nie da się odczytać, kończy się kodem 3.
+
+Wynik tekstowy i wynik `--json` (`command: "fixture.verify"`) podają `result`
+(`pass` albo `fail`), `message` nieudanego sprawdzenia i zgłoszone wartości
+`values`. Lista tekstów, na przykład sprawdzenia `stm32_fdcan_canhat`, jest
+tablicą JSON, a w wyniku tekstowym zajmuje po linii na element. Kod 0 oznacza
+oczekiwany raport, 1 inny raport, 2 błędne argumenty, a 3 port, którego nie da
+się otworzyć albo użyć. Raport, który nie przyjdzie w terminie, także kończy
+się kodem 3 (`HAL_ETIMEOUT`), podobnie jak odpowiedź na polecenie dłuższa niż
+4096 bajtów bez znaku nowej linii (`HAL_EOVERFLOW`).
+
 ## BOOTSEL i UF2
 
 `jh bootsel list --json` wylicza zamontowane i niezamontowane woluminy RP

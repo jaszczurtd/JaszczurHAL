@@ -10,10 +10,10 @@ fazach.
 zewnętrznego sprzętu. Firmware podaje dokładną, wygenerowaną tożsamość układu
 docelowego i płytki, a następnie sprawdza wykryty model chipu, liczbę rdzeni,
 fizyczny rozmiar flash, inicjalizację PSRAM oraz fizyczny rozmiar PSRAM z
-danymi zapisanymi w rejestrze płytek. Skrypt `verify_phase1.py` bierze układ
-docelowy i płytkę montażu z `device_tree.json`, wyznacza oczekiwane wartości
-na podstawie ich deskryptorów, po czym czeka na cykliczny raport na natywnym
-porcie USB Serial/JTAG.
+danymi zapisanymi w rejestrze płytek. Polecenie `jh fixture verify esp32s3_phase1`
+bierze układ docelowy i płytkę montażu z `device_tree.json`, wyznacza
+oczekiwane wartości na podstawie ich deskryptorów, po czym czeka na cykliczny
+raport na natywnym porcie USB Serial/JTAG.
 
 Użyj stabilnej ścieżki `/dev/serial/by-id/`, gdy jest dostępna. Skompiluj i
 zwaliduj artefakty za pomocą produkcyjnego skryptu ESP-IDF:
@@ -58,9 +58,17 @@ Zatrzymaj monitor przed uruchomieniem samodzielnego weryfikatora, ponieważ
 obie komendy wymagają wyłącznego dostępu do portu szeregowego:
 
 ```bash
-python3 tests/hardware/esp32s3_phase1/verify_phase1.py \
+scripts/jh fixture verify esp32s3_phase1 --root . --assembly esp32s3-zero \
   --port "$PORT"
 ```
 
-Udany przebieg wypisuje jeden obiekt JSON z `"phase": "task0"`, sekwencją co
-najmniej jeden oraz `"status": "PASS"`.
+Udany przebieg podaje pierwsze bicie serca `task0` z sekwencją co najmniej
+jeden i `status=PASS`. Weryfikator trzyma DTR i RTS w stanie niskim, więc
+otwarcie portu nie resetuje płytki, i czeka na port, którego po wgraniu
+jeszcze nie ma. `--timeout-ms` (domyślnie 30 s) ogranicza cały przebieg.
+W Windows uruchom `.\scripts\jh.ps1` z portem `COM`.
+
+`--report <plik>` zamiast `--port` sprawdza pierwszy raport zapisanego logu
+monitora. Polecenie kończy się kodem 1, gdy raport różni się od deskryptorów,
+a kodem 3, gdy bicie serca nie przyjdzie w terminie, w logu nie ma raportu
+albo nie da się go odczytać.

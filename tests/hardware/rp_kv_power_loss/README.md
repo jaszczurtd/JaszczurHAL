@@ -42,9 +42,13 @@ vscode/entry/jh-vscode upload \
 Run the verifier:
 
 ```sh
-python3 tests/hardware/rp_kv_power_loss/verify_kv_power_loss.py \
+scripts/jh fixture verify rp_kv_power_loss \
   --port /dev/serial/by-id/<device> --target rp2040
 ```
+
+The command exits with 1 when the report differs from the expected one and with
+3 when no report arrives in time. On Windows run `.\scripts\jh.ps1` with the
+`COM` port.
 
 `device_tree.json` describes the hardware of every assembly: `pico` for Pico
 and `pico2-arm` for Pico 2. The test needs only the board. For Pico 2 build and

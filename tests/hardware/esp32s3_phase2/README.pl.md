@@ -68,14 +68,22 @@ scripts/jh esp flash --root . \
   --name jh_esp32_phase2_hardware \
   --port /dev/serial/by-id/usb-Espressif_USB_JTAG_serial_debug_unit_SERIAL-if00
 
-python3 tests/hardware/esp32s3_phase2/verify_phase2.py \
+scripts/jh fixture verify esp32s3_phase2 --root . --assembly esp32s3-zero \
   --port /dev/serial/by-id/usb-Espressif_USB_JTAG_serial_debug_unit_SERIAL-if00
 ```
 
-Weryfikator wysyła `PING` i akceptuje wyłącznie kompletny raport
-`status=PASS`. Brakujący callback, zły rdzeń, zablokowana ścieżka RX,
+Weryfikator co pół sekundy wysyła `PING` i akceptuje wyłącznie kompletny
+raport `status=PASS`. Porównuje go z układem docelowym i płytką montażu,
+rdzeniami zadań z deskryptora układu oraz pinami `ctxA` i `ctxB`
+z `device_tree.json`. Brakujący callback, zły rdzeń, zablokowana ścieżka RX,
 wynik ADC poza zakresem lub błąd peryferium nie mogą więc zostać omyłkowo
 zgłoszone jako pomyślny wynik podstawowego testu.
+
+Tak jak weryfikator fazy 1 trzyma DTR i RTS w stanie niskim i czeka na port
+po wgraniu; `--timeout-ms` domyślnie wynosi 45 s. Polecenie kończy się kodem
+1, gdy żaden raport nie przejdzie albo raport z `status=PASS` nie spełni
+któregoś sprawdzenia, i kodem 3, gdy raport nie przyjdzie. W Windows uruchom
+`.\scripts\jh.ps1` z portem `COM`.
 
 Firmware testowy celowo nie wywołuje `hal_enter_bootloader()`: udane przejście
 do trybu pobierania resetuje MCU i wymaga osobnego testu ponownego połączenia

@@ -20,7 +20,9 @@ static const option_spec_t options[] = {
     {"schema", "<path>", "Validate with this local schema (json validate)"},
     {"pointer", "<path>", "Select a plain RFC 6901 pointer (default: root)"},
     {"output", "<path>", "Atomically write command output"},
-    {"root", "<path>", "JaszczurHAL checkout the generator reads"},
+    {"root", "<path>",
+     "JaszczurHAL checkout the generator reads (fixture verify: the checkout "
+     "whose tests/hardware holds the fixture)"},
     {"bindings", "<path>",
      "Directory of HAL types (default: <root>/config/hardware/bindings)"},
     {"output-root", "<path>",
@@ -38,7 +40,7 @@ static const option_spec_t options[] = {
     {"timeout-ms", "<count>",
      "Child process timeout; zero waits indefinitely (OTA discovery and "
      "upload: positive network wait; bootsel upload: drive wait, positive "
-     "with --port, zero checks once)"},
+     "with --port, zero checks once; fixture verify: positive report wait)"},
     {"header", "<path>",
      "Project hal_project_config.h to evaluate (config inspect)"},
     {"define", "<NAME[=VALUE]>",
@@ -49,7 +51,8 @@ static const option_spec_t options[] = {
      "Configuration the resolution findings name (default: command line)"},
     {"target", "<id>",
      "Target whose required features join the resolution (board default: "
-     "the target whose default board to print)"},
+     "the target whose default board to print; fixture verify: the target of "
+     "the firmware)"},
     {"request", "<SYMBOL[=VALUE]>",
      "Request a feature; repeatable (feature resolve)"},
     {"source", "<text>",
@@ -74,7 +77,8 @@ static const option_spec_t options[] = {
      "Also check the sdkconfig an ESP-IDF build of TARGET wrote; repeatable "
      "(clock check)"},
     {"board", "<id>",
-     "Board to configure (board config; default: the target's default board)"},
+     "Board to configure (board config; default: the target's default "
+     "board); fixture verify: the board of the firmware"},
     {"feature", "<SYMBOL[=1]>",
      "Request a HAL feature for the board configuration; repeatable"},
     {"output-dir", "<path>",
@@ -90,9 +94,12 @@ static const option_spec_t options[] = {
     {"assembly", "<name>", "Assembly of the selected firmware build"},
     {"build-dir", "<path>",
      "CMake build directory (default: discover below project/.build)"},
-    {"serial", "<id>", "Exact picotool device or OpenOCD probe serial"},
+    {"serial", "<id>",
+     "Exact picotool device or OpenOCD probe serial (fixture verify: the "
+     "serial number the board must report)"},
     {"port", "<path|port>",
-     "Serial device (ESP flash/read, monitor) or OTA UDP destination port"},
+     "Serial device (ESP flash/read, monitor, fixture verify) or OTA UDP "
+     "destination port"},
     {"tool", "<path>", "Device tool executable (ESP read: ESP-IDF Python)"},
     {"interface", "<script|name>",
      "OpenOCD probe interface configuration (firmware upload) or network "
@@ -101,7 +108,8 @@ static const option_spec_t options[] = {
     {"address", "<number>",
      "Flash start address, decimal or 0x (firmware read also requires --size)"},
     {"size", "<number>",
-     "Bytes to read inside the build map; requires --address"},
+     "Bytes to read inside the build map; requires --address (fixture "
+     "verify: bytes of the long echo; default: the fixture's)"},
     {"reset", NULL, "Allow resetting the selected device for flash read"},
     {"baud", "<count>", "ESP reader or monitor baud rate (default: 115200)"},
     {"flash-size", "<bytes>", "Capacity limit for RP flash data writes"},
@@ -251,6 +259,25 @@ static const option_spec_t options[] = {
     {"selection", "<choice>", "Board or assembly from the VS Code picker"},
     {"action", "<action>", "Library workspace action"},
     {"interactive", NULL, "Read a device or board choice from the terminal"},
+    {"runtime", "<id>", "Runtime of the fixture firmware (fixture verify)"},
+    {"records", "<count>",
+     "Records the fixture firmware sends from each core (fixture verify; "
+     "default: the fixture's)"},
+    {"report", "<path>",
+     "Captured fixture output to check instead of a port (fixture verify)"},
+    {"require-bus", NULL,
+     "Fail a skipped shared CAN bus check (fixture verify)"},
+    {"pause-ms", "<count>",
+     "How long the host only writes before it reads the echo (fixture "
+     "verify; default: the fixture's)"},
+    {"dtr-stuck-ms", "<count>",
+     "How long the port stays closed with DTR raised; 0 skips the check "
+     "(fixture verify; default: the fixture's)"},
+    {"identity", NULL,
+     "Also check the serial number and a software reset of the board "
+     "(fixture verify)"},
+    {"skip-reset", NULL,
+     "Leave out the checks that reset the board (fixture verify)"},
     {"json", NULL, "Write a versioned JSON result on stdout"},
     {"json-version", "<major>",
      "Require a supported JSON result major version (1)"},
@@ -777,6 +804,13 @@ static const jh_command_spec_t commands[] = {
      "esp.setup",
      {opt_root, opt_git, opt_idf_dir, opt_python, opt_check, opt_sources_only,
       opt_submodules, opt_init_submodules, opt_count}},
+    {"fixture",
+     "verify",
+     "fixture.verify",
+     {opt_port, opt_report, opt_root, opt_assembly, opt_target,
+      opt_board_option, opt_runtime, opt_records, opt_timeout_ms,
+      opt_require_bus, opt_size, opt_pause_ms, opt_dtr_stuck_ms, opt_identity,
+      opt_serial, opt_skip_reset, opt_count}},
 };
 
 static const char usage[] =
@@ -959,7 +993,13 @@ static const char device_usage[] =
     "       jh monitor [--port <port>] [--project <path>] [--baud <count>]\n"
     "          [--mode <pico|probe|esp|any>] [--lock-policy <policy>]\n"
     "          [--follow-identity] [--identity-json <json>]\n"
-    "          [--identity-token <text>]...\n\n"
+    "          [--identity-token <text>]...\n"
+    "       jh fixture verify <fixture> (--port <port> | --report <path>)\n"
+    "          [--root <path>] [--assembly <name>] [--target <id>]\n"
+    "          [--board <id>] [--runtime <id>] [--records <count>]\n"
+    "          [--timeout-ms <count>] [--require-bus] [--size <number>]\n"
+    "          [--pause-ms <count>] [--dtr-stuck-ms <count>] [--identity]\n"
+    "          [--serial <id>] [--skip-reset] [--json]\n\n"
     "Read JSON, select a value and optionally compare or write it,\n"
     "generate the C defaults of the HAL component types or the feature\n"
     "registry artifacts, evaluate a project's hal_project_config.h as\n"
@@ -1083,7 +1123,8 @@ static void select_command(jh_cli_t *ctx) {
     const char *second =
         count >= 2 ? jb_string_data(jh_list_at(&ctx->args.command, 1)) : "";
     for (size_t i = 0; i < COUNTOF(commands); ++i)
-      if ((count < 3 || i == cmd_firmware_write || i == cmd_ide_vscode) &&
+      if ((count < 3 || i == cmd_firmware_write || i == cmd_ide_vscode ||
+           i == cmd_fixture_verify) &&
           strcmp(first, commands[i].first) == 0 &&
           strcmp(second, commands[i].second) == 0) {
         ctx->command = &commands[i];
@@ -1455,6 +1496,8 @@ static int dispatch(jh_cli_t *ctx, size_t argc, const char *const *argv) {
   case cmd_artifact_merge_uf2:
   case cmd_artifact_check_uf2_range:
     return jh_cli_artifact(ctx, (jh_command_id_t)(ctx->command - commands));
+  case cmd_fixture_verify:
+    return jh_cli_fixture_verify(ctx);
   }
   (void)jh_cli_require(ctx, HAL_EINTERNAL, 3, "unexpected failure");
   return 0;

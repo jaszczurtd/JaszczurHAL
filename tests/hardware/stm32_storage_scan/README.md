@@ -39,10 +39,14 @@ hold reports of the image that ran before the upload, so the verifier waits
 for half a second of silence before it takes a report:
 
 ```sh
-python3 tests/hardware/stm32_storage_scan/verify_stm32_storage_scan.py \
+scripts/jh fixture verify stm32_storage_scan \
   --port /dev/serial/by-id/<st-link virtual com port>
 ```
 
 The verifier passes when the report of an even boot carries every verdict bit,
 10/10 masked runs, 4/4 KV writes, `persist=1`, `wdg=1`, at least four keys, a
 key capacity of at least 32 and a running scan.
+The result lists the last fixture lines. The command exits with 1 when a
+check fails and with 3 when no report of an even boot arrives before
+`--timeout-ms` (120 s by default). On Windows run `.\scripts\jh.ps1` with
+the `COM` port.

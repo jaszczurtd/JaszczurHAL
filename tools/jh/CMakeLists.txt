@@ -139,6 +139,21 @@ if(WIN32)
   target_link_libraries(jh_device PRIVATE bcrypt)
 endif()
 jh_tool_target(jh_device)
+# The host verifiers of the tests/hardware fixtures and their serial session
+# (jh fixture verify). The session reads the host clock through hal_millis().
+add_library(jh_verify STATIC verify/jh_verify.c verify/jh_verify_session.c
+  verify/jh_verify_match.c verify/jh_verify_keyed.c verify/jh_verify_echo.c
+  verify/jh_verify_freertos_smp.c verify/jh_verify_usb_cdc_echo.c
+  verify/jh_verify_esp32s3_adc_scan.c verify/jh_verify_esp32s3_phase1.c
+  verify/jh_verify_esp32s3_phase2.c verify/jh_verify_flash_transaction.c
+  verify/jh_verify_gpio_irq_context.c verify/jh_verify_kv_power_loss.c
+  verify/jh_verify_storage.c verify/jh_verify_stm32_fdcan_canhat.c
+  verify/jh_verify_stm32_storage_scan.c verify/jh_verify_stm32_uart.c
+  verify/jh_verify_usb_multicore.c)
+target_include_directories(jh_verify PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/verify")
+target_include_directories(jh_verify PRIVATE "${_jh_hal_source_root}")
+target_link_libraries(jh_verify PUBLIC jh_core jb::host PRIVATE jh_network pcre2-8-static)
+jh_tool_target(jh_verify)
 # The library builds of the targets with a linkable-library provider. C11.
 add_library(jh_build STATIC build/jh_library_build.c build/jh_build_support.c)
 if(JH_WITH_INSTALLER)
@@ -177,11 +192,12 @@ add_executable(jh src/main.c src/jh_cli_result.c src/jh_cli_json.c
   src/jh_cli_ide_library.c
   src/jh_host_tools.c src/jh_cli_extensions.c src/jh_cli_image.c
   src/jh_cli_firewall.c src/jh_firewall_linux.c src/jh_firewall_windows.c
-  src/jh_cli_windows_inventory.c)
+  src/jh_cli_windows_inventory.c src/jh_cli_fixture.c)
 set_source_files_properties(src/jh_cli_image.c PROPERTIES
   COMPILE_DEFINITIONS HAL_ENABLE_CRYPTO
   INCLUDE_DIRECTORIES "${_jh_hal_source_root}")
-target_link_libraries(jh PRIVATE jh_host jh_device jh_build Threads::Threads pcre2-8-static)
+target_link_libraries(jh PRIVATE jh_host jh_device jh_build jh_verify Threads::Threads
+  pcre2-8-static)
 if(WIN32)
   target_link_libraries(jh PRIVATE advapi32 shell32)
 endif()
@@ -252,6 +268,11 @@ if(BUILD_TESTING)
   jh_tool_target(jh_serial_test)
   add_test(NAME jh_serial COMMAND jh_serial_test "${CMAKE_CURRENT_BINARY_DIR}")
   set_tests_properties(jh_serial PROPERTIES LABELS memcheck TIMEOUT 60)
+  add_executable(jh_verify_test tests/test_verify.c)
+  target_link_libraries(jh_verify_test PRIVATE jh_verify jh_test_support)
+  jh_tool_target(jh_verify_test)
+  add_test(NAME jh_verify COMMAND jh_verify_test)
+  set_tests_properties(jh_verify PROPERTIES LABELS memcheck TIMEOUT 60)
   foreach(_bootsel_test IN ITEMS bootsel bootsel_platform)
     add_executable(jh_${_bootsel_test}_test tests/test_${_bootsel_test}.c)
     target_link_libraries(jh_${_bootsel_test}_test PRIVATE jh_device jh_test_support)
@@ -353,7 +374,8 @@ if(BUILD_TESTING)
     src/jh_component_archive.c)
   add_library(jh_failure_objects OBJECT ${_jh_failure_sources} json/jh_json_file.c
     build/jh_compile_run.c)
-  target_link_libraries(jh_failure_objects PRIVATE jh_host jh_device jh_build Threads::Threads pcre2-8-static)
+  target_link_libraries(jh_failure_objects PRIVATE jh_host jh_device jh_build jh_verify Threads::Threads
+    pcre2-8-static)
   target_compile_definitions(jh_failure_objects PRIVATE
     jb_fs_status=jh_test_fs_status jb_fs_mkdir=jh_test_fs_mkdir
     jh_serial_check=jh_test_serial_check jh_serial_list=jh_test_serial_list
@@ -367,7 +389,8 @@ if(BUILD_TESTING)
   jh_tool_target(jh_failure_objects)
   add_executable(jh_cli_failures_test tests/test_cli_failures.c
     $<TARGET_OBJECTS:jh_failure_objects>)
-  target_link_libraries(jh_cli_failures_test PRIVATE jh_host jh_device jh_build Threads::Threads pcre2-8-static)
+  target_link_libraries(jh_cli_failures_test PRIVATE jh_host jh_device jh_build jh_verify
+    Threads::Threads pcre2-8-static)
   if(WIN32)
     target_link_libraries(jh_cli_failures_test PRIVATE advapi32 shell32)
   endif()
@@ -396,7 +419,8 @@ if(BUILD_TESTING)
   jh_limit_test_memory(jh_schema_test jh_firmware_test jh_settings_test jh_settings_probe
     jh_config_test jh_c_layer_test jh_clocks_test jh_cli_failures_test jh_hardware_test
     jh_library_test jh_ota_discovery_test jh_ota_upload_test jh_rp_artifacts_test jh_serial_test
-    jh_monitor_test jh_monitor_core_test jh_bootsel_test jh_bootsel_platform_test)
+    jh_monitor_test jh_monitor_core_test jh_bootsel_test jh_bootsel_platform_test
+    jh_verify_test)
   set_tests_properties(jh_schema jh_schema_compat jh_device_defaults jh_settings
     jh_settings_compat jh_config jh_c_layer jh_cli_failures jh_library_api PROPERTIES TIMEOUT 120)
   # jh_clocks under Valgrind in the gate took 117.7 s of the former 120 s.

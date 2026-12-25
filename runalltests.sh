@@ -184,7 +184,7 @@ run_on_commit() {
     while IFS= read -r entry; do
         entry="${entry%/}"
         [[ -d "${entry}" ]] || continue
-        [[ "${entry}" != "third_party/.jh-component-state" ]] || continue
+        [[ "${entry}" != third_party/.jh-* ]] || continue
         excludes+=(-e "/${entry}")
         if [[ -e "${entry}/.git" ]]; then
             git_components+=("${entry}")

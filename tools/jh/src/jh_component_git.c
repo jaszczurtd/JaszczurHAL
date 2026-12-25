@@ -1599,8 +1599,10 @@ static bool replace_checkout(git_component_t *g, const git_pin_t *pin,
       esp_join(e, state, ESP_TEXT(e, jh_span(base), jh_span(".lock")));
   const char *backup =
       esp_join(e, state, ESP_TEXT(e, jh_span(base), jh_span(".backup")));
+  /* Git for Windows refuses a GIT_DIR above 220 characters, and a nested
+   * submodule of ESP-IDF needs almost 100 of them below the checkout. */
   const char *staging =
-      esp_join(e, state, ESP_TEXT(e, jh_span(base), jh_span(".staging")));
+      esp_join(e, parent, ESP_TEXT(e, jh_span(".jh-new-"), jh_span(base)));
   jb_file_lock_t *owner = NULL;
   jb_fs_info_t info = {0};
   if (!esp_storage(e, jb_fs_mkdir(state, true)) ||

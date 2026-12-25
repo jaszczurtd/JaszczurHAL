@@ -171,6 +171,14 @@ typedef enum {
   opt_selection,
   opt_action,
   opt_interactive,
+  opt_runtime,
+  opt_records,
+  opt_report,
+  opt_require_bus,
+  opt_pause_ms,
+  opt_dtr_stuck_ms,
+  opt_identity,
+  opt_skip_reset,
   opt_machine,
   opt_json_version,
   opt_help,
@@ -289,6 +297,7 @@ typedef enum {
   cmd_windows_tools,
 #endif
   cmd_esp_setup,
+  cmd_fixture_verify,
 } jh_command_id_t;
 
 typedef struct {
@@ -355,6 +364,7 @@ void jh_result_key(jh_cli_t *ctx, const char *name);
 void jh_result_string(jh_cli_t *ctx, const char *name, jb_json_span_t value);
 void jh_result_text(jh_cli_t *ctx, const char *name, const char *value);
 void jh_result_number(jh_cli_t *ctx, const char *name, size_t value);
+void jh_result_integer(jh_cli_t *ctx, const char *name, int64_t value);
 void jh_result_boolean(jh_cli_t *ctx, const char *name, bool value);
 void jh_result_null(jh_cli_t *ctx, const char *name);
 void jh_result_array(jh_cli_t *ctx, const char *name);
@@ -417,6 +427,7 @@ int jh_cli_examples(jh_cli_t *ctx);
 int jh_cli_compiler_cache(jh_cli_t *ctx);
 int jh_cli_tidy(jh_cli_t *ctx);
 int jh_cli_ram(jh_cli_t *ctx);
+int jh_cli_fixture_verify(jh_cli_t *ctx);
 bool jh_cache_environment(jh_cli_t *ctx, const char *root, const char *name,
                           jb_vector_t *values);
 int jh_cli_project_matrix(jh_cli_t *ctx);

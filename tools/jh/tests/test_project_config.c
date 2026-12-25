@@ -1329,11 +1329,26 @@ static bool repr_is(const char *text, const char *expected) {
   return same;
 }
 
+static bool bytes_repr_is(jb_json_span_t data, const char *expected) {
+  jb_string_t quoted = text_make();
+  must(jh_python_bytes_repr_append(&quoted, data), "bytes repr");
+  const bool same = text_is(&quoted, expected);
+  jb_string_destroy(&quoted);
+  return same;
+}
+
 static void repr(void) {
   expect(repr_is("a'b", "\"a'b\"") && repr_is("a\"'b", "'a\"\\'b'"),
          "repr quotes");
   expect(repr_is("\t\x01\xc2\xa0\xc4\x85", "'\\t\\x01\\xa0\xc4\x85'"),
          "repr escapes");
+  expect(bytes_repr_is(jh_span("a'b"), "b\"a'b\"") &&
+             bytes_repr_is(jh_span("a\"'b\\"), "b'a\"\\'b\\\\'") &&
+             bytes_repr_is((jb_json_span_t){NULL, 0}, "b''"),
+         "bytes repr quotes");
+  const jb_json_span_t bytes = {"\t\r\n\0~\x7f\x80\xc4\x85", 9};
+  expect(bytes_repr_is(bytes, "b'\\t\\r\\n\\x00~\\x7f\\x80\\xc4\\x85'"),
+         "bytes repr escapes");
 }
 
 int main(int argc, char **argv) {

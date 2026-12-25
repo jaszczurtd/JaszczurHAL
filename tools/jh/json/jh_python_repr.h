@@ -40,6 +40,14 @@ hal_status_t jh_python_repr(jb_json_span_t text, jh_repr_piece_fn piece,
  */
 hal_status_t jh_python_repr_append(jb_string_t *out, jb_json_span_t text);
 
+/** Append repr() of the bytes data to out, such as b'ok\\n': the quote of
+ * jh_python_repr, backslash escapes for the backslash, the chosen quote, tab,
+ * LF and CR, and \\xNN for the other bytes outside 0x20-0x7e. data must not
+ * point into out. Returns HAL_EINVAL for missing data, otherwise the status
+ * of the string (HAL_ENOMEM, HAL_EOVERFLOW).
+ */
+hal_status_t jh_python_bytes_repr_append(jb_string_t *out, jb_json_span_t data);
+
 /** Append repr() of the Python value json.loads makes of value: objects as
  * dict and arrays as list (", " and ": " separators), strings as
  * jh_python_repr, true/false/null as True/False/None, an integer token as int

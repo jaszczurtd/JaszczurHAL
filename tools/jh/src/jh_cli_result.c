@@ -271,6 +271,13 @@ void jh_result_number(jh_cli_t *ctx, const char *name, size_t value) {
                          "cannot write result number");
 }
 
+void jh_result_integer(jh_cli_t *ctx, const char *name, int64_t value) {
+  jh_result_key(ctx, name);
+  if (ctx->failure.status == HAL_OK)
+    (void)jh_cli_require(ctx, jb_json_writer_i64(&ctx->writer, value), 4,
+                         "cannot write result number");
+}
+
 void jh_result_boolean(jh_cli_t *ctx, const char *name, bool value) {
   jh_result_key(ctx, name);
   if (ctx->failure.status == HAL_OK)

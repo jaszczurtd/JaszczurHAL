@@ -94,13 +94,15 @@ Uruchom weryfikator; podaj trzy słowa jako 24 cyfry szesnastkowe, aby
 porównać je ze zgłoszonym numerem seryjnym:
 
 ```sh
-python3 tests/hardware/stm32_uart/verify_stm32_uart.py \
+scripts/jh fixture verify stm32_uart \
   --port /dev/serial/by-id/<wirtualny port com st-link> \
-  --expect-serial <słowo0><słowo1><słowo2>
+  --serial <słowo0><słowo1><słowo2>
 ```
 
-Weryfikator znajduje fixture w trybie komend albo czeka na jego linię
-startową (naciśnij reset, jeśli płytka wystartowała dawno i nie odpowiada).
-Wypisuje linię dla każdego sprawdzenia (`INFO` dla sprawdzeń, które nie
-oblewają przebiegu) i podsumowanie JSON; `--json <plik>` zapisuje wszystkie
-wyniki. Kod wyjścia 0 oznacza sukces, 1 porażkę.
+Weryfikator znajduje fixture w trybie komend albo czeka do 15 s
+(`--timeout-ms`) na jego linię startową; naciśnij reset, jeśli płytka
+wystartowała dawno i nie odpowiada. Wynik zawiera linię dla każdego
+sprawdzenia (`INFO` dla sprawdzeń, które nie oblewają przebiegu) i listę
+nieudanych sprawdzeń; `--json` wypisuje go jako JSON. Polecenie kończy się
+kodem 0 przy sukcesie, 1, gdy sprawdzenie się nie powiedzie, i 3, gdy fixture
+nie odpowiada. W Windows uruchom `.\scripts\jh.ps1` z portem `COM`.

@@ -64,14 +64,21 @@ scripts/jh esp flash --root . \
   --name jh_esp32_phase2_hardware \
   --port /dev/serial/by-id/usb-Espressif_USB_JTAG_serial_debug_unit_SERIAL-if00
 
-python3 tests/hardware/esp32s3_phase2/verify_phase2.py \
+scripts/jh fixture verify esp32s3_phase2 --root . --assembly esp32s3-zero \
   --port /dev/serial/by-id/usb-Espressif_USB_JTAG_serial_debug_unit_SERIAL-if00
 ```
 
-The verifier sends `PING` and accepts only a complete `status=PASS` report. A
-missing callback, wrong core, stalled RX path, out-of-range ADC result, or
-failed peripheral status therefore cannot be reported as a successful smoke
-test.
+The verifier sends `PING` every half second and accepts only a complete
+`status=PASS` report. It compares the report with the target and board of the
+assembly, the task cores of the target descriptor and the `ctxA` and `ctxB`
+pins of `device_tree.json`. A missing callback, wrong core, stalled RX path,
+out-of-range ADC result, or failed peripheral status therefore cannot be
+reported as a successful smoke test.
+
+Like the Phase 1 verifier, it keeps DTR and RTS low and waits for the port
+after an upload; `--timeout-ms` defaults to 45 s. The command exits with 1
+when no report passes or the passing one fails a check, and with 3 when no
+report arrives. On Windows run `.\scripts\jh.ps1` with the `COM` port.
 
 The fixture intentionally does not call `hal_enter_bootloader()`: successful
 download-mode entry resets the MCU and requires a separate reconnect/recovery

@@ -18,10 +18,12 @@
  */
 
 #define SETTLE_MS 3u
-#define CHECK_COUNT 16u
+#define CHECK_COUNT 20u
 
 typedef struct {
+  uint8_t pin; /* The pin the probe's handler is attached to. */
   volatile uint32_t hits;
+  volatile uint32_t other_pin_hits; /* Calls that named another pin. */
   volatile uint8_t last_pin;
 } irq_probe_t;
 
@@ -46,6 +48,9 @@ static hal_status_t s_detached_status;
 static void ctx_isr(uint8_t pin, void *context) {
   irq_probe_t *probe = (irq_probe_t *)context;
   probe->hits++;
+  if (pin != probe->pin) {
+    probe->other_pin_hits++;
+  }
   probe->last_pin = pin;
 }
 
@@ -71,13 +76,17 @@ static void check(bool passed) {
   s_check_index++;
 }
 
+static void reset_probe(irq_probe_t *probe, uint8_t pin) {
+  probe->pin = pin;
+  probe->hits = 0u;
+  probe->other_pin_hits = 0u;
+  probe->last_pin = UINT8_MAX;
+}
+
 static void reset_counters(void) {
-  s_probe_a.hits = 0u;
-  s_probe_a.last_pin = UINT8_MAX;
-  s_probe_b.hits = 0u;
-  s_probe_b.last_pin = UINT8_MAX;
-  s_probe_swap.hits = 0u;
-  s_probe_swap.last_pin = UINT8_MAX;
+  reset_probe(&s_probe_a, JH_HW_NODE_CTX_A_PIN_IN);
+  reset_probe(&s_probe_b, JH_HW_NODE_CTX_B_PIN_IN);
+  reset_probe(&s_probe_swap, JH_HW_NODE_SWAP_PIN_IN);
   s_plain_hits = 0u;
 }
 
@@ -113,6 +122,7 @@ static void run_routing_phase(void) {
   check(s_probe_b.hits > 0u);
   check(s_probe_b.last_pin == JH_HW_NODE_CTX_B_PIN_IN);
   check(s_probe_a.hits == a_hits);
+  check(s_plain_hits == plain_before);
 
   const uint32_t b_hits = s_probe_b.hits;
   pulse_pin(JH_HW_NODE_PLAIN_PIN_IN);
@@ -133,10 +143,14 @@ static void run_swap_phase(void) {
   pulse_pin(JH_HW_NODE_SWAP_PIN_IN);
   check(s_plain_hits > plain_before && s_probe_swap.hits == swap_ctx);
 
+  const uint32_t plain_swapped = s_plain_hits;
+  s_probe_swap.last_pin = UINT8_MAX;
   (void)hal_gpio_attach_interrupt_ctx(JH_HW_NODE_SWAP_PIN_IN, ctx_isr,
                                       &s_probe_swap, HAL_GPIO_IRQ_RISING);
   pulse_pin(JH_HW_NODE_SWAP_PIN_IN);
   check(s_probe_swap.hits > swap_ctx);
+  check(s_probe_swap.last_pin == JH_HW_NODE_SWAP_PIN_IN);
+  check(s_plain_hits == plain_swapped);
 }
 
 /* Nothing fires once every pin is detached. */
@@ -188,6 +202,9 @@ static void run_probe(void) {
   run_routing_phase();
   run_swap_phase();
   run_detach_phase();
+  /* last_pin keeps only the latest call; this covers every one. */
+  check(s_probe_a.other_pin_hits == 0u && s_probe_b.other_pin_hits == 0u &&
+        s_probe_swap.other_pin_hits == 0u);
 
   check(s_owner_status == HAL_OK && s_owner_core == 0u &&
         s_detached_status == HAL_ENOENT);

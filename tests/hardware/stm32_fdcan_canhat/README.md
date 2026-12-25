@@ -58,13 +58,13 @@ vscode/entry/jh-vscode upload \
 Run the verifier (press the reset button to repeat the checks):
 
 ```sh
-python3 tests/hardware/stm32_fdcan_canhat/verify_stm32_fdcan_canhat.py \
+scripts/jh fixture verify stm32_fdcan_canhat \
   --port /dev/serial/by-id/<st-link virtual com port>
 ```
 
 The ST-LINK may still hold reports of the image that ran before the upload,
 so the verifier waits for half a second of silence before it takes a report.
-It prints the report as JSON and passes when no check failed; `--require-bus`
-also fails a skipped `shared_bus` check, for runs with the bus wired. Exit
-code 0 means pass, 1 fail, 2 no complete report before `--timeout` (30 s by
-default).
+It lists every check and passes when none failed; `--require-bus` also fails
+a skipped `shared_bus` check, for runs with the bus wired. Exit code 0 means
+pass, 1 fail, 3 no complete report before `--timeout-ms` (30 s by default).
+On Windows run `.\scripts\jh.ps1` with the `COM` port.

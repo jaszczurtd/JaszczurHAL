@@ -62,14 +62,20 @@ static hal_status_t emit_scalar(jh_repr_piece_fn piece, void *user,
                      used);
 }
 
+/* The quote repr() chooses: single unless text holds a single quote and no
+ * double quote. */
+static char repr_quote(jb_json_span_t text) {
+  const bool single = text.length != 0 && memchr(text.data, '\'', text.length);
+  const bool double_quote =
+      text.length != 0 && memchr(text.data, '"', text.length);
+  return single && !double_quote ? '"' : '\'';
+}
+
 hal_status_t jh_python_repr(jb_json_span_t text, jh_repr_piece_fn piece,
                             void *user) {
   if (piece == NULL || (text.data == NULL && text.length != 0))
     return HAL_EINVAL;
-  const bool single = text.length != 0 && memchr(text.data, '\'', text.length);
-  const bool double_quote =
-      text.length != 0 && memchr(text.data, '"', text.length);
-  const char quote = single && !double_quote ? '"' : '\'';
+  const char quote = repr_quote(text);
   hal_status_t status = emit(piece, user, &quote, 1, 0);
   for (size_t i = 0; status == HAL_OK && i < text.length;) {
     uint32_t scalar = 0;
@@ -107,6 +113,22 @@ hal_status_t jh_python_repr_append(jb_string_t *out, jb_json_span_t text) {
         jb_string_append(out, jb_string_data(&quoted), jb_string_size(&quoted));
   jb_string_destroy(&quoted);
   return status;
+}
+
+hal_status_t jh_python_bytes_repr_append(jb_string_t *out,
+                                         jb_json_span_t data) {
+  if (out == NULL || (data.data == NULL && data.length != 0))
+    return HAL_EINVAL;
+  const char quote = repr_quote(data);
+  const char open[] = {'b', quote};
+  hal_status_t status = jb_string_append(out, open, sizeof open);
+  for (size_t i = 0; status == HAL_OK && i < data.length; ++i) {
+    const unsigned char byte = (unsigned char)data.data[i];
+    status = byte < 0x80u
+                 ? emit_scalar(append_piece, out, data.data + i, 1, byte, quote)
+                 : emit_escape(append_piece, out, escaped(byte, 'x', 2), 1);
+  }
+  return status == HAL_OK ? jb_string_append(out, &quote, 1) : status;
 }
 
 static hal_status_t append_literal(jb_string_t *out, const char *text) {

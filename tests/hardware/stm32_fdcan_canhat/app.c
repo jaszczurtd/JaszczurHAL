@@ -4,7 +4,7 @@
  *        NUCLEO-G474RE with the Embedded Garage CAN-FD HAT.
  *
  * Runs once after reset, then reports every check every two seconds over the
- * ST-LINK virtual COM port for verify_stm32_fdcan_canhat.py. The HAT wiring
+ * ST-LINK virtual COM port for jh fixture verify. The HAT wiring
  * comes from the nucleo-canhat assembly in device_tree.json. Everything except
  * the shared-bus section works without wiring; that section passes when CN5,
  * CN6 and CN7 form one terminated bus and is skipped when they do not. The

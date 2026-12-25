@@ -38,7 +38,7 @@ scripts/jh esp flash --root . \
   --name jh_esp32_adc_scan_hardware \
   --port /dev/serial/by-id/usb-Espressif_USB_JTAG_serial_debug_unit_SERIAL-if00
 
-python3 tests/hardware/esp32s3_adc_scan/verify_esp32s3_adc_scan.py \
+scripts/jh fixture verify esp32s3_adc_scan \
   --port /dev/serial/by-id/usb-Espressif_USB_JTAG_serial_debug_unit_SERIAL-if00
 ```
 
@@ -46,3 +46,8 @@ Weryfikator przyjmuje tylko raport `status=PASS` ze wszystkimi flagami
 sprawdzeń, okresem ramki 24000 ns, co najmniej 20 blokami w oknie 300 ms,
 pull-down poniżej 600 i pull-up powyżej 3400 na obu ścieżkach odczytu, pinem
 spoza skanu równym 0 i czterema zapisami flash.
+
+Trzyma DTR i RTS w stanie niskim i przez restarty płytki czeka do
+`--timeout-ms` (domyślnie 60 s). Gdy żaden raport nie przejdzie, polecenie
+kończy się kodem 1 z pierwszym problemem ostatniego raportu, a gdy raport nie
+przyjdzie, kodem 3. W Windows uruchom `.\scripts\jh.ps1` z portem `COM`.

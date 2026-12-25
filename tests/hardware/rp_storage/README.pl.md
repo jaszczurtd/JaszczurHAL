@@ -21,9 +21,15 @@ vscode/entry/jh-vscode upload \
 Uruchom weryfikator:
 
 ```sh
-python3 tests/hardware/rp_storage/verify_storage.py \
+scripts/jh fixture verify rp_storage \
   --port /dev/serial/by-id/<device>
 ```
+
+Weryfikator czeka na każdą odpowiedź do 20 s i tyle samo na powrót portu po
+resecie przez watchdog; oba czasy ustawia `--timeout-ms`. Polecenie kończy się
+kodem 1, gdy raport różni się od oczekiwanego, i kodem 3, gdy raport nie
+przyjdzie w terminie albo urządzenie nie wróci. W Windows uruchom
+`.\scripts\jh.ps1` z portem `COM`.
 
 Plik `device_tree.json` opisuje sprzęt każdego montażu: `pico` dla Pico oraz
 `pico2-arm` i `pico2-riscv` dla Pico 2. Test potrzebuje tylko samej płytki.

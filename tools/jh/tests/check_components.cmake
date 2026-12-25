@@ -437,17 +437,32 @@ if(UNIX)
 endif()
 
 # A fetch from origin that fails once, as after a stalled connection to the
-# server, is repeated.
+# server, is repeated. The hook records where the new checkout is prepared.
 set(failed "${JH_WORK}/fetch-failed")
 file(WRITE "${JH_WORK}/flaky-upload-pack.sh"
   "if [ -e '${failed}' ]; then exec git upload-pack \"$@\"; fi\n: > '${failed}'\nexit 1\n")
 file(READ "${JH_WORK}/gitconfig" gitconfig)
 file(APPEND "${JH_WORK}/gitconfig"
-  "[remote \"origin\"]\n\tuploadpack = sh '${JH_WORK}/flaky-upload-pack.sh'\n")
+  "[remote \"origin\"]\n\tuploadpack = sh '${JH_WORK}/flaky-upload-pack.sh'\n"
+  "[core]\n\thooksPath = ${JH_WORK}/hooks\n")
+file(CONFIGURE OUTPUT "${JH_WORK}/hooks/post-checkout"
+  CONTENT "#!/bin/sh\npwd >> '${JH_WORK}/prepared'\n" @ONLY NEWLINE_STYLE LF)
+file(CHMOD "${JH_WORK}/hooks/post-checkout" PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE)
 release(retry)
 invoke(0 ${ensure})
 if(NOT EXISTS "${failed}")
   message(FATAL_ERROR "The fixture did not fail the first fetch")
+endif()
+# Git for Windows refuses a GIT_DIR above 220 characters, so the temporary
+# directory may add only a few to the path of the component.
+file(STRINGS "${JH_WORK}/prepared" prepared)
+list(GET prepared 0 prepared)
+string(REGEX REPLACE "^.*/third_party/" "" prepared "${prepared}")
+string(LENGTH "${prepared}" length)
+string(LENGTH managed limit)
+math(EXPR limit "${limit} + 10")
+if(length GREATER limit)
+  message(FATAL_ERROR "The checkout was prepared in a long path: ${prepared}")
 endif()
 invoke(0 ${ensure} --check)
 file(WRITE "${JH_WORK}/gitconfig" "${gitconfig}")

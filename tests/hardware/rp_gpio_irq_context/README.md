@@ -18,10 +18,12 @@ pulses. The firmware and the verifier both take the pins from that file.
 What the firmware verifies on silicon:
 
 - two pins sharing one handler reach their own context and report their own pin
-  number;
-- a context-free callback on a third pin keeps working next to them and does
-  not disturb their counters;
-- both handler kinds replace each other on one pin, in both directions;
+  number on every call;
+- a context-free callback on a third pin fires for that pin only, keeps working
+  next to them and does not disturb their counters;
+- both handler kinds replace each other on one pin, in both directions: the
+  restored context handler reports that pin and the callback it replaced
+  stays silent;
 - detaching stops every handler and clears the recorded owner core.
 
 Build and perform the first BOOTSEL upload:
@@ -41,10 +43,16 @@ Run the verifier with the assembly the firmware was built for; it checks the
 pins reported for `ctxA` and `ctxB` against that assembly:
 
 ```sh
-python3 -m pip install pyserial
-python3 tests/hardware/rp_gpio_irq_context/verify_gpio_irq_context.py \
+scripts/jh fixture verify rp_gpio_irq_context --root . \
   --port /dev/serial/by-id/<device> --assembly pico
 ```
+
+`--root` names the JaszczurHAL checkout; the verifier reads the pins from
+its `tests/hardware/rp_gpio_irq_context/device_tree.json`. It waits up to
+20 s for the result line, and `--timeout-ms` changes that. The command exits
+with 1 when the result differs from the expected one, with 2 for an unknown
+assembly and with 3 when no result arrives in time. On Windows run
+`.\scripts\jh.ps1` with the `COM` port.
 
 The firmware answers a single `T` command with one result line. `checks` counts
 the assertions it ran, `failed` is a bitmask of the ones that did not hold, and

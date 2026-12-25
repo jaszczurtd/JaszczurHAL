@@ -1394,15 +1394,6 @@ foreach(_jh_phase IN ITEMS test_esp_idf_phase0 test_esp32s3_phase2 test_esp32s3_
             -P "${CMAKE_CURRENT_SOURCE_DIR}/${_jh_phase}.cmake"
     )
 endforeach()
-if(JH_ENABLE_HARDWARE_FIXTURE_CHECKS)
-    add_test(NAME test_esp32s3_phase1
-        COMMAND ${CMAKE_COMMAND}
-            "-DJH_ROOT=${CMAKE_CURRENT_SOURCE_DIR}/.."
-            "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/test_esp32s3_phase1"
-            "-DVERIFIER_PYTHON=${Python3_EXECUTABLE}"
-            -P "${CMAKE_CURRENT_SOURCE_DIR}/test_esp32s3_phase1.cmake"
-    )
-endif()
 add_executable(test_cpd_scanner_fixture ../tools/jh/tests/cpd_scanner_fixture.c)
 add_test(NAME test_cpd_gate
     COMMAND ${CMAKE_COMMAND}

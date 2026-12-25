@@ -17,7 +17,7 @@ vscode/entry/jh-vscode upload \
   --project tests/hardware/rp_usb_multicore \
   --assembly pico \
   --port /dev/serial/by-id/<device>
-python3 tests/hardware/rp_usb_multicore/verify_usb_multicore.py \
+scripts/jh fixture verify rp_usb_multicore \
   --port /dev/serial/by-id/<device> \
   --target rp2040 --board pico --runtime baremetal
 ```
@@ -30,5 +30,9 @@ Dla Pico 2 zbuduj firmware z `--assembly pico2-arm` albo
 do komend kompilacji i wgrywania oraz użyj `--runtime freertos` dla przebiegu
 FreeRTOS SMP.
 
-Domyślne `--records 4096` weryfikatora musi zgadzać się z
-`JH_USB_MULTICORE_RECORDS` w kompilacji firmware.
+`--records` (domyślnie 4096, najwyżej 1000000) musi zgadzać się z
+`JH_USB_MULTICORE_RECORDS` w kompilacji firmware. Weryfikator daje wszystkim
+rekordom i wynikowi 60 s, liczone od polecenia wysłanego po ustabilizowaniu
+się portu; zmienia to `--timeout-ms`. Polecenie kończy się kodem 1, gdy
+rekord albo wynik różni się od oczekiwanego, i kodem 3, gdy wynik nie
+przyjdzie w terminie. W Windows uruchom `.\scripts\jh.ps1` z portem `COM`.

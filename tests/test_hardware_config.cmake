@@ -303,6 +303,13 @@ math(EXPR reserved "${CMAKE_MATCH_1} & (1 << 25)")
 if(reserved)
   message(FATAL_ERROR "Released GPIO25 still reserved")
 endif()
+# The net hands the released pin to the project, so the run-time GPIO checks
+# must accept it although the Pico does not expose GPIO25.
+string(REGEX MATCH "HAL_BOARD_GPIO_EXPOSED_MASK UINT64_C\\((0x[0-9a-fA-F]+)\\)" mask "${jh_board_config.h}")
+math(EXPR reached "${CMAKE_MATCH_1} & (1 << 25)")
+if(NOT reached)
+  message(FATAL_ERROR "Released GPIO25 on a net is not exposed: ${CMAKE_MATCH_1}")
+endif()
 
 # Module combinations, conflicting owners and the first diagnostic per phase.
 set(probe ${resolve} --config-dir "${config}" --json --assembly)

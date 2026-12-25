@@ -59,6 +59,146 @@ foreach(ota_command "ota;discover" "${ota_upload}")
     message(FATAL_ERROR "jh ${ota_command} hid the --port diagnostic: ${stdout}")
   endif()
 endforeach()
+# fixture verify checks its fixture and options before it opens the port.
+invoke(2 fixture verify --json)
+status(HAL_EINVAL)
+contains("${stdout}" "fixtures: esp32s3_adc_scan, esp32s3_phase1, esp32s3_phase2, rp_flash_transaction, rp_freertos_smp, rp_gpio_irq_context, rp_kv_power_loss, rp_storage, rp_usb_cdc_echo, rp_usb_multicore, stm32_fdcan_canhat, stm32_storage_scan, stm32_uart"
+  "fixture list of a missing name")
+invoke(2 fixture verify rp_kv_power_loss --port "${JH_WORK}/no port" --json)
+status(HAL_EINVAL)
+contains("${stdout}" "requires --target" "required fixture option")
+invoke(2 fixture verify rp_kv_power_loss --port "${JH_WORK}/no port" --target esp32s3)
+contains("${stderr}" "must be one of: rp2040, rp2350-arm" "fixture target choices")
+invoke(2 fixture verify rp_flash_transaction --port "${JH_WORK}/no port" --target rp2040)
+contains("${stderr}" "--target does not apply to fixture rp_flash_transaction"
+  "option of another fixture")
+set(usb_fixture fixture verify rp_usb_multicore --port "${JH_WORK}/no port"
+  --target rp2040)
+invoke(2 ${usb_fixture} --board pico --runtime zephyr)
+contains("${stderr}" "--runtime of fixture rp_usb_multicore must be one of: baremetal, freertos"
+  "fixture runtime choices")
+invoke(2 ${usb_fixture} --board pico2 --runtime baremetal)
+contains("${stderr}" "rp2040 requires --board pico" "board of the fixture target")
+invoke(2 ${usb_fixture} --board pico --runtime baremetal --records 1000001)
+contains("${stderr}" "--records of fixture rp_usb_multicore must be at most 1000000"
+  "record count of the fixture")
+invoke(2 ${usb_fixture} --board pico --runtime baremetal --records 0)
+contains("${stderr}" "--records requires a positive integer" "zero records")
+invoke(2 fixture verify rp_kv_power_loss --port= --target rp2040)
+contains("${stderr}" "--port needs a value" "empty fixture port")
+invoke(2 fixture verify rp_gpio_irq_context --port "${JH_WORK}/no port" --root=
+  --assembly pico)
+contains("${stderr}" "--root needs a value" "empty fixture checkout")
+# Elapsed time is a 32-bit clock difference, valid up to half its range.
+invoke(2 fixture verify rp_kv_power_loss --port "${JH_WORK}/no port" --target rp2040
+  --timeout-ms 2147483648)
+contains("${stderr}" "--timeout-ms requires a positive integer of at most 2147483647"
+  "fixture timeout past half the clock range")
+invoke(3 fixture verify rp_kv_power_loss --port "${JH_WORK}/no port" --target rp2040 --json)
+contains("${stdout}" "cannot open serial port" "unopenable fixture port")
+# The echo payload is held in memory; a zero DTR window skips that check.
+invoke(2 fixture verify rp_usb_cdc_echo --port "${JH_WORK}/no port" --size 268435457)
+contains("${stderr}" "--size requires a positive integer of at most 268435456"
+  "echo payload past its limit")
+invoke(3 fixture verify rp_usb_cdc_echo --port "${JH_WORK}/no port" --dtr-stuck-ms 0
+  --pause-ms 0 --identity --json)
+contains("${stdout}" "cannot open serial port" "zero DTR window and pause")
+invoke(2 fixture verify rp_freertos_smp --port "${JH_WORK}/no port" --identity)
+contains("${stderr}" "--identity does not apply to fixture rp_freertos_smp"
+  "identity check of another fixture")
+invoke(3 fixture verify stm32_uart --port "${JH_WORK}/no port" --serial 0011 --skip-reset)
+contains("${stderr}" "cannot open serial port" "serial number and reset options")
+# rp_gpio_irq_context reads the pins of --assembly from the fixture's
+# device_tree.json below --root before it opens the port: a checkout of the
+# HAL registries with a device tree of its own.
+set(gpio_fixture fixture verify rp_gpio_irq_context --port "${JH_WORK}/no port")
+invoke(2 ${gpio_fixture})
+contains("${stderr}" "fixture rp_gpio_irq_context requires --root" "fixture checkout")
+invoke(2 fixture verify rp_storage --port "${JH_WORK}/no port" --assembly pico)
+contains("${stderr}" "--assembly does not apply to fixture rp_storage"
+  "assembly of a fixture without pins")
+set(gpio_root "${JH_WORK}/gpio root")
+file(COPY "${JH_HAL_SOURCE}/config" "${JH_HAL_SOURCE}/boards"
+  DESTINATION "${gpio_root}")
+set(gpio_assembly [=[
+      "target": "rp2040", "board": "pico", "clock": {"tree": "default"},
+      "statusLed": {"node": "board.statusLed"}, "buses": {},
+      "nodes": {"ctxA": {"present": true, "pins": {"in": 6}},
+                "ctxB": ]=])
+file(WRITE "${gpio_root}/tests/hardware/rp_gpio_irq_context/device_tree.json"
+  "{\"schemaVersion\": 1, \"nodes\": {
+    \"ctxA\": {\"compatible\": \"jaszczurhal,gpio-input\"},
+    \"ctxB\": {\"compatible\": \"jaszczurhal,gpio-input\"}},
+  \"assemblies\": {
+    \"bare\": {${gpio_assembly}{\"present\": false}}},
+    \"pico\": {${gpio_assembly}{\"present\": true, \"pins\": {\"in\": 7}}}}}}\n")
+invoke(2 ${gpio_fixture} --root "${gpio_root}")
+contains("${stderr}" "fixture rp_gpio_irq_context requires --assembly"
+  "assembly of the fixture firmware")
+invoke(2 ${gpio_fixture} --root "${gpio_root}" --assembly nope)
+contains("${stderr}" "unknown assembly 'nope'; known: ['bare', 'pico']"
+  "assembly of the fixture device tree")
+invoke(2 ${gpio_fixture} --root "${gpio_root}" --assembly bare)
+contains("${stderr}" "ctxB.in has no SoC pin in bare" "fixture pin without a SoC pin")
+invoke(3 ${gpio_fixture} --root "${gpio_root}" --assembly pico --json)
+contains("${stdout}" "cannot open serial port" "fixture pins read before the port")
+invoke(2 fixture verify rp_storage --port "${JH_WORK}/no port" --require-bus)
+contains("${stderr}" "--require-bus does not apply to fixture rp_storage"
+  "shared bus of another fixture")
+invoke(2 fixture verify rp_storage --port "${JH_WORK}/no port"
+  --report "${JH_WORK}/capture.txt")
+contains("${stderr}" "--report does not apply to fixture rp_storage"
+  "capture of a fixture that only runs live")
+# An ESP32-S3 port may be away after an upload: the fixture waits for it.
+invoke(3 fixture verify esp32s3_adc_scan --port "${JH_WORK}/no port" --timeout-ms 200
+  --json)
+contains("${stdout}" "cannot open serial port" "ESP32-S3 port that does not appear")
+# esp32s3_phase1 checks a captured report against the target cores and the
+# board flash and PSRAM of --assembly.
+file(WRITE "${gpio_root}/tests/hardware/esp32s3_phase1/device_tree.json"
+  "{\"schemaVersion\": 1, \"nodes\": {}, \"assemblies\": {\"esp32s3-zero\": {
+    \"target\": \"esp32s3\", \"board\": \"waveshare-esp32-s3-zero\",
+    \"clock\": {\"tree\": \"default\"}, \"statusLed\": {\"node\": \"board.statusLed\"},
+    \"buses\": {}, \"nodes\": {}}}}\n")
+set(phase1_fixture fixture verify esp32s3_phase1 --root "${gpio_root}"
+  --assembly esp32s3-zero)
+invoke(2 ${phase1_fixture})
+contains("${stderr}" "fixture esp32s3_phase1 requires --port or --report"
+  "source of a fixture with captures")
+invoke(2 ${phase1_fixture} --port "${JH_WORK}/no port" --report "${JH_WORK}/capture.txt")
+contains("${stderr}" "fixture esp32s3_phase1 takes --port or --report, not both"
+  "port and capture together")
+invoke(3 ${phase1_fixture} --report "${JH_WORK}/capture.txt")
+contains("${stderr}" "cannot read report" "missing capture")
+set(phase1_report "JH_ESP32_PHASE1 phase=task0 sequence=7 target=esp32s3 board=waveshare-esp32-s3-zero model_match=1 cores=2 expected_cores=2 flash=4194304 expected_flash=4194304 psram_initialized=1")
+file(WRITE "${JH_WORK}/capture.txt"
+  "I (100) boot\r\nI (123) stdout: ${phase1_report} psram=2097152 expected_psram=2097152 status=PASS\r\n")
+invoke(0 ${phase1_fixture} --report "${JH_WORK}/capture.txt" --json)
+status(HAL_OK)
+string(JSON phase1_result GET "${stdout}" result)
+if(NOT phase1_result STREQUAL "pass")
+  message(FATAL_ERROR "phase1 capture: ${stdout}")
+endif()
+json_equals("${stdout}" [=[{"target": "esp32s3", "board": "waveshare-esp32-s3-zero",
+  "cores": 2, "flash": 4194304, "psram": 2097152}]=] "phase1 descriptor values"
+  values expected)
+json_equals("${stdout}" "7" "phase1 capture sequence" values report sequence)
+string(JSON phase1_source GET "${stdout}" report)
+contains("${phase1_source}" "capture.txt" "phase1 capture path")
+invoke(0 ${phase1_fixture} --report "${JH_WORK}/capture.txt")
+contains("${stdout}" "esp32s3_phase1: pass\n  heartbeat: 1\n  expected:\n    target: esp32s3\n"
+  "phase1 capture text")
+file(WRITE "${JH_WORK}/capture.txt"
+  "${phase1_report} psram=1048576 expected_psram=2097152 status=FAIL\n")
+invoke(1 ${phase1_fixture} --report "${JH_WORK}/capture.txt" --json)
+status(HAL_OK)
+string(JSON phase1_message GET "${stdout}" message)
+if(NOT phase1_message MATCHES "^hardware contract mismatch: expected=")
+  message(FATAL_ERROR "phase1 mismatch: ${stdout}")
+endif()
+file(WRITE "${JH_WORK}/capture.txt" "I (123) firmware started\r\n")
+invoke(3 ${phase1_fixture} --report "${JH_WORK}/capture.txt")
+contains("${stderr}" "esp32s3_phase1: no report in" "capture without a report")
 # Listing accepts an omitted selector on a host with any number of drives.
 invoke(0 bootsel list --json)
 status(HAL_OK)

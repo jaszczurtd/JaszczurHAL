@@ -595,9 +595,9 @@ przez standardowy proces `jh-vscode` dla:
 
 Czyści wyłącznie dwa zarządzane drzewa kompilacji testów poniżej
 `.build/hardware/`. `--jobs N` kontroluje równoległość CMake. Skrypt trzeba
-uruchomić jawnie; nie wywołuje go ani `runalltests.sh`, ani CI. Odpowiadające
-mu weryfikatory Python wymagają fizycznych płytek, a dla SDLogger - karty SD
-SPI.
+uruchomić jawnie; nie wywołuje go ani `runalltests.sh`, ani CI. Ich
+weryfikatory, `jh fixture verify rp_usb_multicore` i skrypt Python SDLoggera,
+wymagają fizycznych płytek, a dla SDLogger - karty SD SPI.
 
 ### `scripts/lib/build_artifacts.sh`
 

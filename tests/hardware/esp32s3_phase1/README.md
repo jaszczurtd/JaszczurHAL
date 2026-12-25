@@ -9,8 +9,8 @@ assigned to later phases.
 no external hardware. The firmware reports the exact generated target and board
 identity, then checks the detected chip model, core count, physical flash size,
 PSRAM initialization, and physical PSRAM size against the board registry.
-`verify_phase1.py` takes the target and board of the assembly from
-`device_tree.json`, obtains its expectations from the same target and board
+`jh fixture verify esp32s3_phase1` takes the target and board of the assembly
+from `device_tree.json`, reads its expectations from the same target and board
 descriptors and waits for the repeated report on the native USB Serial/JTAG
 port.
 
@@ -57,9 +57,17 @@ Stop the monitor before running the standalone verifier because both commands
 take exclusive ownership of the serial port:
 
 ```bash
-python3 tests/hardware/esp32s3_phase1/verify_phase1.py \
+scripts/jh fixture verify esp32s3_phase1 --root . --assembly esp32s3-zero \
   --port "$PORT"
 ```
 
-A successful run prints one JSON object with `"phase": "task0"`, a sequence
-of at least one, and `"status": "PASS"`.
+A successful run reports the first heartbeat of `task0`, with a sequence of at
+least one and `status=PASS`. The verifier keeps DTR and RTS low, so opening
+the port does not reset the board, and waits for a port that is still away
+after an upload. `--timeout-ms` (30 s by default) bounds the whole run. On
+Windows run `.\scripts\jh.ps1` with the `COM` port.
+
+`--report <file>` instead of `--port` checks the first report of a saved
+monitor log. The command exits with 1 when the report differs from the
+descriptors and with 3 when no heartbeat arrives in time, the log holds no
+report or cannot be read.

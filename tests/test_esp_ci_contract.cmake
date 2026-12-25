@@ -124,7 +124,6 @@ shell_function_body(failure gate run_esp_build)
 require_text(failure jh_esp_idf_failure.txt "ESP-IDF failure diagnostic:" "Missing failure diagnostic:" "exit 1")
 check_order(failure [[tail -n 300 "${output}/build.log"]] [[sed -n '1,120p' "${output}/jh_esp_idf_failure.txt"]])
 
-forbid_text(windows "test_esp32s3_phase1")
 forbid_text(workflow "tests/hardware")
 forbid_text(gate "build_rp_pico_parity_fixtures.sh")
 require_text(windows tests/test_esp_idf_phase0.cmake tests/test_esp32s3_phase2.cmake

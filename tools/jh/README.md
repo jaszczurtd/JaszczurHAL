@@ -286,6 +286,61 @@ with a nonzero code and a diagnostic on stderr. SIGTERM and SIGHUP end the
 process without removing its marker. The next monitor or upload removes the
 marker after checking that the process has ended.
 
+## Hardware fixture verifiers
+
+`jh fixture verify <fixture> --port <port>` checks what the firmware of a
+`tests/hardware` fixture reports over its serial port. Without a name, or
+with an unknown one, it exits with 2 and lists the fixtures it knows. Each
+fixture accepts only the options it uses: `--target`, `--board` and
+`--runtime` name the target, board and runtime of the firmware, `--records`
+the number of records it sends from each core, `--require-bus` fails the
+skipped shared-bus check of `stm32_fdcan_canhat`, and `--timeout-ms` changes
+how long the command waits for the report, which by default depends on the
+fixture, up to 2147483647 ms.
+
+The echo fixtures `rp_freertos_smp` and `rp_usb_cdc_echo` send `--size`
+bytes and read nothing for the first `--pause-ms`. `--identity` lets
+`rp_usb_cdc_echo` reset the board and compare its serial number with the one
+`jh serial list` shows for the port. `--dtr-stuck-ms` sets how long that
+fixture keeps the port closed with DTR raised; Windows cannot do that and
+needs `0`, which skips the check. `stm32_uart` compares the serial number
+with `--serial`, leaves out the board resets with `--skip-reset` and changes
+the speed and frame of the open port as its checks go.
+
+The port is locked exclusively. DTR and RTS go up as the RP and STM32
+fixtures expect and stay low for the ESP32-S3 ones, whose USB Serial/JTAG
+port would otherwise reset the chip. An ESP32-S3 port that is not there yet,
+as right after an upload, is waited for within the timeout, and one that
+fails during the run is opened again. After a fixture resets its board, the
+port is opened again under the same name once the device is back.
+
+The ESP32-S3 and STM32 fixtures report on their own: the command reads their
+lines until a report passes or the timeout ends. The STM32 ones first drop
+what the ST-LINK still holds from the image before an upload, until half a
+second passes without data. A line of 4096 bytes without a newline is no
+report and is skipped.
+
+A fixture that checks the pins its firmware reports, or the descriptors of
+its target and board, needs `--root` and `--assembly`. Before the port opens,
+the command resolves `tests/hardware/<fixture>/device_tree.json` of the
+`--root` checkout for that assembly, as `jh hardware resolve` does, and takes
+the HAL pin numbers, the target and board ids and the descriptor values the
+fixture compares from it. An unknown assembly, a device tree without one of
+the pins or a descriptor without one of the values exits with 2.
+
+`esp32s3_phase1` also takes `--report <path>` instead of `--port` and checks
+the first report of a saved monitor log; a log without a report, or one that
+cannot be read, exits with 3.
+
+The text output and the `--json` result (`command: "fixture.verify"`) give
+`result` (`pass` or `fail`), the `message` of a failed check and the
+reported `values`. A list of texts, such as the checks of
+`stm32_fdcan_canhat`, is a JSON array and takes one line per item in the text
+output. Exit code 0 means the expected report, 1 a different one, 2 invalid
+arguments and 3 a port that cannot be opened or used. A report that does not
+arrive in time also exits with 3 (`HAL_ETIMEOUT`), as does an answer to a
+command longer than 4096 bytes without a newline (`HAL_EOVERFLOW`).
+
 ## BOOTSEL and UF2
 
 `jh bootsel list --json` lists mounted and unmounted RP boot volumes. The

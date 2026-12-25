@@ -49,9 +49,17 @@ vscode/entry/jh-vscode upload \
   --port /dev/serial/by-id/<device>
 ```
 
-Uruchom weryfikator:
+Uruchom weryfikator. Odpytuje status, wykonuje sondy transakcji, potem próbę
+obciążenia i po każdej fazie oczekuje czystego rekordu błędu, działających
+zadań i niezmienionego powodu resetu:
 
 ```sh
-python3 tests/hardware/rp_flash_transaction/verify_flash_transaction.py \
+scripts/jh fixture verify rp_flash_transaction \
   --port /dev/serial/by-id/<device>
 ```
+
+Weryfikator czeka na każdą odpowiedź do 20 s, a na próbę obciążenia trzy razy
+dłużej; czas oczekiwania na odpowiedź zmienia `--timeout-ms`. Polecenie kończy
+się kodem 1, gdy raport różni się od oczekiwanego, i kodem 3, gdy raport nie
+przyjdzie w terminie albo urządzenie zniknie z USB podczas próby obciążenia.
+W Windows uruchom `.\scripts\jh.ps1` z portem `COM`.

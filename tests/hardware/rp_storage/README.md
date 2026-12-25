@@ -20,9 +20,15 @@ vscode/entry/jh-vscode upload \
 Run the verifier:
 
 ```sh
-python3 tests/hardware/rp_storage/verify_storage.py \
+scripts/jh fixture verify rp_storage \
   --port /dev/serial/by-id/<device>
 ```
+
+The verifier waits up to 20 s for each answer and as long for the port to
+return after the watchdog reset; `--timeout-ms` sets both. The command exits
+with 1 when a report differs from the expected one and with 3 when no report
+arrives in time or the device does not come back. On Windows run
+`.\scripts\jh.ps1` with the `COM` port.
 
 `device_tree.json` describes the hardware of every assembly: `pico` for Pico,
 `pico2-arm` and `pico2-riscv` for Pico 2. The test needs only the board. For

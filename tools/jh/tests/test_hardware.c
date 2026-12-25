@@ -1254,6 +1254,46 @@ static void renderer_cases(const jh_hardware_registry_t *registry,
   jh_failure_destroy(&failure);
 }
 
+/* jh_hardware_pin gives the pinNumbers value of jh_hardware_board_json and
+ * names the signal without a SoC pin. */
+static void pin_case(const jh_hardware_registry_t *registry,
+                     const char *fixtures) {
+  jb_string_t path = {0};
+  jh_failure_t failure;
+  jh_failure_init(&failure);
+  jh_hardware_t hardware = {0};
+  int64_t pin = -1;
+  hal_status_t status = jb_string_init(&path, jb_heap_allocator());
+  if (status == HAL_OK)
+    status =
+        jh_path_join(fixtures, "valid/reservations/device_tree.json", &path);
+  if (status == HAL_OK)
+    status =
+        jh_hardware_load(&hardware, registry, jb_string_data(&path), &failure);
+  expect(status == HAL_OK && jh_hardware_pin(&hardware, "button", "in", &pin,
+                                             &failure) == HAL_ESTATE,
+         "pin", "unresolved model");
+  jh_failure_destroy(&failure);
+  jh_failure_init(&failure);
+  if (status == HAL_OK)
+    status = jh_hardware_resolve(&hardware, NULL, "nucleo", &failure);
+  expect(status == HAL_OK &&
+             jh_hardware_pin(&hardware, "button", "in", &pin, &failure) ==
+                 HAL_OK &&
+             pin == 45,
+         "pin", "PC13 of button.in");
+  expect(status == HAL_OK &&
+             jh_hardware_pin(&hardware, "button", "out", &pin, &failure) ==
+                 HAL_ECONFIG &&
+             failure.exit_code == 2 &&
+             strcmp(jb_string_data(&failure.message),
+                    "button.out has no SoC pin in nucleo") == 0,
+         "pin", jb_string_data(&failure.message));
+  jh_hardware_destroy(&hardware);
+  jh_failure_destroy(&failure);
+  jb_string_destroy(&path);
+}
+
 static void board_source_case(jh_hardware_registry_t *registry) {
   jh_failure_t failure;
   jh_failure_init(&failure);
@@ -2068,6 +2108,7 @@ int main(int argc, char **argv) {
       value_cases(&registry);
       renderer_cases(&registry, jh_json_field(root, "rendererCases"));
       board_source_case(&registry);
+      pin_case(&registry, jb_string_data(&fixtures));
     }
     if (status == HAL_OK && argc == 3)
       i2c_cases(&registry, argv[2], jh_json_field(root, "i2cAddressCases"));

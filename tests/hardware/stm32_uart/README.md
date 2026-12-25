@@ -93,12 +93,15 @@ Run the verifier; pass the three words as 24 hex digits to compare them with
 the reported serial number:
 
 ```sh
-python3 tests/hardware/stm32_uart/verify_stm32_uart.py \
+scripts/jh fixture verify stm32_uart \
   --port /dev/serial/by-id/<st-link virtual com port> \
-  --expect-serial <word0><word1><word2>
+  --serial <word0><word1><word2>
 ```
 
-It finds the fixture in command mode or waits for its boot line (press the
-reset button if the board booted long ago and does not answer). It prints a
-line per check (`INFO` for the checks that do not fail the run) and a JSON
-summary; `--json <file>` keeps every result. Exit code 0 means pass, 1 fail.
+It finds the fixture in command mode or waits up to 15 s (`--timeout-ms`)
+for its boot line; press the reset button if the board booted long ago and
+does not answer. The result lists a line per check (`INFO` for the checks
+that do not fail the run) and the failed checks; `--json` prints it as JSON.
+The command exits with 0 on pass, 1 when a check fails and 3 when the
+fixture does not answer. On Windows run `.\scripts\jh.ps1` with the `COM`
+port.

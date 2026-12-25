@@ -31,18 +31,25 @@ Zweryfikuj integralność danych, opóźnione odczyty hosta, przepustowość,
 zamknięcie/ponowne otwarcie oraz okno uptime z zawieszonym DTR:
 
 ```sh
-python3 -m pip install pyserial
-python3 tests/hardware/rp_usb_cdc_echo/verify_cdc_echo.py \
+scripts/jh fixture verify rp_usb_cdc_echo \
   --port /dev/serial/by-id/<device>
 ```
 
+Fazy echo wysyłają 4 KiB, potem 256 KiB (`--size`) z przerwą w odbiorze
+750 ms (`--pause-ms`) i 16 KiB po ponownym otwarciu portu. Zapis danych może
+trwać do 10 s, a echo musi wrócić w ciągu 20 s po przerwie (`--timeout-ms`);
+port ma jedną próbę ponownego otwarcia. Polecenie kończy się kodem 1, gdy
+echo lub kontrola się nie zgadza, i kodem 3, gdy dane albo port nie wrócą
+w terminie. Windows nie utrzyma DTR w górze na zamkniętym porcie, więc tam
+uruchom `.\scripts\jh.ps1` z portem `COM` i `--dtr-stuck-ms 0`.
+
 Końcowa faza `dtr_stuck_uptime` odtwarza linuksowy terminal, który czyści
-`HUPCL` i zamyka port: DTR zostaje w górze, a nikt nie odbiera danych. Skrypt
-najpierw przełącza firmware w tryb chatter (`JH:DTRSTUCK\n` na wejściu CDC),
-w którym co 20 ms wychodzi linia debug
+`HUPCL` i zamyka port: DTR zostaje w górze, a nikt nie odbiera danych.
+Weryfikator najpierw przełącza firmware w tryb chatter (`JH:DTRSTUCK\n`
+na wejściu CDC), w którym co 20 ms wychodzi linia debug
 `JHDTR uptime_ms=... wdt_reboot=... seq=...`, a LED przełącza się co 25
 linii. Potem zamyka port z wyczyszczonym `HUPCL`, czeka 65 s
-(`--dtr-stuck-seconds`, `0` pomija fazę), otwiera port ponownie i wymaga, by
+(`--dtr-stuck-ms 65000`, `0` pomija fazę), otwiera port ponownie i wymaga, by
 najnowszy raportowany uptime obejmował całe okno przy `wdt_reboot=0` - dowód,
 że zablokowane zapisy debug nie mogą zagłodzić watchdoga. `JH:ECHO\n`
 przełącza firmware z powrotem w tryb echo, a końcowa wymiana echo potwierdza,
@@ -89,5 +96,5 @@ cat "$USB_DEVICE_SYSFS/power/runtime_status"
 ```
 
 Oczekiwane stany to `suspended`, a następnie `active`. Uruchom ponownie
-`verify_cdc_echo.py` po wznowieniu, a następnie przywróć oryginalne wartości
+weryfikator po wznowieniu, a następnie przywróć oryginalne wartości
 `autosuspend_delay_ms` i `control`.

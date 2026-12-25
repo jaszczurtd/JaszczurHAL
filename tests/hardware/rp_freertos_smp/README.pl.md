@@ -22,9 +22,17 @@ vscode/entry/jh-vscode upload \
 Uruchom weryfikator hosta:
 
 ```sh
-python3 tests/hardware/rp_freertos_smp/verify_freertos_smp.py \
+scripts/jh fixture verify rp_freertos_smp \
   --port /dev/serial/by-id/<device>
 ```
+
+Weryfikator czyta raport stanu, wysyła 64 KiB (`--size`) i przez 750 ms
+(`--pause-ms`) nie odbiera danych, więc firmware musi czekać na host. Echo
+musi wrócić bez zmian, a `app_task0` w tym czasie dalej pracuje. Zapis danych
+może trwać do 10 s, a na każdą odpowiedź i na echo po przerwie weryfikator
+czeka do 20 s (`--timeout-ms`). Polecenie kończy się kodem 1, gdy kontrola się
+nie powiedzie, i kodem 3, gdy odpowiedź nie przyjdzie w terminie; w Windows
+uruchom `.\scripts\jh.ps1` z portem `COM`.
 
 Plik `device_tree.json` opisuje sprzęt każdego montażu: `pico` dla Pico oraz
 `pico2-arm` i `pico2-riscv` dla Pico 2. Test potrzebuje tylko samej płytki.

@@ -17,11 +17,13 @@ pull-up. Firmware i weryfikator biorą piny z tego pliku.
 
 Co firmware sprawdza na krzemie:
 
-- dwa piny na wspólnym handlerze trafiają we własny kontekst i raportują własny
-  numer pinu;
-- callback bez kontekstu na trzecim pinie nadal działa obok nich i nie rusza ich
-  liczników;
-- oba rodzaje handlerów podmieniają się na jednym pinie, w obie strony;
+- dwa piny na wspólnym handlerze trafiają we własny kontekst i przy każdym
+  wywołaniu raportują własny numer pinu;
+- callback bez kontekstu na trzecim pinie wywołuje się tylko dla tego pinu,
+  nadal działa obok nich i nie rusza ich liczników;
+- oba rodzaje handlerów podmieniają się na jednym pinie, w obie strony:
+  przywrócony handler z kontekstem raportuje ten pin, a zastąpiony callback
+  już się nie wywołuje;
 - odłączenie zatrzymuje każdy handler i czyści zapisanego właściciela rdzenia.
 
 Skompiluj i wykonaj pierwsze wgranie BOOTSEL:
@@ -41,10 +43,16 @@ Uruchom weryfikator z montażem, dla którego zbudowano firmware; piny zgłoszon
 dla `ctxA` i `ctxB` porównuje właśnie z tym montażem:
 
 ```sh
-python3 -m pip install pyserial
-python3 tests/hardware/rp_gpio_irq_context/verify_gpio_irq_context.py \
+scripts/jh fixture verify rp_gpio_irq_context --root . \
   --port /dev/serial/by-id/<urządzenie> --assembly pico
 ```
+
+`--root` wskazuje checkout JaszczurHAL; weryfikator czyta piny z jego
+`tests/hardware/rp_gpio_irq_context/device_tree.json`. Na linię wyniku czeka
+do 20 s, a `--timeout-ms` zmienia ten czas. Polecenie kończy się kodem 1, gdy
+wynik różni się od oczekiwanego, kodem 2 dla nieznanego montażu i kodem 3, gdy
+wynik nie przyjdzie w terminie. W Windows uruchom `.\scripts\jh.ps1` z portem
+`COM`.
 
 Firmware odpowiada na pojedynczą komendę `T` jedną linią wyniku. `checks` to
 liczba wykonanych asercji, `failed` to maska tych, które nie przeszły, a pary

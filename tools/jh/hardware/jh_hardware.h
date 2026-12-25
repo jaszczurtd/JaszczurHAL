@@ -89,6 +89,15 @@ hal_status_t jh_hardware_document(jh_hardware_t *hardware, jb_string_t *out,
  * is read. The same values feed finalize and the ESP-IDF build adapter. */
 hal_status_t jh_hardware_board_json(jh_hardware_t *hardware, jb_string_t *out,
                                     jh_failure_t *failure);
+/** Store in pin the HAL pin number of signal of node in the resolved model,
+ * the number the generated JH_HW_NODE_<node>_PIN_<signal> gives the firmware
+ * and the key "<node>.<signal>" of pinNumbers in jh_hardware_board_json.
+ * HAL_ECONFIG (exit code 2) with "<node>.<signal> has no SoC pin in
+ * <assembly>" when the node, its signal or a SoC endpoint for it is missing;
+ * HAL_ESTATE before a successful resolve. */
+hal_status_t jh_hardware_pin(const jh_hardware_t *hardware, const char *node,
+                             const char *signal, int64_t *pin,
+                             jh_failure_t *failure);
 
 #ifdef __cplusplus
 }

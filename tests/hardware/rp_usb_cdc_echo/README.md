@@ -31,17 +31,24 @@ Validate data integrity, delayed host reads, throughput, close/reopen, and
 the DTR-stuck uptime window:
 
 ```sh
-python3 -m pip install pyserial
-python3 tests/hardware/rp_usb_cdc_echo/verify_cdc_echo.py \
+scripts/jh fixture verify rp_usb_cdc_echo \
   --port /dev/serial/by-id/<device>
 ```
 
+The echo phases send 4 KiB, then 256 KiB (`--size`) with a 750 ms read pause
+(`--pause-ms`), and 16 KiB after a reopen. Writing a payload may take 10 s,
+and its echo must be back 20 s after the pause (`--timeout-ms`); the port
+gets one try to open again. The command exits with 1 when an echo or a check
+differs and with 3 when data or the port does not come back in time. Windows
+cannot keep DTR raised on a closed port, so there run `.\scripts\jh.ps1` with
+the `COM` port and `--dtr-stuck-ms 0`.
+
 The final `dtr_stuck_uptime` phase reproduces a Linux terminal that clears
 `HUPCL` and closes the port: DTR stays asserted while nobody reads. The
-script first switches the firmware into chatter mode (`JH:DTRSTUCK\n` on the
+verifier first switches the firmware into chatter mode (`JH:DTRSTUCK\n` on the
 CDC input), where it emits a `JHDTR uptime_ms=... wdt_reboot=... seq=...`
 debug line every 20 ms and toggles the LED every 25 lines. It then closes the
-port with `HUPCL` cleared, waits 65 s (`--dtr-stuck-seconds`, `0` skips the
+port with `HUPCL` cleared, waits 65 s (`--dtr-stuck-ms 65000`, `0` skips the
 phase), reopens, and requires the newest reported uptime to span the whole
 window with `wdt_reboot=0` - proof that blocked debug writes cannot starve
 the watchdog. `JH:ECHO\n` switches the firmware back to echo mode and a
@@ -88,6 +95,6 @@ sleep 1
 cat "$USB_DEVICE_SYSFS/power/runtime_status"
 ```
 
-The expected states are `suspended` and then `active`. Run
-`verify_cdc_echo.py` again after resume, then restore the original
+The expected states are `suspended` and then `active`. Run the
+verifier again after resume, then restore the original
 `autosuspend_delay_ms` and `control` values.
