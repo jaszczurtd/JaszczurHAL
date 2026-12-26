@@ -55,8 +55,10 @@ static const char *const names[] = {
     "temp_centi",  "status"};
 #define BIT(index) (UINT64_C(1) << (index))
 static const jh_verify_keys_t keys = {
-    "JH_ESP32_PHASE2 ", names, FIELDS,
-    (BIT(FIELDS) - 1u) & ~(BIT(TARGET) | BIT(BOARD) | BIT(STATUS))};
+    .prefix = "JH_ESP32_PHASE2 ",
+    .names = names,
+    .count = FIELDS,
+    .integers = (BIT(FIELDS) - 1u) & ~(BIT(TARGET) | BIT(BOARD) | BIT(STATUS))};
 #undef BIT
 
 static const jh_verify_pin_t pins[] = {
@@ -77,7 +79,7 @@ static hal_status_t ping(jh_verify_session_t *session, void *context) {
     return HAL_OK;
   pinger->pinged = true;
   pinger->pinged_ms = now;
-  return jh_verify_write(session, "PING\r", 5);
+  return jh_verify_write_repeated(session, "PING\r");
 }
 
 static bool reports_pass(const jh_verify_keyed_t *report) {

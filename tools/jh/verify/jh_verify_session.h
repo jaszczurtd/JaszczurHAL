@@ -142,6 +142,12 @@ hal_status_t jh_verify_discard_input(jh_verify_session_t *session);
 hal_status_t jh_verify_write(jh_verify_session_t *session, const void *data,
                              size_t size);
 
+/** jh_verify_write of a command that the caller sends again until the device
+ * answers. HAL_OK also when the port did not accept it in time, so the
+ * deadline of the caller ends the wait and not one lost command. */
+hal_status_t jh_verify_write_repeated(jh_verify_session_t *session,
+                                      const char *command);
+
 /** Read one line through its line feed into line, replacing its contents,
  * until timeout_ms passed since started_ms; timeout_ms is at most
  * JH_VERIFY_TIMEOUT_MAX. The deadline is checked before
@@ -152,6 +158,19 @@ hal_status_t jh_verify_write(jh_verify_session_t *session, const void *data,
 hal_status_t jh_verify_read_line(jh_verify_session_t *session,
                                  uint32_t started_ms, uint32_t timeout_ms,
                                  size_t limit, jb_string_t *line);
+
+/** jh_verify_read_line that keeps what line holds, the start of a line whose
+ * last read ended with HAL_ETIMEOUT, so a verifier can read two ports in
+ * turn. The caller clears line after HAL_OK and HAL_EOVERFLOW. HAL_EINVAL
+ * when line already holds limit bytes. */
+hal_status_t jh_verify_resume_line(jh_verify_session_t *session,
+                                   uint32_t started_ms, uint32_t timeout_ms,
+                                   size_t limit, jb_string_t *line);
+
+/** jh_verify_resume_line that takes only what the port already holds,
+ * whatever the clock says: HAL_ETIMEOUT when that ends before the line. */
+hal_status_t jh_verify_waiting_line(jh_verify_session_t *session, size_t limit,
+                                    jb_string_t *line);
 
 /** Called by jh_verify_read_line_busy before the deadline and before each
  * port read when no byte is read ahead, so a verifier can keep the device

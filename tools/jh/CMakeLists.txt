@@ -117,8 +117,8 @@ target_link_libraries(jh_bootsel_platform PUBLIC jh_files)
 jh_tool_target(jh_bootsel_platform)
 add_library(jh_device STATIC device/jh_firmware_build.c device/jh_firmware_read.c
   device/jh_firmware_upload.c
-  device/jh_build_metadata.c device/jh_ota_discovery.c device/jh_ota_upload.c
-  device/jh_bootsel.c device/jh_rp_artifacts.c
+  device/jh_build_metadata.c device/jh_ota_discovery.c device/jh_ota_client.c
+  device/jh_ota_upload.c device/jh_bootsel.c device/jh_rp_artifacts.c
   device/jh_serial_ports.c device/jh_serial_identity.c
   device/jh_monitor_ownership.c device/jh_monitor.c)
 target_include_directories(jh_device PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/device")
@@ -149,10 +149,15 @@ add_library(jh_verify STATIC verify/jh_verify.c verify/jh_verify_session.c
   verify/jh_verify_gpio_irq_context.c verify/jh_verify_kv_power_loss.c
   verify/jh_verify_storage.c verify/jh_verify_stm32_fdcan_canhat.c
   verify/jh_verify_stm32_storage_scan.c verify/jh_verify_stm32_uart.c
-  verify/jh_verify_usb_multicore.c)
+  verify/jh_verify_usb_multicore.c verify/jh_verify_pair.c
+  verify/jh_verify_lora_sx1262_pair.c verify/jh_verify_lora_sx1262_commands.c
+  verify/jh_verify_bluetooth_gamepad.c verify/jh_verify_ota.c
+  verify/jh_verify_ota_exchange.c verify/jh_verify_rp_ota.c
+  verify/jh_verify_esp32s3_ota.c)
 target_include_directories(jh_verify PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/verify")
 target_include_directories(jh_verify PRIVATE "${_jh_hal_source_root}")
-target_link_libraries(jh_verify PUBLIC jh_core jb::host PRIVATE jh_network pcre2-8-static)
+target_link_libraries(jh_verify PUBLIC jh_core jb::host
+  PRIVATE jh_files jh_device jh_network jh_ota_support pcre2-8-static)
 jh_tool_target(jh_verify)
 # The library builds of the targets with a linkable-library provider. C11.
 add_library(jh_build STATIC build/jh_library_build.c build/jh_build_support.c)
@@ -192,7 +197,7 @@ add_executable(jh src/main.c src/jh_cli_result.c src/jh_cli_json.c
   src/jh_cli_ide_library.c
   src/jh_host_tools.c src/jh_cli_extensions.c src/jh_cli_image.c
   src/jh_cli_firewall.c src/jh_firewall_linux.c src/jh_firewall_windows.c
-  src/jh_cli_windows_inventory.c src/jh_cli_fixture.c)
+  src/jh_cli_windows_inventory.c src/jh_cli_fixture.c src/jh_cli_fixture_ota.c)
 set_source_files_properties(src/jh_cli_image.c PROPERTIES
   COMPILE_DEFINITIONS HAL_ENABLE_CRYPTO
   INCLUDE_DIRECTORIES "${_jh_hal_source_root}")
@@ -248,7 +253,7 @@ if(BUILD_TESTING)
     "${CMAKE_CURRENT_BINARY_DIR}")
   set_tests_properties(jh_ota_discovery PROPERTIES LABELS memcheck TIMEOUT 20)
   add_executable(jh_ota_upload_test tests/test_ota_upload.c)
-  target_link_libraries(jh_ota_upload_test PRIVATE jh_device jh_network jh_ota_support)
+  target_link_libraries(jh_ota_upload_test PRIVATE jh_verify jh_device jh_network jh_ota_support)
   jh_tool_target(jh_ota_upload_test)
   add_test(NAME jh_ota_upload COMMAND jh_ota_upload_test "${CMAKE_CURRENT_BINARY_DIR}")
   set_tests_properties(jh_ota_upload PROPERTIES LABELS memcheck TIMEOUT 35)
@@ -269,7 +274,7 @@ if(BUILD_TESTING)
   add_test(NAME jh_serial COMMAND jh_serial_test "${CMAKE_CURRENT_BINARY_DIR}")
   set_tests_properties(jh_serial PROPERTIES LABELS memcheck TIMEOUT 60)
   add_executable(jh_verify_test tests/test_verify.c)
-  target_link_libraries(jh_verify_test PRIVATE jh_verify jh_test_support)
+  target_link_libraries(jh_verify_test PRIVATE jh_verify jh_device jh_test_support)
   jh_tool_target(jh_verify_test)
   add_test(NAME jh_verify COMMAND jh_verify_test)
   set_tests_properties(jh_verify PROPERTIES LABELS memcheck TIMEOUT 60)
@@ -385,7 +390,8 @@ if(BUILD_TESTING)
     jh_monitor_release_upload=jh_test_monitor_release_upload
     jh_process_scratch=jh_test_process_scratch
     jh_process_lock_directory_mode=jh_test_lock_directory_mode
-    jh_project_config_read=jh_test_config_read jh_esp_run=jh_test_esp_run)
+    jh_project_config_read=jh_test_config_read jh_esp_run=jh_test_esp_run
+    jh_verify_open=jh_test_verify_open)
   jh_tool_target(jh_failure_objects)
   add_executable(jh_cli_failures_test tests/test_cli_failures.c
     $<TARGET_OBJECTS:jh_failure_objects>)

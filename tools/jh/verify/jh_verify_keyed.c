@@ -72,7 +72,7 @@ static hal_status_t take_token(const jh_verify_keys_t *keys,
   const char *equal = memchr(token.data, '=', token.length);
   *valid = false;
   if (equal == NULL || equal == token.data ||
-      equal + 1 == token.data + token.length)
+      (equal + 1 == token.data + token.length && !keys->empty_values))
     return HAL_OK;
   const size_t key_length = (size_t)(equal - token.data);
   jh_verify_item_t item = {
@@ -146,19 +146,29 @@ bool jh_verify_keyed_complete(const jh_verify_keys_t *keys,
   return true;
 }
 
-int64_t jh_verify_keyed_value(const jh_verify_keyed_t *report, size_t index,
-                              jb_json_span_t *text) {
+static const jh_verify_item_t *find(const jh_verify_keyed_t *report,
+                                    size_t index) {
   for (size_t i = 0; i < jb_vector_size(&report->items); ++i) {
     const jh_verify_item_t *item = jb_vector_const_at(&report->items, i);
-    if (item->index == index) {
-      if (text != NULL)
-        *text = item->value;
-      return item->number;
-    }
+    if (item->index == index)
+      return item;
   }
+  return NULL;
+}
+
+bool jh_verify_keyed_holds(const jh_verify_keyed_t *report, size_t count) {
+  size_t held = 0;
+  while (held < count && find(report, held) != NULL)
+    ++held;
+  return held == count;
+}
+
+int64_t jh_verify_keyed_value(const jh_verify_keyed_t *report, size_t index,
+                              jb_json_span_t *text) {
+  const jh_verify_item_t *item = find(report, index);
   if (text != NULL)
-    *text = (jb_json_span_t){"", 0};
-  return 0;
+    *text = item != NULL ? item->value : (jb_json_span_t){"", 0};
+  return item != NULL ? item->number : 0;
 }
 
 static void put_repr(jb_string_t *out, hal_status_t *status,

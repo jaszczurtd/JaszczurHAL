@@ -114,18 +114,12 @@ static hal_status_t take(void *context, const jb_string_t *line, bool *done) {
   return status;
 }
 
-static void problem(jh_verify_result_t *result, hal_status_t *status) {
-  if (result->outcome == JH_VERIFY_FAIL)
-    jh_put(&result->message, status, "; ");
-  result->outcome = JH_VERIFY_FAIL;
-}
-
 static void check_count(const probe_t *probe, jh_verify_result_t *result,
                         hal_status_t *status) {
   const size_t checks = jb_vector_size(&probe->checks);
   if (probe->count >= 0 && (uint64_t)probe->count == checks)
     return;
-  problem(result, status);
+  jh_verify_problem(result, status);
   jh_put(&result->message, status, "report has ");
   jh_put_int64(&result->message, status, (int64_t)checks);
   jh_put(&result->message, status, " checks, begin line says ");
@@ -144,13 +138,13 @@ static void check_results(const probe_t *probe, bool require_bus,
       bus = check;
     if (check->result != FAIL)
       continue;
-    problem(result, status);
+    jh_verify_problem(result, status);
     jh_put_span(&result->message, status, jh_string_span(&check->name));
     jh_put(&result->message, status, ": ");
     jh_put_span(&result->message, status, jh_string_span(&check->detail));
   }
   if (require_bus && (bus == NULL || bus->result != PASS)) {
-    problem(result, status);
+    jh_verify_problem(result, status);
     jh_put(&result->message, status,
            "shared_bus did not pass and --require-bus is set");
   }

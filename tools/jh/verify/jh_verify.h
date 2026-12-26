@@ -31,8 +31,36 @@ typedef enum {
   JH_VERIFY_OPT_DTR_STUCK = 1u << 12,
   JH_VERIFY_OPT_IDENTITY = 1u << 13,
   JH_VERIFY_OPT_SERIAL = 1u << 14,
-  JH_VERIFY_OPT_SKIP_RESET = 1u << 15
+  JH_VERIFY_OPT_SKIP_RESET = 1u << 15,
+  JH_VERIFY_OPT_INITIATOR_PORT = 1u << 16,
+  JH_VERIFY_OPT_RESPONDER_PORT = 1u << 17,
+  JH_VERIFY_OPT_INITIATOR_LOG = 1u << 18,
+  JH_VERIFY_OPT_RESPONDER_LOG = 1u << 19,
+  JH_VERIFY_OPT_DURATION = 1u << 20,
+  JH_VERIFY_OPT_MINIMUM = 1u << 21,
+  JH_VERIFY_OPT_RESUME_STABILITY = 1u << 22,
+  /** The values of a passing run also go to a JSON file. */
+  JH_VERIFY_OPT_OUTPUT = 1u << 23,
+  /** The options of an update of an RP board: --host, --ota-port,
+   * --password-env, --artifact-dir, --status-only, --coexistence,
+   * --expected-gspi-hz and --expected-gspi-program. */
+  JH_VERIFY_OPT_RP_OTA = 1u << 24,
+  /** --image-a and --image-b, the ESP-IDF builds of an OTA fixture. */
+  JH_VERIFY_OPT_IMAGES = 1u << 25
 } jh_verify_option_t;
+
+/** The options of a fixture with run_pair: both ports or both logs. */
+#define JH_VERIFY_OPT_PAIR                                                     \
+  (JH_VERIFY_OPT_INITIATOR_PORT | JH_VERIFY_OPT_RESPONDER_PORT |               \
+   JH_VERIFY_OPT_INITIATOR_LOG | JH_VERIFY_OPT_RESPONDER_LOG |                 \
+   JH_VERIFY_OPT_DURATION | JH_VERIFY_OPT_MINIMUM)
+
+/** The devices of a fixture that needs two of them. */
+typedef enum {
+  JH_VERIFY_INITIATOR,
+  JH_VERIFY_RESPONDER,
+  JH_VERIFY_ROLES /**< The number of roles. */
+} jh_verify_role_t;
 
 /** Most pins one fixture reads from its device_tree.json. */
 #define JH_VERIFY_PIN_LIMIT 4u
@@ -46,12 +74,16 @@ typedef struct {
   const char *node, *signal;
 } jh_verify_pin_t;
 
-/** An integer of the target or board descriptor of the assembly, under
+/** An integer, or a string of 0x and hexadecimal digits, of the target or
+ * board descriptor of the assembly or of jh_verify_fixture_t.reference, under
  * the members keys, a NULL-terminated path from the root object. */
 typedef struct {
-  bool board; /**< The board descriptor; otherwise the target's. */
+  /** The board descriptor; otherwise the target's. Unused with reference. */
+  bool board;
   const char *keys[3];
 } jh_verify_fact_t;
+
+typedef struct jh_verify_ota_options jh_verify_ota_options_t;
 
 /** Option values of one run. Absent strings are NULL. */
 typedef struct {
@@ -59,6 +91,7 @@ typedef struct {
   const char *report; /**< --report: a capture to check instead of a port. */
   bool require_bus;
   const char *target;
+  const char *assembly;
   uint32_t timeout_ms; /**< The fixture default unless set. */
   const char *board;
   const char *runtime;
@@ -80,6 +113,17 @@ typedef struct {
   /** The USB serial number of --port in the port list, or "" when the list
    * has none, for a fixture with usb_serial. */
   const char *usb_serial;
+  /** The --initiator-* and --responder-* values of a fixture with run_pair,
+   * by jh_verify_role_t: both ports or both logs, the others NULL. */
+  const char *ports[JH_VERIFY_ROLES], *logs[JH_VERIFY_ROLES];
+  uint32_t duration_ms;  /**< --duration-ms: how long both ports are read. */
+  uint32_t minimum;      /**< --minimum: complete exchanges a pass needs. */
+  bool resume_stability; /**< --resume-stability. */
+  /** What a fixture with secrets reads, jh_verify_ota.h; NULL otherwise. */
+  const jh_verify_ota_options_t *ota;
+  /** NULL, or shows text, without a line end, to the person at the device: what
+   * to do next and how a long run goes. */
+  void (*prompt)(const char *text);
 } jh_verify_options_t;
 
 typedef enum {
@@ -87,18 +131,32 @@ typedef enum {
   JH_VERIFY_FAIL /**< The report differs from the expected one. */
 } jh_verify_outcome_t;
 
-/** One reported value: a number, or text when is_text. */
+/** One reported value: a number, a flag when is_flag or text when is_text. */
 typedef struct {
   const char *name; /**< Static. */
   /** Static name of the object in values the value belongs to, or NULL at
-   * the top level. */
+   * the top level. "a.b" is the object b in the object a. */
   const char *group;
+  bool is_flag; /**< number is 0 or 1, for false or true. */
   bool is_text;
   /** A list of texts: text holds them joined by line feeds. */
   bool is_lines;
+  /** With is_lines: the texts are decimal integers. */
+  bool is_integers;
   int64_t number;
   jb_string_t text; /**< Valid UTF-8. */
 } jh_verify_field_t;
+
+/** What the devices of a pair printed: the ports while they run, or two
+ * captured logs. */
+typedef struct {
+  /** JH_VERIFY_ROLES open sessions by role, or NULL for the captures. */
+  jh_verify_session_t *sessions;
+  jb_json_span_t captures[JH_VERIFY_ROLES];
+  /** NULL, or called with each line of a port as it arrives, so a run of a
+   * minute shows its progress. role is "initiator" or "responder". */
+  void (*echo)(const char *role, jb_json_span_t line);
+} jh_verify_pair_t;
 
 /** Verdict, its reason and the values the fixture reports. */
 typedef struct {
@@ -110,7 +168,9 @@ typedef struct {
 } jh_verify_result_t;
 
 typedef struct {
-  const char *name; /**< The fixture directory below tests/hardware. */
+  /** The fixture directory below tests/hardware, with the procedure added
+   * when the directory has more than one. */
+  const char *name;
   uint32_t accepted, required; /**< jh_verify_option_t bits. */
   /** NULL-terminated choices of --target, --board and --runtime; NULL for
    * an option the fixture does not accept. */
@@ -135,8 +195,13 @@ typedef struct {
   const jh_verify_pin_t *pins;
   /** NULL, or at most JH_VERIFY_FACT_LIMIT facts ended by one without keys,
    * read like pins from the descriptors of the target and board of
-   * --assembly. */
+   * --assembly, or from reference. */
   const jh_verify_fact_t *facts;
+  /** NULL, or the JSON file below --root that holds the facts. */
+  const char *reference;
+  /** NULL, or the header in the fixture directory with the OTA password:
+   * jh fixture verify reads it and the images into options->ota. */
+  const char *secrets;
   /** NULL, or a check of options that depend on each other, run before the
    * port opens: HAL_EINVAL with the reason in message. */
   hal_status_t (*check)(const jh_verify_options_t *options,
@@ -153,6 +218,14 @@ typedef struct {
   hal_status_t (*replay)(jb_json_span_t capture,
                          const jh_verify_options_t *options,
                          jh_verify_result_t *result);
+  /** Defaults of --duration-ms and --minimum. */
+  uint32_t duration_ms, minimum;
+  /** NULL, or the check of a fixture with two devices, in place of run and
+   * replay. Statuses as for run, and HAL_ENOENT when both captures hold no
+   * report. */
+  hal_status_t (*run_pair)(const jh_verify_pair_t *pair,
+                           const jh_verify_options_t *options,
+                           jh_verify_result_t *result);
 } jh_verify_fixture_t;
 
 /** The verifier of fixture name, or NULL. */
@@ -164,6 +237,8 @@ hal_status_t jh_verify_result_init(jh_verify_result_t *result);
 void jh_verify_result_destroy(jh_verify_result_t *result);
 hal_status_t jh_verify_add_number(jh_verify_result_t *result, const char *name,
                                   int64_t value);
+hal_status_t jh_verify_add_flag(jh_verify_result_t *result, const char *name,
+                                bool value);
 /** Add value, decoded as bytes.decode("utf-8", errors="replace"). */
 hal_status_t jh_verify_add_text(jh_verify_result_t *result, const char *name,
                                 jb_json_span_t value);
@@ -171,14 +246,24 @@ hal_status_t jh_verify_add_text(jh_verify_result_t *result, const char *name,
  * one list of texts. */
 hal_status_t jh_verify_add_lines(jh_verify_result_t *result, const char *name,
                                  const jb_vector_t *lines);
+/** Add count integers as one list. */
+hal_status_t jh_verify_add_integers(jh_verify_result_t *result,
+                                    const char *name, const int64_t *values,
+                                    size_t count);
 /** Start the object name (static) in values with count numbers of names and
- * values. Numbers and texts added later belong to it until the next group,
- * so a fixture adds its top-level values first. */
+ * values. Values added later belong to it until the next group, so a fixture
+ * adds its top-level values first, and the groups of one object together. */
 hal_status_t jh_verify_add_group(jh_verify_result_t *result, const char *name,
                                  const char *const *names,
                                  const int64_t *values, size_t count);
 /** Mark the report failed and append text to the message. */
 hal_status_t jh_verify_fail(jh_verify_result_t *result, const char *text);
+/** Mark the report failed and start one more problem in the message, after
+ * "; " when one came before; the caller appends its text. */
+void jh_verify_problem(jh_verify_result_t *result, hal_status_t *status);
+/** jh_verify_problem for each text of list, after prefix. */
+void jh_verify_problems(jh_verify_result_t *result, hal_status_t *status,
+                        const char *prefix, const jb_vector_t *list);
 /** End a run without a verdict: text replaces result->message and status,
  * such as HAL_ETIMEOUT, is returned; the status of a failed allocation
  * instead. */
@@ -195,6 +280,10 @@ hal_status_t jh_verify_fail_bytes(jh_verify_result_t *result, const char *text,
 hal_status_t jh_verify_expect_line(jh_verify_session_t *session,
                                    uint32_t timeout_ms, jb_string_t *line,
                                    jh_verify_result_t *result);
+
+/** The line of text that starts at *at, without its line feed; *at moves
+ * past it. *at must be below text.length. */
+jb_json_span_t jh_verify_next_line(jb_json_span_t text, size_t *at);
 
 /** Whether text holds needle; *at, when at is not NULL, receives where it
  * starts first. */
@@ -251,6 +340,7 @@ typedef struct {
   const char *const *names; /**< The fields a complete report has. */
   size_t count;
   uint64_t integers; /**< Bit i: names[i] holds an integer. */
+  bool empty_values; /**< A text may be empty, as in "version= next=1". */
 } jh_verify_keys_t;
 
 /** One field of a key=value report, in the order of its first token. */
@@ -276,14 +366,16 @@ void jh_verify_keyed_destroy(jh_verify_keyed_t *report);
  * errors="replace" and stripped, the text after the first keys->prefix split
  * at str.isspace() whitespace into key=value tokens; a later token of a key
  * replaces its value. matched is false for a line without the prefix, a
- * token without a key or a value, or the value of an integer field that
- * int() rejects; an integer beyond int64_t saturates. */
+ * token without a key or, unless keys->empty_values, a value, or the value of
+ * an integer field that int() rejects; an integer beyond int64_t saturates. */
 hal_status_t jh_verify_keyed_parse(const jh_verify_keys_t *keys,
                                    jb_json_span_t line,
                                    jh_verify_keyed_t *report, bool *matched);
 /** Whether report has every field of keys and no other. */
 bool jh_verify_keyed_complete(const jh_verify_keys_t *keys,
                               const jh_verify_keyed_t *report);
+/** Whether report has the first count fields of its keys. */
+bool jh_verify_keyed_holds(const jh_verify_keyed_t *report, size_t count);
 /** The value of names[index] of a complete report: its integer, or the
  * span of its text in *text when text is not NULL. */
 int64_t jh_verify_keyed_value(const jh_verify_keyed_t *report, size_t index,
@@ -334,6 +426,11 @@ hal_status_t jh_verify_keyed_wait(jh_verify_session_t *session,
 /** Whether a step left status HAL_OK and the report passing, so the next
  * step of the verifier runs. */
 bool jh_verify_passing(hal_status_t status, const jh_verify_result_t *result);
+
+/** jh_verify_discard_input with the reason of a HAL_EOVERFLOW in
+ * result->message. */
+hal_status_t jh_verify_drop_stale(jh_verify_session_t *session,
+                                  jh_verify_result_t *result);
 
 /** Drop pending input, so the next line read answers request, then write
  * request. HAL_EOVERFLOW, with the reason in result->message, when the device
@@ -439,13 +536,57 @@ hal_status_t jh_verify_exchange(jh_verify_session_t *session,
 hal_status_t jh_verify_add_echo(jh_verify_result_t *result,
                                 const jh_verify_echo_t *echo);
 
+/** "initiator" or "responder". */
+const char *jh_verify_role_name(jh_verify_role_t role);
+
+/** Called with each line of a device: decoded as UTF-8 with
+ * errors="replace", stripped and not empty. line is borrowed. */
+typedef hal_status_t (*jh_verify_pair_take_t)(void *context,
+                                              jh_verify_role_t role,
+                                              jb_json_span_t line);
+
+/** Give every line of pair to take: those both ports send for duration_ms,
+ * read in turn after their stale input was dropped, or those of the
+ * captures, the initiator first. LF, CRLF or CR ends a line. What the ports
+ * hold when the time ends counts. So does a line that a port began by then, as
+ * far as it comes within 100 ms, and the last line of a capture without an
+ * end. HAL_OK, or with the reason in result->message the status of a failed
+ * port or HAL_EOVERFLOW for JH_VERIFY_LINE_LIMIT bytes without a line end, or
+ * the status of take. */
+hal_status_t jh_verify_pair_watch(const jh_verify_pair_t *pair,
+                                  uint32_t duration_ms,
+                                  jh_verify_pair_take_t take, void *context,
+                                  jh_verify_result_t *result);
+
+/** End a run in which neither device reported anything: HAL_ETIMEOUT for
+ * ports, HAL_ENOENT for captures, with "no <what> from either device" in
+ * result->message. */
+hal_status_t jh_verify_pair_silent(const jh_verify_pair_t *pair,
+                                   const char *what,
+                                   jh_verify_result_t *result);
+
+/** Keep "<role> <what> out of range: <name><digits>" once in problems, a list
+ * of texts: a line of role holds a number that the firmware cannot print, so
+ * it is damaged. */
+void jh_verify_out_of_range(jb_vector_t *problems, hal_status_t *status,
+                            jh_verify_role_t role, const char *what,
+                            const char *name, jb_json_span_t digits);
+
+/** Compare two int64_t keys of a jb_map_t. */
+int jh_verify_compare_int64(const void *left, const void *right, void *context);
+
+extern const jh_verify_fixture_t jh_verify_bluetooth_gamepad;
 extern const jh_verify_fixture_t jh_verify_esp32s3_adc_scan;
 extern const jh_verify_fixture_t jh_verify_esp32s3_phase1;
 extern const jh_verify_fixture_t jh_verify_esp32s3_phase2;
+extern const jh_verify_fixture_t jh_verify_esp32s3_ota;
 extern const jh_verify_fixture_t jh_verify_freertos_smp;
 extern const jh_verify_fixture_t jh_verify_flash_transaction;
 extern const jh_verify_fixture_t jh_verify_gpio_irq_context;
 extern const jh_verify_fixture_t jh_verify_kv_power_loss;
+extern const jh_verify_fixture_t jh_verify_lora_sx1262_commands;
+extern const jh_verify_fixture_t jh_verify_lora_sx1262_pair;
+extern const jh_verify_fixture_t jh_verify_rp_ota;
 extern const jh_verify_fixture_t jh_verify_storage;
 extern const jh_verify_fixture_t jh_verify_stm32_fdcan_canhat;
 extern const jh_verify_fixture_t jh_verify_stm32_storage_scan;

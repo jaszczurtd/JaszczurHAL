@@ -300,6 +300,10 @@ bool jh_list_contains(const jb_vector_t *list, jb_json_span_t text) {
   return false;
 }
 
+hal_status_t jh_list_push_once(jb_vector_t *list, jb_json_span_t text) {
+  return jh_list_contains(list, text) ? HAL_OK : jh_list_push(list, text);
+}
+
 void jh_list_destroy(jb_vector_t *list) {
   for (size_t i = 0; i < jb_vector_size(list); ++i)
     jb_string_destroy(jb_vector_at(list, i));

@@ -6,13 +6,24 @@
 #include <string.h>
 
 static const jh_verify_fixture_t *const fixtures[] = {
-    &jh_verify_esp32s3_adc_scan,   &jh_verify_esp32s3_phase1,
-    &jh_verify_esp32s3_phase2,     &jh_verify_flash_transaction,
-    &jh_verify_freertos_smp,       &jh_verify_gpio_irq_context,
-    &jh_verify_kv_power_loss,      &jh_verify_storage,
-    &jh_verify_usb_cdc_echo,       &jh_verify_usb_multicore,
-    &jh_verify_stm32_fdcan_canhat, &jh_verify_stm32_storage_scan,
+    &jh_verify_esp32s3_adc_scan,
+    &jh_verify_esp32s3_phase1,
+    &jh_verify_esp32s3_phase2,
+    &jh_verify_flash_transaction,
+    &jh_verify_freertos_smp,
+    &jh_verify_gpio_irq_context,
+    &jh_verify_kv_power_loss,
+    &jh_verify_storage,
+    &jh_verify_usb_cdc_echo,
+    &jh_verify_usb_multicore,
+    &jh_verify_stm32_fdcan_canhat,
+    &jh_verify_stm32_storage_scan,
     &jh_verify_stm32_uart,
+    &jh_verify_lora_sx1262_pair,
+    &jh_verify_lora_sx1262_commands,
+    &jh_verify_bluetooth_gamepad,
+    &jh_verify_rp_ota,
+    &jh_verify_esp32s3_ota,
 };
 
 const jh_verify_fixture_t *jh_verify_find(const char *name) {
@@ -53,6 +64,13 @@ hal_status_t jh_verify_add_number(jh_verify_result_t *result, const char *name,
   return jb_vector_append(&result->fields, &field, 1);
 }
 
+hal_status_t jh_verify_add_flag(jh_verify_result_t *result, const char *name,
+                                bool value) {
+  const jh_verify_field_t field = {
+      .name = name, .group = result->group, .is_flag = true, .number = value};
+  return jb_vector_append(&result->fields, &field, 1);
+}
+
 hal_status_t jh_verify_add_text(jh_verify_result_t *result, const char *name,
                                 jb_json_span_t value) {
   jh_verify_field_t field = {
@@ -85,6 +103,27 @@ hal_status_t jh_verify_add_lines(jh_verify_result_t *result, const char *name,
   return status;
 }
 
+hal_status_t jh_verify_add_integers(jh_verify_result_t *result,
+                                    const char *name, const int64_t *values,
+                                    size_t count) {
+  jh_verify_field_t field = {.name = name,
+                             .group = result->group,
+                             .is_text = true,
+                             .is_lines = true,
+                             .is_integers = true};
+  hal_status_t status = jb_string_init(&field.text, jb_heap_allocator());
+  for (size_t i = 0; i < count; ++i) {
+    if (i != 0)
+      jh_put(&field.text, &status, "\n");
+    jh_put_int64(&field.text, &status, values[i]);
+  }
+  if (status == HAL_OK)
+    status = jb_vector_append(&result->fields, &field, 1);
+  if (status != HAL_OK)
+    jb_string_destroy(&field.text);
+  return status;
+}
+
 hal_status_t jh_verify_add_group(jh_verify_result_t *result, const char *name,
                                  const char *const *names,
                                  const int64_t *values, size_t count) {
@@ -98,6 +137,21 @@ hal_status_t jh_verify_add_group(jh_verify_result_t *result, const char *name,
 hal_status_t jh_verify_fail(jh_verify_result_t *result, const char *text) {
   result->outcome = JH_VERIFY_FAIL;
   return jb_string_append(&result->message, text, strlen(text));
+}
+
+void jh_verify_problem(jh_verify_result_t *result, hal_status_t *status) {
+  if (result->outcome == JH_VERIFY_FAIL)
+    jh_put(&result->message, status, "; ");
+  result->outcome = JH_VERIFY_FAIL;
+}
+
+void jh_verify_problems(jh_verify_result_t *result, hal_status_t *status,
+                        const char *prefix, const jb_vector_t *list) {
+  for (size_t i = 0; i < jb_vector_size(list); ++i) {
+    jh_verify_problem(result, status);
+    jh_put(&result->message, status, prefix);
+    jh_put_span(&result->message, status, jh_string_span(jh_list_at(list, i)));
+  }
 }
 
 hal_status_t jh_verify_stop(jh_verify_result_t *result, hal_status_t status,
@@ -125,6 +179,15 @@ hal_status_t jh_verify_expect_line(jh_verify_session_t *session,
   const hal_status_t reason = jh_verify_read_error(
       status, line, JH_VERIFY_LINE_LIMIT, &result->message);
   return reason != HAL_OK ? reason : status;
+}
+
+jb_json_span_t jh_verify_next_line(jb_json_span_t text, size_t *at) {
+  const char *begin = text.data + *at;
+  const char *feed = memchr(begin, '\n', text.length - *at);
+  const size_t length =
+      feed != NULL ? (size_t)(feed - begin) : text.length - *at;
+  *at += length + 1u;
+  return (jb_json_span_t){begin, length};
 }
 
 bool jh_verify_search(jb_json_span_t text, const char *needle, size_t *at) {
@@ -221,11 +284,9 @@ bool jh_verify_passing(hal_status_t status, const jh_verify_result_t *result) {
   return status == HAL_OK && result->outcome == JH_VERIFY_PASS;
 }
 
-hal_status_t jh_verify_send(jh_verify_session_t *session, const char *request,
-                            jh_verify_result_t *result) {
+hal_status_t jh_verify_drop_stale(jh_verify_session_t *session,
+                                  jh_verify_result_t *result) {
   const hal_status_t status = jh_verify_discard_input(session);
-  if (status == HAL_OK)
-    return jh_verify_write(session, request, strlen(request));
   if (status != HAL_EOVERFLOW)
     return status;
   char text[96];
@@ -234,6 +295,13 @@ hal_status_t jh_verify_send(jh_verify_session_t *session, const char *request,
                  JH_VERIFY_DISCARD_LIMIT);
   const hal_status_t reason = jh_append(&result->message, text);
   return reason != HAL_OK ? reason : status;
+}
+
+hal_status_t jh_verify_send(jh_verify_session_t *session, const char *request,
+                            jh_verify_result_t *result) {
+  const hal_status_t status = jh_verify_drop_stale(session, result);
+  return status != HAL_OK ? status
+                          : jh_verify_write(session, request, strlen(request));
 }
 
 hal_status_t jh_verify_command(jh_verify_session_t *session,

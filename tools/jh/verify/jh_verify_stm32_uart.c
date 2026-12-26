@@ -1202,9 +1202,7 @@ static hal_status_t report(fx_t *fx, const record_t *stat,
     status = jh_verify_add_lines(result, "failures", &fx->failures);
   for (size_t i = 0; i < jb_vector_size(&fx->failures) && status == HAL_OK;
        ++i) {
-    if (i != 0)
-      jh_put(&result->message, &status, "; ");
-    result->outcome = JH_VERIFY_FAIL;
+    jh_verify_problem(result, &status);
     jh_put_span(&result->message, &status,
                 jh_string_span(jh_list_at(&fx->failures, i)));
   }

@@ -1,7 +1,7 @@
 /**
  * @file app.cpp
  * @brief ESP32-S3 OTA hardware test: raw ESP-IDF application OTA, trial
- *        boot, confirmation and rollback, driven by verify_ota.py.
+ *        boot, confirmation and rollback, driven by jh fixture verify.
  *
  * The firmware joins the network, starts the OTA service and answers single
  * byte commands on the debug serial port: `S` prints one `JH_ESP32_OTA`

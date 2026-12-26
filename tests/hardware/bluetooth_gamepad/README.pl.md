@@ -53,8 +53,8 @@ vscode/entry/jh-vscode upload \
   --project tests/hardware/bluetooth_gamepad --assembly pico2w \
   --port /dev/ttyACM0
 
-python3 tests/hardware/bluetooth_gamepad/verify_zero2.py \
-  --port /dev/ttyACM0
+scripts/jh fixture verify bluetooth_gamepad --root . --port /dev/ttyACM0 \
+  --output tests/hardware/bluetooth_gamepad/zero2_pico2w_c6_result.json
 ```
 
 Po pojawieniu się komunikatu uruchom Zero 2 w trybie Android D-input przez
@@ -64,14 +64,26 @@ zapisany deskryptor i wszystkie wejścia, wykonuje rozłączenia/ponowne
 połączenia oraz pełne wyłączenie i ponowne włączenie zasilania, a następnie
 utrzymuje ciągłe połączenie przez 30 minut. Podczas pierwszego ponownego
 łączenia prosi o przytrzymanie jednego elementu sterującego, aby procedura
-rozłączenia mogła zwolnić aktywny stan.
+rozłączenia mogła zwolnić aktywny stan. Komunikaty dla osoby przy stanowisku
+i, raz na minutę, postęp 30-minutowej próby pojawiają się na stderr.
 
-Weryfikator zapisuje `zero2_pico2w_c6_result.json`; wcześniejszy wynik C5
-pozostaje punktem odniesienia sprzed integracji parsera. Raport C6 zawiera
-wersje targetu i bibliotek, czasy, liczniki transportu, diagnostykę parsera
-oraz maksymalne zajęcie pul. Nie może zawierać adresów Bluetooth, materiału
-link key, tożsamości hosta, nazwy portu szeregowego ani numeru seryjnego USB.
-Pliki ELF/map i lista symboli muszą również potwierdzać obecność HID Host
-`ENABLE_CLASSIC`, klienta SDP, parsera HID oraz przechowywanej w pamięci bazy
-kluczy połączeń, a także brak ATT, GATT, SM, RFCOMM, serwera SDP, HID Device i
-profili audio.
+Jeśli trzeba powtórzyć tylko 30-minutową próbę, a sonda nie została od tego
+czasu uruchomiona ponownie, dodaj `--resume-stability`. Weryfikator sprawdza
+wtedy na podstawie liczników sondy, czy przeszła wszystkie wcześniejsze kroki,
+i zaczyna od tej próby.
+
+Polecenie kończy się kodem 1, gdy sprawdzenie się nie powiedzie albo krok nie
+zostanie wykonany w terminie, a kodem 3, gdy nie da się użyć portu, gdy sonda
+przestanie raportować albo gdy nie potwierdzi polecenia. W Windows uruchom
+`.\scripts\jh.ps1` z tymi samymi argumentami i portem `COM`.
+
+Zaliczony przebieg zapisuje raport do pliku `--output`, a nieudany zostawia ten
+plik bez zmian. `zero2_pico2w_c6_result.json` zawiera raport C6; wcześniejszy
+wynik C5 pozostaje punktem odniesienia sprzed integracji parsera. Raport
+zawiera wersje targetu i bibliotek, czasy, liczniki transportu, diagnostykę
+parsera oraz maksymalne zajęcie pul. Nie może zawierać adresów Bluetooth,
+materiału link key, tożsamości hosta, nazwy portu szeregowego ani numeru
+seryjnego USB. Pliki ELF/map i lista symboli muszą również potwierdzać obecność
+HID Host `ENABLE_CLASSIC`, klienta SDP, parsera HID oraz przechowywanej w
+pamięci bazy kluczy połączeń, a także brak ATT, GATT, SM, RFCOMM, serwera SDP,
+HID Device i profili audio.

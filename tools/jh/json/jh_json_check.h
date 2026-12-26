@@ -83,6 +83,8 @@ hal_status_t jh_repr_list(jb_string_t *out, const jb_vector_t *list);
 bool jh_json_string(jb_json_tree_view_t value, jb_json_span_t *text);
 /** The members of an object or the items of an array; zero otherwise. */
 size_t jh_json_count(jb_json_tree_view_t value);
+/** Whether list is an array with the string text among its items. */
+bool jh_json_lists(jb_json_tree_view_t list, const char *text);
 /** isinstance(value, int) and not bool: an integer token (no fraction or
  * exponent) within int64_t, in *out. */
 bool jh_json_int64(jb_json_tree_view_t value, int64_t *out);

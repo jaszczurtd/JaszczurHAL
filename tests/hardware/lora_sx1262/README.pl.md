@@ -86,17 +86,27 @@ Uruchom wystarczająco długo, aby zaobserwować automatyczne sondy cyklu życia
 przy sekwencji 10 i 20:
 
 ```bash
-python3 tests/hardware/lora_sx1262/verify_pair.py \
+scripts/jh fixture verify lora_sx1262_pair \
   --initiator-port /dev/serial/by-id/<initiator> \
-  --responder-port /dev/serial/by-id/<responder> \
-  --duration 75
+  --responder-port /dev/serial/by-id/<responder>
 ```
 
-Do zaliczenia potrzeba co najmniej pięciu zgodnych sekwencji ping/pong, metadanych
-pakietów, znacznika asynchronicznej pętli zdarzeń na obu radiostacjach,
-niezerowych liczników IRQ/callback/anulowania, `HAL_OK` snu/wybudzenia oraz
-`HAL_OK` reinicjalizacji. Następnie zamień, które fizyczne urządzenie
-otrzymuje wariant `RESPONDER`, i powtórz test.
+Polecenie czyta oba porty przez 75 s (`--duration-ms`) i na bieżąco pokazuje
+ich linie. Kończy się kodem 0 przy zaliczeniu, 1, gdy któreś sprawdzenie nie
+przejdzie, a 3, gdy zawiedzie port albo żadne z urządzeń niczego nie zgłosi.
+W Windows uruchom `.\scripts\jh.ps1` z portami `COM`. Z `--json` polecenie
+wypisuje wynik, który można dołączyć do raportu sprzętowego. Zapisane wcześniej
+logi sprawdzisz przez `--initiator-log` i `--responder-log` zamiast dwóch
+portów.
+
+Do zaliczenia potrzeba co najmniej pięciu zgodnych sekwencji ping/pong
+(`--minimum`), metadanych pakietów, działającej asynchronicznej pętli zdarzeń
+na obu radiostacjach, niezerowych liczników IRQ/callback/anulowania, `HAL_OK`
+snu/wybudzenia oraz `HAL_OK` reinicjalizacji. Pętla zdarzeń jest uznana za
+działającą, gdy radiostacja wypisze linię o jej uruchomieniu albo o zakończonym
+nadawaniu, które firmware zgłasza tylko z tej pętli. Linia o uruchomieniu
+pojawia się raz po starcie, zwykle przed otwarciem portu. Następnie zamień,
+które fizyczne urządzenie otrzymuje wariant `RESPONDER`, i powtórz test.
 
 Powtórz test dla dwóch deterministycznych kombinacji. Warianty
 bazowy i `RESPONDER` używają SF9/10 dBm; `SF7` i `RESPONDER_SF7` używają
@@ -141,11 +151,14 @@ Gdy oba urządzenia zgłoszą przez USB interfejs CDC, użyj stabilnych ścieże
 `/dev/serial/by-id/` i przechwyć co najmniej trzy kompletne transakcje:
 
 ```bash
-python3 tests/hardware/lora_sx1262/verify_commands.py \
+scripts/jh fixture verify lora_sx1262_commands \
   --initiator-port /dev/serial/by-id/<command-initiator> \
-  --responder-port /dev/serial/by-id/<command-responder> \
-  --duration 75 --minimum-transactions 3
+  --responder-port /dev/serial/by-id/<command-responder>
 ```
+
+`--duration-ms`, `--json`, opcje logów i kody wyjścia działają tak jak przy
+surowych pakietach. Przez `--minimum` można zażądać więcej niż trzech
+transakcji; mniejsza liczba jest odrzucana.
 
 Do zaliczenia potrzebny jest oczekiwany znacznik roli z obu urządzeń oraz brak
 błędu lub przekroczenia czasu `JHCMD1`. W przypadku co najmniej trzech
@@ -158,8 +171,7 @@ dla swojej roli. Flagi bezpieczeństwa w niezaszyfrowanych danych muszą wynosi�
 zero, RSSI musi mieścić się w ujemnym zakresie LoRa, a SNR - w ustalonych
 granicach. Źródłem wywołania funkcji obsługi musi być `LORA_LINK`, natomiast
 licznik jej wywołań musi ściśle rosnąć. Końcowy status i porównanie bajtów muszą
-zakończyć się powodzeniem. Zapisane logi można sprawdzić za pomocą
-`--initiator-log` i `--responder-log` zamiast portów szeregowych na żywo.
+zakończyć się powodzeniem.
 
 Zamień role dwóch fizycznych urządzeń i powtórz. Zarejestruj ich etykiety
 modułu i anteny, wersję firmware, odległość, dopasowane identyfikatory

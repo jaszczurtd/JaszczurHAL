@@ -19,8 +19,9 @@ cp tests/hardware/rp_ota/ota_test_secrets.example.h \
   tests/hardware/rp_ota/ota_test_secrets.h
 ```
 
-Weryfikator odczytuje hasło OTA z tego ignorowanego nagłówka. Zmienna
-środowiskowa może je nadpisać w razie potrzeby:
+Weryfikator odczytuje hasło OTA z tego ignorowanego nagłówka. W razie potrzeby
+nadpisuje je zmienna środowiskowa `JH_OTA_TEST_PASSWORD` albo zmienna podana
+w `--password-env`:
 
 ```sh
 export JH_OTA_TEST_PASSWORD='the-value-from-ota_test_secrets.h'
@@ -40,7 +41,7 @@ vscode/entry/jh-vscode build \
 vscode/entry/jh-vscode upload \
   --project tests/hardware/rp_ota --assembly picow \
   --port /dev/serial/by-id/<device>
-python3 tests/hardware/rp_ota/verify_ota.py \
+scripts/jh fixture verify rp_ota --root . \
   --port /dev/serial/by-id/<device> \
   --assembly picow --runtime baremetal
 ```
@@ -72,7 +73,7 @@ vscode/entry/jh-vscode build \
 vscode/entry/jh-vscode upload \
   --project tests/hardware/rp_ota --assembly pico-rm2 \
   --port /dev/serial/by-id/<device>
-python3 tests/hardware/rp_ota/verify_ota.py \
+scripts/jh fixture verify rp_ota --root . \
   --port /dev/serial/by-id/<device> \
   --assembly pico-rm2 --runtime baremetal
 ```
@@ -89,16 +90,22 @@ Każdy montaż i wariant kompiluje się do własnego katalogu,
 `variants/FREERTOS` pod nim. Weryfikator czyta stamtąd artefakty wybranego
 montażu i runtime; `--artifact-dir` wskazuje mu inne wyjście kompilacji.
 
+`--coexistence` jest dla firmware, które obok OTA utrzymuje działające BLE,
+WiFi i MQTT, a do linii stanu dodaje `coex`, `ota_transfer_observed`,
+`ota_transfer_complete`, `ota_ble_checks` i `ota_ble_errors`. Weryfikator
+wymaga wtedy także, żeby rozgłaszanie BLE trwało podczas obu transferów.
+Firmware tego stanowiska nie zgłasza tych pól.
+
 Pico W i Pico 2 W mogą pozostać podłączone razem. Ich nazwy hostów OTA to
 `jh-ota-rp2040` i `jh-ota-rp2350-arm`, więc odkrywanie nigdy nie zgaduje
 między nimi. Pico W i Pico+PIM730 współdzielą nazwę hosta RP2040; gdy oba są
-zasilone, przekaż adres IP wybranego urządzenia do `--broadcast`. Odpowiedź
+zasilone, przekaż adres IP wybranego urządzenia do `--host`. Odpowiedź
 statusu CDC zawiera i weryfikator sprawdza nazwę montażu, aktualny adres
 IPv4, target, runtime i stan rozruchu OTA, plus aktywne `clk_sys`, żądaną i
 efektywną szybkość gSPI, dzielnik 16,8, wybrany program timingu PIO, licznik
 rozruchów w KV oraz stan montowania/formatowania LittleFS.
-Weryfikator wykrywa urządzenie i wgrywa obrazy przez `jh ota discover`
-i `jh ota upload`, czyli tego samego klienta, którego używa VS Code. Zapisuje
+Weryfikator wykrywa urządzenie i wgrywa obrazy klientem OTA poleceń
+`jh ota discover` i `jh ota upload`, którego używa też VS Code. Zapisuje
 podpisane kontenery A/B w katalogu artefaktów i pozostawia urządzenie
 w stabilnym obrazie A po udowodnieniu wycofania z obrazu B.
 
@@ -130,18 +137,18 @@ Zastosuj ten sam zakres z już podniesionego (elevated) PowerShell po usunięciu
 `--dry-run`. Skrypt prosi o potwierdzenie, tworzy idempotentną regułę
 Windows Defender Firewall ograniczoną do profilu `Private`, interfejsu,
 podsieci źródłowej i TCP/8266, i nigdy nie zmienia samego profilu sieci.
-Weryfikacja sprzętowa na Windows używa zarządzanego pliku wykonywalnego
-Pythona i akceptuje port COM, na przykład `--port COM3`.
+Na Windows uruchom weryfikator jako
+`.\scripts\jh.ps1 fixture verify rp_ota` z portem COM, na przykład
+`--port COM3`.
 
 Jeśli sieć testowa różni się od sieci wybranej podczas wstępnej konfiguracji,
 uruchom ponownie skrypt z jawnymi `--interface` i `--network`. Bez
-`--broadcast` wykrywanie używa adresu rozgłoszeniowego każdego interfejsu
+`--host` wykrywanie używa adresu rozgłoszeniowego każdego interfejsu
 hosta. Jeśli odkrywanie przez broadcast jest zablokowane, ale adres IP
 urządzenia jest znany, skieruj wykrywanie bezpośrednio pod ten adres:
 
 ```sh
-python3 tests/hardware/rp_ota/verify_ota.py \
-  <other-options> --broadcast <device-ip>
+scripts/jh fixture verify rp_ota <other-options> --host <device-ip>
 ```
 
 Gdy fabryczny UF2 zastępuje aktywny program obrazem dla innej kombinacji

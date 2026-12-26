@@ -47,8 +47,10 @@ static const char *const names[] = {
     "restart_step", "oneshot",      "status"};
 #define BIT(index) (UINT64_C(1) << (index))
 static const jh_verify_keys_t keys = {
-    "JH_ESP32_ADC_SCAN ", names, FIELDS,
-    (BIT(FIELDS) - 1u) & ~(BIT(TARGET) | BIT(BOARD) | BIT(STATUS))};
+    .prefix = "JH_ESP32_ADC_SCAN ",
+    .names = names,
+    .count = FIELDS,
+    .integers = (BIT(FIELDS) - 1u) & ~(BIT(TARGET) | BIT(BOARD) | BIT(STATUS))};
 #undef BIT
 
 static int64_t value(const jh_verify_keyed_t *report, size_t index) {

@@ -387,20 +387,6 @@ typedef struct {
   uint64_t size;
 } esp_ota_image_t;
 
-static bool manifest_has_ota(jb_json_tree_view_t root) {
-  const jb_json_tree_view_t features =
-      cc_get(cc_get(root, "integration"), "resolvedFeatures");
-  if (!cc_is(features, JB_JSON_ARRAY))
-    return false;
-  for (size_t i = 0; i < jh_json_count(features); ++i) {
-    jb_json_span_t feature = {0};
-    if (jh_json_string(jh_json_item(features, i), &feature) &&
-        jh_span_equal(feature, jh_span("HAL_ENABLE_OTA")))
-      return true;
-  }
-  return false;
-}
-
 /* Validate all paths while the build owns the artifact lock. For OTA retain
  * the flash record for applicationBinary from this same manifest. */
 static bool
@@ -515,7 +501,8 @@ validate_esp_manifest(jh_compile_ctx_t *c, jb_json_tree_view_t config,
     }
   }
   if (cc_ok(c) && for_ota) {
-    if (!manifest_has_ota(root))
+    if (!jh_json_lists(cc_get(cc_get(root, "integration"), "resolvedFeatures"),
+                       "HAL_ENABLE_OTA"))
       (void)STEP_FAIL(
           c, jh_span("ESP-IDF artifact was not built with HAL_ENABLE_OTA"));
     else if (application->sha256 == NULL)

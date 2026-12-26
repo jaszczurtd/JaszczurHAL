@@ -347,14 +347,59 @@ albo deskryptor bez którejś z wartości kończy się kodem 2.
 pierwszy raport zapisanego logu monitora; log bez raportu albo log, którego
 nie da się odczytać, kończy się kodem 3.
 
+`lora_sx1262_pair` i `lora_sx1262_commands` sprawdzają dwa urządzenia naraz
+i zamiast `--port` przyjmują `--initiator-port` oraz `--responder-port`.
+Polecenie czyta oba porty przez `--duration-ms`, na bieżąco pokazuje ich linie
+na stderr, a potem porównuje to, co zgłosiły urządzenia. `--minimum` ustala,
+ile pełnych wymian potrzeba do zaliczenia. Zapisane logi obu urządzeń można
+sprawdzić przez `--initiator-log` i `--responder-log`. Gdy żadne z urządzeń
+nie zgłosi niczego, co stanowisko rozpoznaje, polecenie kończy się kodem 3.
+Linie kończą się znakami LF, CRLF albo CR. Linia mająca co najmniej 4096
+bajtów, z portu albo z logu, także kończy polecenie kodem 3 (`HAL_EOVERFLOW`).
+Rekord z liczbą, której firmware nie może wypisać, na przykład identyfikatorem
+ponad 32 bity, jest uszkodzony i oznacza niezaliczenie.
+
+`bluetooth_gamepad` prowadzi osobę przy stanowisku przez kolejne kroki
+komunikatami na stderr. Oczekiwany deskryptor HID czyta
+z `tests/fixtures/bluetooth_gamepad` w checkoucie `--root` i nie przyjmuje
+`--assembly`. Zaliczony przebieg zapisuje zgłoszone wartości do pliku JSON
+podanego w `--output`. Ścieżka, której nie da się zapisać, kończy polecenie
+kodem 3 jeszcze przed próbą, a gdy zapis nie uda się po niej, raport trafia na
+stderr. `--resume-stability` powtarza tylko ostatni krok, 30-minutowe
+połączenie.
+
+`rp_ota` i `esp32s3_ota` aktualizują płytkę przez WiFi i jednocześnie pytają
+ją o stan przez port szeregowy. Wykrywają urządzenie i wgrywają obrazy tak jak
+`jh ota discover` i `jh ota upload`, przez port UDP i TCP 8266 albo
+`--ota-port`, a hasło OTA czytają z ignorowanego przez Git nagłówka stanowiska
+w checkoucie `--root`. `--timeout-ms` ogranicza oczekiwanie na każdy stan
+płytki, a nie cały przebieg. Gdy komputer nie może szukać płytki, na przykład
+dlatego, że ten port jest zajęty, polecenie kończy się kodem 3.
+
+`rp_ota` wymaga `--assembly` i `--runtime`. Build tego montażu bierze
+z `.build/hardware/rp_ota` w checkoucie albo z `--artifact-dir` i obok niego
+zapisuje obrazy, które pakuje i podpisuje. Zmienna środowiskowa
+`JH_OTA_TEST_PASSWORD` albo zmienna podana w `--password-env` nadpisuje hasło.
+`--host` wskazuje urządzenie, gdy broadcast do niego nie dociera albo znajduje
+dwa. `--expected-gspi-hz` i `--expected-gspi-program` zmieniają oczekiwany
+zegar układu bezprzewodowego, `--status-only` kończy po pierwszym stanie i nie
+wymaga hasła ani buildu, a `--coexistence` sprawdza też firmware, które
+w trakcie aktualizacji utrzymuje działające BLE, WiFi i MQTT.
+
+`esp32s3_ota` czyta dwa buildy ESP-IDF, `--image-a` i `--image-b` albo
+`.build/esp-idf/image-a` i `image-b` stanowiska, i porównuje każdą aplikację
+z jej `jh_esp_idf_artifacts.json`. Oprócz aktualizacji wysyła błędne uploady,
+które płytka musi odrzucić.
+
 Wynik tekstowy i wynik `--json` (`command: "fixture.verify"`) podają `result`
 (`pass` albo `fail`), `message` nieudanego sprawdzenia i zgłoszone wartości
 `values`. Lista tekstów, na przykład sprawdzenia `stm32_fdcan_canhat`, jest
-tablicą JSON, a w wyniku tekstowym zajmuje po linii na element. Kod 0 oznacza
-oczekiwany raport, 1 inny raport, 2 błędne argumenty, a 3 port, którego nie da
-się otworzyć albo użyć. Raport, który nie przyjdzie w terminie, także kończy
-się kodem 3 (`HAL_ETIMEOUT`), podobnie jak odpowiedź na polecenie dłuższa niż
-4096 bajtów bez znaku nowej linii (`HAL_EOVERFLOW`).
+tablicą JSON, a w wyniku tekstowym zajmuje po linii na element; lista liczb
+mieści się tam w jednej linii. Kod 0 oznacza oczekiwany raport, 1 inny raport,
+2 błędne argumenty, a 3 port, którego nie da się otworzyć albo użyć. Raport,
+który nie przyjdzie w terminie, także kończy się kodem 3 (`HAL_ETIMEOUT`),
+podobnie jak odpowiedź na polecenie dłuższa niż 4096 bajtów bez znaku nowej
+linii (`HAL_EOVERFLOW`).
 
 ## BOOTSEL i UF2
 

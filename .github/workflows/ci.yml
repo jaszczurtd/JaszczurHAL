@@ -93,13 +93,6 @@ jobs:
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
 
-      - name: Test serial fixtures
-        shell: powershell
-        run: |
-          $python = '.\.build\windows\venv\Scripts\python.exe'
-          & $python 'tests/test_serial_io.py' .
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
       - name: Build ESP32-S3 Phase 3 fixture with pinned ESP-IDF
         id: esp32_phase3_build
         shell: powershell

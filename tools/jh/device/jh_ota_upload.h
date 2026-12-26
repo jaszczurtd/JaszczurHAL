@@ -26,6 +26,8 @@ typedef struct {
 typedef struct {
   char address[16];
   uint32_t bytes;
+  bool unanswered; /* The device ignored the invitation, as while it is busy
+                    * with an earlier exchange. */
 } jh_ota_upload_result_t;
 
 /* The caller authorizes use of an empty password before entering this layer.

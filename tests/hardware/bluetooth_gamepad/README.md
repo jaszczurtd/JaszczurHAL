@@ -48,8 +48,8 @@ vscode/entry/jh-vscode upload \
   --project tests/hardware/bluetooth_gamepad --assembly pico2w \
   --port /dev/ttyACM0
 
-python3 tests/hardware/bluetooth_gamepad/verify_zero2.py \
-  --port /dev/ttyACM0
+scripts/jh fixture verify bluetooth_gamepad --root . --port /dev/ttyACM0 \
+  --output tests/hardware/bluetooth_gamepad/zero2_pico2w_c6_result.json
 ```
 
 When prompted, start the Zero 2 in Android D-input mode with `B+Start`, then
@@ -57,13 +57,25 @@ hold `Select` until the pairing LED flashes. The verifier authorizes the
 pairing method reported by the controller, checks the captured descriptor and
 all controls, runs the disconnect/reconnect and power-cycle cases, and keeps a
 continuous connected interval for 30 minutes. During the first reconnect it
-asks for a held control so the disconnect path can release active input.
+asks for a held control so the disconnect path can release active input. The
+prompts and, once a minute, the progress of the 30 minutes appear on stderr.
 
-The verifier writes `zero2_pico2w_c6_result.json`; the earlier C5 result remains
-the baseline from before parser integration. The C6 report contains
-target/library versions, durations, transport counters, parser diagnostics,
-and pool high-water marks. It must not contain Bluetooth addresses, link-key
+If only the 30-minute interval has to be repeated and the probe has not
+restarted since, add `--resume-stability`. The verifier then checks from the
+counters of the probe that it went through all the earlier steps and starts at
+the interval.
+
+The command exits with 1 when a check fails or a step is not finished in time,
+and with 3 when the port cannot be used, or when the probe stops reporting or
+does not acknowledge a command. On Windows run `.\scripts\jh.ps1` with the
+same arguments and a `COM` port.
+
+A passing run writes its report to `--output`; a failed one leaves that file as
+it was. `zero2_pico2w_c6_result.json` holds the C6 report, and the earlier C5
+result remains the baseline from before parser integration. The report contains
+target/library versions, durations, transport counters, parser diagnostics, and
+pool high-water marks. It must not contain Bluetooth addresses, link-key
 material, host identity, a serial port name, or a USB serial number. The
 ELF/map and a symbol listing must also show `ENABLE_CLASSIC` HID Host, SDP
-client, HID parser, and the memory link-key database while excluding ATT,
-GATT, SM, RFCOMM, SDP server, HID Device, and audio profiles.
+client, HID parser, and the memory link-key database while excluding ATT, GATT,
+SM, RFCOMM, SDP server, HID Device, and audio profiles.

@@ -229,6 +229,22 @@ static void test_editor_cli(const char *jh, const char *root, const char *work,
   jb_string_destroy(&project);
 }
 
+/* A caller that waits for a device goes on with its first answer. */
+static void test_first_answer(jh_ota_discovery_options_t options,
+                              struct responder *server) {
+  jb_vector_t devices = {0};
+  const char *operation = "discovery";
+  options.timeout_ms = 60000u;
+  options.first = true;
+  server->queries = 0;
+  if (jb_vector_init(&devices, sizeof(jh_ota_discovered_device_t),
+                     jb_heap_allocator()) == HAL_OK)
+    expect(jh_ota_discover(&options, &devices, &operation) == HAL_OK &&
+               jb_vector_size(&devices) == 1u,
+           "return with the first answer");
+  jb_vector_destroy(&devices);
+}
+
 static void test_discover(const char *jh, const char *root, const char *work) {
   struct responder server = {0};
   const hal_status_t opened = hal_udp_socket_open_ex(&server.socket);
@@ -280,6 +296,7 @@ static void test_discover(const char *jh, const char *root, const char *work) {
       }
       jb_vector_destroy(&devices);
     }
+    test_first_answer(options, &server);
     test_editor_cli(jh, root, work, &server, endpoint.port);
   }
   hal_udp_socket_close(server.socket);

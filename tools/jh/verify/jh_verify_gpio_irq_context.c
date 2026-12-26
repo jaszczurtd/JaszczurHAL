@@ -72,17 +72,10 @@ static hal_status_t parse(const jb_string_t *line, int64_t *values,
   return jh_verify_fail_bytes(result, INVALID, jh_string_span(line));
 }
 
-/* Start one more problem of the report, after "; " when one came before. */
-static void problem(jh_verify_result_t *result, hal_status_t *status) {
-  if (result->outcome == JH_VERIFY_FAIL)
-    jh_put(&result->message, status, "; ");
-  result->outcome = JH_VERIFY_FAIL;
-}
-
 static void check_verdict(const int64_t *values, jh_verify_result_t *result,
                           hal_status_t *status) {
   if (values[CHECKS] != EXPECTED_CHECKS) {
-    problem(result, status);
+    jh_verify_problem(result, status);
     jh_put(&result->message, status, "ran ");
     jh_put_int64(&result->message, status, values[CHECKS]);
     jh_put(&result->message, status, " checks, expected ");
@@ -91,7 +84,7 @@ static void check_verdict(const int64_t *values, jh_verify_result_t *result,
   if (values[FAILED] != 0) {
     char mask[24];
     (void)snprintf(mask, sizeof mask, "0x%08" PRIx64, (uint64_t)values[FAILED]);
-    problem(result, status);
+    jh_verify_problem(result, status);
     jh_put(&result->message, status, "failed checks bitmask ");
     jh_put(&result->message, status, mask);
   }
@@ -102,7 +95,7 @@ static void check_pins(const int64_t *values, const int64_t *expected,
   if (values[A_PIN] == expected[0] && values[B_PIN] == expected[1])
     return;
   jb_string_t *out = &result->message;
-  problem(result, status);
+  jh_verify_problem(result, status);
   jh_put(out, status, "handler saw pins ");
   jh_put_int64(out, status, values[A_PIN]);
   jh_put(out, status, "/");
@@ -119,7 +112,7 @@ static void check_hits(const int64_t *values, jh_verify_result_t *result,
   for (size_t i = 0; i < COUNTOF(hits); ++i) {
     if (values[hits[i]] != 0)
       continue;
-    problem(result, status);
+    jh_verify_problem(result, status);
     jh_put(&result->message, status, names[hits[i]]);
     jh_put(&result->message, status,
            " stayed at zero: no edge reached the handler");

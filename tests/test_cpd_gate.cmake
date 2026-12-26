@@ -30,6 +30,14 @@ function(scan_sources repo cpp python)
     file(READ "${output}/${scope}_sources.txt" sources)
     slashed(sources "${sources}")
     set(${scope} "${sources}" PARENT_SCOPE)
+    # Without a Python script there is nothing to scan, also after a scan that
+    # had one.
+    if(scope STREQUAL "scripts_python" AND sources STREQUAL "")
+      if(EXISTS "${output}/${scope}_cpd.xml")
+        message(FATAL_ERROR "A scope without sources keeps an earlier report")
+      endif()
+      continue()
+    endif()
     file(READ "${output}/${scope}_cpd.xml" report)
     if(scope STREQUAL "scripts_python")
       set(threshold "python ${python}")
@@ -56,12 +64,7 @@ foreach(path IN ITEMS src/utils/unity.c src/hal/network/wireguard/core/wireguard
   lacks("${production}" "/${path}" "production scope")
 endforeach()
 contains("${tests_examples}" "/tools/jh/tests/c_layer_consumer.c\n" "host tool tests")
-contains("${scripts_python}" "/tests/test_serial_io.py\n" "serial protocol tests")
-contains("${scripts_python}" "/vscode/runtime/serial_io.py\n" "serial protocol implementation")
 lacks("${scripts_python}" "/tests/hardware/" "hardware fixture exclusion")
-if(NOT scripts_python MATCHES "^([^\n]+\\.py\n)+$")
-  message(FATAL_ERROR "Expected nonempty Python-only scope, got ${scripts_python}")
-endif()
 
 # Change the policy in another checkout. Exclusions apply even to nested
 # build trees, hardware fixtures and custom path components.
@@ -119,6 +122,12 @@ foreach(row IN ITEMS "mock 50.000% (100/200 tokens)" "rp2040 25.000% (100/400 to
     "scripts-python 0.000% (0/75 tokens)" "global 0.000% (0/100 tokens)")
   contains("${summary}" "${row}" "coverage")
 endforeach()
+
+file(REMOVE "${repo}/scripts/tool.py" "${repo}/tests/host.py" "${repo}/vscode/runtime/serial.py")
+scan_sources("${repo}" 109 53)
+if(NOT scripts_python STREQUAL "")
+  message(FATAL_ERROR "Python scripts in a checkout without them: ${scripts_python}")
+endif()
 
 string(JSON policy REMOVE "${policy}" coverage)
 file(WRITE "${config}" "${policy}")

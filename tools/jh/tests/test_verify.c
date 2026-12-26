@@ -2,9 +2,10 @@
  * over a scripted port with a fake clock: line reads bounded by their
  * deadline and length (the cases of the former Python serial adapter tests)
  * and the verdicts on synthetic probe reports. */
+#include "gamepad_snapshot.h"
 #include "jh_failure.h"
 #include "jh_test_support.h"
-#include "jh_verify.h"
+#include "jh_verify_ota.h"
 #include <inttypes.h>
 #include <jb/array.h>
 #include <stdint.h>
@@ -42,24 +43,41 @@ const jb_allocator_t *jb_heap_allocator(void) {
  * passive port sends data without a command from data_at on, and a silent
  * read waits its whole timeout; its first read at offset fail_at fails, as
  * when the device restarts, and it keeps its first write in sent and counts
- * the writes. */
-typedef struct {
+ * the writes. After its data a passive port sends late from late_at on, a byte
+ * every step_ms whether it is read or not; a read that does not wait returns
+ * the bytes sent so far. The first stalled writes time out, as to a device that
+ * takes nothing for a while. Two ports share the clock of the one clock points
+ * at. */
+typedef struct script {
   const char *stale;
   const char *data;
   const char *const *replies;
   size_t offset, replied, junk, drop_after, refused, opens, closes, flood_after;
   hal_status_t refusal; /* Of the refused opens; HAL_ENOENT when HAL_NONE. */
   bool repeat, written, flood, passive;
-  uint32_t step_ms, now, slept, data_at;
-  size_t reads, writes, fail_at;
+  uint32_t step_ms, now, slept, data_at, late_at;
+  size_t reads, writes, fail_at, stalled;
   char sent[8];
+  const char *late;
+  struct script *clock;
 } script_t;
+
+static uint32_t *script_now(script_t *script) {
+  return script->clock != NULL ? &script->clock->now : &script->now;
+}
 
 static hal_status_t passive_read(script_t *script, char *data,
                                  uint32_t timeout_ms, size_t *count) {
-  if (script->now < script->data_at) {
-    const uint32_t left = script->data_at - script->now;
-    script->now += timeout_ms < left ? timeout_ms : left;
+  uint32_t *now = script_now(script);
+  if (script->late != NULL && script->data[script->offset] == '\0') {
+    script->data = script->late;
+    script->data_at = script->late_at;
+    script->offset = 0;
+    script->late = NULL;
+  }
+  if (*now < script->data_at) {
+    const uint32_t left = script->data_at - *now;
+    *now += timeout_ms < left ? timeout_ms : left;
     return HAL_ETIMEOUT;
   }
   if (script->fail_at != 0 && script->offset == script->fail_at) {
@@ -68,12 +86,15 @@ static hal_status_t passive_read(script_t *script, char *data,
   }
   if (script->data[script->offset] == '\0') {
     if (!script->repeat) {
-      script->now += timeout_ms;
+      *now += timeout_ms;
       return HAL_ETIMEOUT;
     }
     script->offset = 0;
   }
-  script->now += script->step_ms;
+  if (script->late_at != 0 && script->late == NULL)
+    script->data_at += script->step_ms;
+  else
+    *now += script->step_ms;
   *data = script->data[script->offset++];
   *count = 1;
   return HAL_OK;
@@ -100,7 +121,8 @@ static hal_status_t script_read(void *context, void *data, size_t size,
     script->stale += *count;
     return HAL_OK;
   }
-  if (timeout_ms == 0)
+  if (timeout_ms == 0 &&
+      (script->late_at == 0 || *script_now(script) < script->late_at))
     return HAL_EAGAIN;
   if (script->passive)
     return passive_read(script, data, timeout_ms, count);
@@ -118,7 +140,12 @@ static hal_status_t script_read(void *context, void *data, size_t size,
 static hal_status_t script_write(void *context, const void *data, size_t size,
                                  uint32_t timeout_ms, size_t *count) {
   script_t *script = context;
-  (void)timeout_ms;
+  if (script->stalled != 0) {
+    --script->stalled;
+    *script_now(script) += timeout_ms;
+    *count = 0;
+    return HAL_ETIMEOUT;
+  }
   *count = size;
   if (script->passive && script->writes++ != 0)
     return HAL_OK;
@@ -158,13 +185,11 @@ static hal_status_t script_open(void *context) {
 
 static void script_close(void *context) { ++((script_t *)context)->closes; }
 
-static uint32_t script_clock(void *context) {
-  return ((script_t *)context)->now;
-}
+static uint32_t script_clock(void *context) { return *script_now(context); }
 
 static void script_sleep(void *context, uint32_t ms) {
   script_t *script = context;
-  script->now += ms;
+  *script_now(script) += ms;
   script->slept += ms;
 }
 
@@ -332,7 +357,7 @@ static void expect_numbers(const jh_verify_result_t *result,
  * before the name of a value in an object, separated by spaces. */
 static void expect_fields(const jh_verify_result_t *result, const char *wanted,
                           const char *description) {
-  char text[2048] = "";
+  char text[4096] = "";
   size_t used = 0;
   for (size_t i = 0; i < jb_vector_size(&result->fields) && used < sizeof text;
        ++i) {
@@ -1403,7 +1428,8 @@ static void changed_cases(const char *fixture, const char *prefix,
  * last value of a repeated key, int() forms and whitespace beyond ASCII. */
 static void keyed_parse_cases(void) {
   static const char *const names[] = {"n", "s"};
-  static const jh_verify_keys_t keys = {"JHK ", names, 2, 1u};
+  static const jh_verify_keys_t keys = {
+      .prefix = "JHK ", .names = names, .count = 2, .integers = 1u};
   jh_verify_keyed_t report;
   if (!expect(jh_verify_keyed_init(&report) == HAL_OK, "keyed report"))
     return;
@@ -1711,6 +1737,17 @@ static void phase2_cases(void) {
   expect(script.writes == 3, "PING every 500 ms");
   expect_text(script.sent, "PING\r", "the PING of the RX check");
   expect_fields(&result, PHASE2_PASS, "Phase 2 fields");
+  jh_verify_result_destroy(&result);
+  /* A PING the device does not take is sent again. */
+  jh_verify_options_t patient = phase2_options;
+  patient.timeout_ms = 20000;
+  script_t stalled = {.data = "JH_ESP32_PHASE2 " PHASE2_PASS "\n",
+                      .data_at = 11000,
+                      .stalled = 2};
+  expect(phase2_case(&stalled, &patient, &result) == HAL_OK &&
+             result.outcome == JH_VERIFY_PASS,
+         "a device that takes no PING for a while");
+  expect_text(stalled.sent, "PING\r", "the PING after the stalled ones");
   jh_verify_result_destroy(&result);
   char wanted[2048];
   failure_text(wanted, sizeof wanted,
@@ -2030,6 +2067,2102 @@ static void echo_cases(void) {
   jb_vector_destroy(&payload);
 }
 
+static hal_status_t pair_case(const char *name, const char *initiator,
+                              const char *responder,
+                              jh_verify_result_t *result) {
+  const jh_verify_fixture_t *fixture = jh_verify_find(name);
+  const jh_verify_pair_t pair = {
+      .captures = {jh_span(initiator), jh_span(responder)}};
+  const jh_verify_options_t options = {.minimum = fixture->minimum};
+  return expect(jh_verify_result_init(result) == HAL_OK, name)
+             ? fixture->run_pair(&pair, &options, result)
+             : HAL_ENOMEM;
+}
+
+static hal_status_t pair_live_case(const char *name, script_t *initiator,
+                                   script_t *responder, uint32_t duration_ms,
+                                   jh_verify_result_t *result) {
+  const jh_verify_fixture_t *fixture = jh_verify_find(name);
+  jh_verify_session_t sessions[JH_VERIFY_ROLES];
+  responder->clock = initiator;
+  attach(&sessions[JH_VERIFY_INITIATOR], initiator);
+  attach(&sessions[JH_VERIFY_RESPONDER], responder);
+  const jh_verify_pair_t pair = {.sessions = sessions};
+  const jh_verify_options_t options = {.minimum = fixture->minimum,
+                                       .duration_ms = duration_ms};
+  return expect(jh_verify_result_init(result) == HAL_OK, name)
+             ? fixture->run_pair(&pair, &options, result)
+             : HAL_ENOMEM;
+}
+
+static const jh_verify_field_t *find_field(const jh_verify_result_t *result,
+                                           const char *name) {
+  for (size_t i = 0; i < jb_vector_size(&result->fields); ++i) {
+    const jh_verify_field_t *field = jb_vector_const_at(&result->fields, i);
+    if (strcmp(field->name, name) == 0)
+      return field;
+  }
+  return NULL;
+}
+
+#define LORA_PING(id) "I (9) TX ping sequence=" id "\r\n"
+#define LORA_PONG_RX(id, rssi)                                                 \
+  "RX 'JHLORA1 PONG " id " tone' RSSI=" rssi " dBm SNR=9 dB\r\n"
+#define LORA_PING_RX(id, snr)                                                  \
+  "RX 'JHLORA1 PING " id " tone' RSSI=-70 dBm SNR=" snr " dB\r\n"
+#define LORA_REPLY(id) "TX reply sequence=" id "\r\n"
+#define LORA_LOOP "Async DIO1 event loop enabled\r\n"
+#define LORA_PROBES                                                            \
+  "Sleep/wake sequence=2 sleep=HAL_OK wake=HAL_OK\r\n"                         \
+  "Reinitialize sequence=2 status=HAL_OK\r\n"                                  \
+  "Async diagnostics sequence=2 irq=4 callbacks=3 cancelled=1\r\n"
+
+static void lora_pair_cases(void) {
+  static const char initiator[] =
+      LORA_LOOP LORA_PING("1") LORA_PONG_RX("1", "-90") LORA_PING("2")
+          LORA_PONG_RX("2", "-41") LORA_PING("3") LORA_PONG_RX("3", "-60")
+              LORA_PING("4") LORA_PING("5") LORA_PONG_RX("5", "-60")
+                  LORA_PING("10") LORA_PONG_RX("10", "-60");
+  static const char responder[] =
+      LORA_PING_RX("1", "-7") LORA_REPLY("1") LORA_PING_RX("2", "9")
+          LORA_REPLY("2") LORA_PROBES LORA_PING_RX("3", "9") LORA_REPLY("3")
+              LORA_PING_RX("4", "9") LORA_REPLY("4") LORA_PING_RX("5", "9")
+                  LORA_REPLY("5") LORA_PING_RX("10", "9") LORA_REPLY("10");
+  static const char fields[] =
+      "completeExchanges=5 completeSequences=1\n2\n3\n5\n10 sleepWake=1 "
+      "reinitialize=1 asyncDiagnostics=1 asyncReady.initiator=1 "
+      "asyncReady.responder=1 rssiDbm.min=-90 rssiDbm.max=-41 snrDb.min=-7 "
+      "snrDb.max=9";
+  jh_verify_result_t result;
+  hal_status_t status =
+      pair_case("lora_sx1262_pair", initiator, responder, &result);
+  expect(status == HAL_OK && result.outcome == JH_VERIFY_PASS,
+         "five complete exchanges beside an unanswered ping");
+  expect_fields(&result, fields, "raw LoRa values");
+  jh_verify_result_destroy(&result);
+  /* The ports are read in turns shorter than a line, and what they held
+   * before the run does not count. */
+  script_t ports[] = {{.passive = true,
+                       .stale = LORA_PONG_RX("1", "-1"),
+                       .data = initiator,
+                       .step_ms = 15},
+                      {.passive = true, .data = responder, .step_ms = 15}};
+  status =
+      pair_live_case("lora_sx1262_pair", &ports[0], &ports[1], 20000, &result);
+  expect(status == HAL_OK && result.outcome == JH_VERIFY_PASS,
+         "lines that arrive over several turns");
+  expect_fields(&result, fields, "raw LoRa values of two ports");
+  jh_verify_result_destroy(&result);
+  /* The last line of a probe decides, and only the responder sends it. */
+  status = pair_case("lora_sx1262_pair", LORA_PING("1") LORA_PROBES,
+                     "Sleep/wake sequence=2 sleep=HAL_OK wake=HAL_OK\n"
+                     "Sleep/wake sequence=12 sleep=HAL_OK wake=HAL_EIO\n"
+                     "Async diagnostics sequence=12 irq=4 callbacks=0 "
+                     "cancelled=1\n",
+                     &result);
+  expect_failure(status, &result, HAL_OK,
+                 "only 0 complete exchanges; expected 5; no RSSI/SNR packet "
+                 "metadata observed; HAL_OK sleep/wake probe was not observed; "
+                 "HAL_OK radio reinitialization was not observed; asynchronous "
+                 "DIO1 event loop was not enabled on both radios; "
+                 "IRQ/callback/cancel diagnostics were not observed",
+                 "failed probes of the raw LoRa fixture");
+  /* Sequences past uint32_t are not one exchange. */
+  status = pair_case("lora_sx1262_pair",
+                     LORA_PING("4294967295") LORA_PONG_RX("4294967295", "-41")
+                         LORA_PING("9223372036854775808")
+                             LORA_PING("9223372036854775808"),
+                     LORA_PING_RX("4294967295", "9") LORA_REPLY("4294967295")
+                         LORA_PROBES LORA_REPLY("9223372036854775809"),
+                     &result);
+  expect_failure(
+      status, &result, HAL_OK,
+      "initiator TX ping out of range: sequence 9223372036854775808; "
+      "responder TX reply out of range: sequence "
+      "9223372036854775809; only 1 complete exchanges; expected 5",
+      "sequences past uint32_t");
+  /* One damaged line beside a run that passes. */
+  static const struct {
+    jh_verify_role_t role;
+    const char *line, *problem;
+  } damaged[] = {
+      {JH_VERIFY_INITIATOR, LORA_PING("4294967296"),
+       "initiator TX ping out of range: sequence 4294967296"},
+      {JH_VERIFY_INITIATOR, LORA_PONG_RX("-1", "-60"),
+       "initiator RX PONG out of range: sequence -1"},
+      {JH_VERIFY_RESPONDER, LORA_PING_RX("6", "2147483648"),
+       "responder RX PING out of range: SNR 2147483648"},
+      {JH_VERIFY_INITIATOR, LORA_PONG_RX("6", "-2147483649"),
+       "initiator RX PONG out of range: RSSI -2147483649"},
+      {JH_VERIFY_RESPONDER,
+       "Sleep/wake sequence=4294967296 sleep=HAL_OK wake=HAL_OK\n",
+       "responder sleep/wake out of range: sequence 4294967296"},
+      {JH_VERIFY_RESPONDER, "Reinitialize sequence=4294967296 status=HAL_OK\n",
+       "responder reinitialize out of range: sequence 4294967296"},
+      {JH_VERIFY_RESPONDER,
+       "Async diagnostics sequence=4 irq=4 callbacks=-3 cancelled=1\n",
+       "responder async diagnostics out of range: callbacks -3"},
+  };
+  for (size_t i = 0; i < COUNTOF(damaged); ++i) {
+    char logs[JH_VERIFY_ROLES][2048];
+    const char *const valid[] = {initiator, responder};
+    for (int role = 0; role < JH_VERIFY_ROLES; ++role)
+      (void)snprintf(logs[role], sizeof logs[role], "%s%s", valid[role],
+                     damaged[i].role == (jh_verify_role_t)role ? damaged[i].line
+                                                               : "");
+    status = pair_case("lora_sx1262_pair", logs[0], logs[1], &result);
+    expect_fields(&result, fields, damaged[i].problem);
+    expect_failure(status, &result, HAL_OK, damaged[i].problem,
+                   "a damaged line of the raw LoRa fixture");
+  }
+  /* A damaged probe is no probe. */
+  status =
+      pair_case("lora_sx1262_pair", initiator,
+                "Reinitialize sequence=4294967296 status=HAL_OK\n", &result);
+  const jh_verify_field_t *reinitialize = find_field(&result, "reinitialize");
+  expect(status == HAL_OK && reinitialize != NULL && reinitialize->number == 0,
+         "a damaged probe");
+  jh_verify_result_destroy(&result);
+  status = pair_case("lora_sx1262_pair", "boot\n", "", &result);
+  expect_failure(status, &result, HAL_ENOENT,
+                 "no packet or probe line from either device",
+                 "captures of another firmware");
+}
+
+#define LORA_READY(role, local, peer, session)                                 \
+  "JHCMD1 READY role=" role " local=" local " peer=" peer                      \
+  " payload=500 sources=LORA_LINK|BLE_STREAM session=" session "\r\n"
+#define LORA_REQUEST(id)                                                       \
+  "I (7) JHCMD1 REQUEST id=" id " len=500 crc=00c0FFEE fragments=3\r\n"
+#define LORA_HANDLE(id, call)                                                  \
+  "JHCMD1 HANDLE id=" id " len=500 crc=00C0FFEE fragments=3 status=HAL_OK "    \
+  "call=" call " source=LORA_LINK peer=0x1001 session=0xA1 "                   \
+  "security=0x00000000 rssi=-60 snr=9\r\n"
+#define LORA_RESPONSE(id)                                                      \
+  "JHCMD1 RESPONSE id=" id " len=500 crc=00C0FFEE fragments=3 status=HAL_OK "  \
+  "match=1 source=0x1002 session=0xB2 security=0x00000000 rssi=-164 "          \
+  "snr=-32\r\n"
+#define LORA_FAULT "JHCMD1 ERROR stage=send status=HAL_EIO\n"
+#define LORA_INITIATOR LORA_READY("initiator", "0x1001", "0x1002", "0xA1")
+#define LORA_RESPONDER LORA_READY("responder", "0x1002", "0x1001", "0xB2")
+#define LORA_REQUESTS                                                          \
+  LORA_REQUEST("1")                                                            \
+  LORA_RESPONSE("1")                                                           \
+  LORA_REQUEST("2") LORA_RESPONSE("2") LORA_REQUEST("3") LORA_RESPONSE("3")
+
+/* The ids of each kind of record are those of the matched transactions. */
+static void expect_lists(const jh_verify_result_t *result, const char *matched,
+                         const char *valid, const char *calls,
+                         const char *description) {
+  const struct {
+    const char *name, *wanted;
+  } lists[] = {{"requestIds", matched},  {"handlerIds", matched},
+               {"responseIds", matched}, {"matchedIds", matched},
+               {"validIds", valid},      {"handlerCallSequence", calls}};
+  for (size_t i = 0; i < COUNTOF(lists); ++i) {
+    const jh_verify_field_t *field = find_field(result, lists[i].name);
+    if (expect(field != NULL, lists[i].name))
+      expect_text(jb_string_data(&field->text), lists[i].wanted, description);
+  }
+}
+
+/* Three valid transactions and a fault from one device just before the run
+ * ends, or a fault whose line ends after it. */
+static void lora_late_fault_case(jh_verify_role_t role, const char *fault,
+                                 uint32_t late_at, uint32_t duration_ms,
+                                 uint32_t step_ms) {
+  script_t ports[] = {{.passive = true, .data = LORA_INITIATOR LORA_REQUESTS},
+                      {.passive = true,
+                       .data = LORA_RESPONDER LORA_HANDLE("1", "4")
+                           LORA_HANDLE("2", "5") LORA_HANDLE("3", "6")}};
+  ports[role].late = fault;
+  ports[role].late_at = late_at;
+  ports[role].step_ms = step_ms;
+  jh_verify_result_t result;
+  const hal_status_t status = pair_live_case("lora_sx1262_commands", &ports[0],
+                                             &ports[1], duration_ms, &result);
+  expect_failure(status, &result, HAL_OK,
+                 role == JH_VERIFY_INITIATOR
+                     ? "firmware reported initiator: JHCMD1 ERROR stage=send "
+                       "status=HAL_EIO"
+                     : "firmware reported responder: JHCMD1 ERROR stage=send "
+                       "status=HAL_EIO",
+                 "a fault at the end of the run");
+}
+
+/* One port is in the middle of a line when the run ends. A fault that comes
+ * after the end does not count, on the other port or after that line. When the
+ * line gets its end, the run does not wait for the whole 100 ms. */
+static void lora_after_end_case(jh_verify_role_t open, const char *line,
+                                bool same_port) {
+  script_t ports[] = {{.passive = true, .data = LORA_INITIATOR LORA_REQUESTS},
+                      {.passive = true,
+                       .data = LORA_RESPONDER LORA_HANDLE("1", "4")
+                           LORA_HANDLE("2", "5") LORA_HANDLE("3", "6")}};
+  ports[open].late = line;
+  ports[open].late_at = 4997;
+  ports[open].step_ms = 1;
+  if (!same_port) {
+    script_t *other = &ports[(open + 1) % JH_VERIFY_ROLES];
+    other->late = LORA_FAULT;
+    other->late_at = 5010;
+  }
+  jh_verify_result_t result;
+  const hal_status_t status = pair_live_case("lora_sx1262_commands", &ports[0],
+                                             &ports[1], 5000, &result);
+  expect(status == HAL_OK && result.outcome == JH_VERIFY_PASS,
+         "a fault after the end of the run");
+  expect_text(message(&result), "", "a fault after the end of the run");
+  expect(ports[0].now < (same_port ? 5030u : 5120u), "the end of the run");
+  jh_verify_result_destroy(&result);
+}
+
+/* Both ports are in the middle of a line when the run ends. The line of the
+ * responder, which completes the third transaction, counts when it ends
+ * within 100 ms, however the line of the initiator goes on. */
+static void lora_two_open_lines_case(const char *line, uint32_t late_at,
+                                     bool in_time) {
+  script_t ports[] = {
+      {.passive = true,
+       .data = LORA_INITIATOR LORA_REQUESTS,
+       .late = line,
+       .late_at = 4994,
+       .step_ms = 2},
+      {.passive = true,
+       .data = LORA_RESPONDER LORA_HANDLE("1", "4") LORA_HANDLE("2", "5"),
+       .late = LORA_HANDLE("3", "6"),
+       .late_at = late_at,
+       .step_ms = 1}};
+  jh_verify_result_t result;
+  const hal_status_t status = pair_live_case("lora_sx1262_commands", &ports[0],
+                                             &ports[1], 5000, &result);
+  expect(status == HAL_OK &&
+             result.outcome == (in_time ? JH_VERIFY_PASS : JH_VERIFY_FAIL),
+         "two lines cut off by the end of the run");
+  expect_text(
+      message(&result),
+      in_time ? "" : "only 2 valid matched transactions; expected at least 3",
+      "two lines cut off by the end of the run");
+  jh_verify_result_destroy(&result);
+}
+
+static void lora_after_end_cases(void) {
+  static const char *const lines[] = {"a line cut\n", "a line cut\r\n",
+                                      "a line cut\r", "a line cut"};
+  const uint32_t length = sizeof LORA_HANDLE("3", "6") - 1u;
+  for (size_t i = 0; i < COUNTOF(lines); ++i) {
+    lora_two_open_lines_case(lines[i], 5100 - length, true);
+    lora_two_open_lines_case(lines[i], 5105 - length, false);
+  }
+  lora_after_end_case(JH_VERIFY_INITIATOR, "a line cut off", false);
+  lora_after_end_case(JH_VERIFY_RESPONDER, "a line cut off", false);
+  lora_after_end_case(JH_VERIFY_INITIATOR, "a line\n" LORA_FAULT, true);
+  lora_after_end_case(JH_VERIFY_RESPONDER, "a line\r" LORA_FAULT, true);
+}
+
+/* Three transactions whose lines end with CR, and a READY record of another
+ * session after the first one. */
+static void lora_carriage_return_cases(void) {
+  static char logs[JH_VERIFY_ROLES][2048];
+  static const char *const texts[2][JH_VERIFY_ROLES] = {
+      {LORA_INITIATOR LORA_REQUESTS,
+       LORA_RESPONDER LORA_HANDLE("1", "4") LORA_HANDLE("2", "5")
+           LORA_HANDLE("3", "6")},
+      {LORA_INITIATOR LORA_READY("initiator", "0x1001", "0x1002", "0xA2")
+           LORA_REQUESTS,
+       LORA_RESPONDER LORA_HANDLE("1", "4") LORA_HANDLE("2", "5")
+           LORA_HANDLE("3", "6")}};
+  for (size_t i = 0; i < 4; ++i) {
+    const bool changed = i >= 2, live = i % 2 != 0;
+    for (int role = 0; role < JH_VERIFY_ROLES; ++role) {
+      size_t length = 0;
+      for (const char *at = texts[changed][role]; *at != '\0'; ++at)
+        if (*at != '\n')
+          logs[role][length++] = *at;
+      logs[role][length] = '\0';
+    }
+    script_t ports[] = {{.passive = true, .data = logs[0]},
+                        {.passive = true, .data = logs[1]}};
+    jh_verify_result_t result;
+    const hal_status_t status =
+        live ? pair_live_case("lora_sx1262_commands", &ports[0], &ports[1],
+                              1000, &result)
+             : pair_case("lora_sx1262_commands", logs[0], logs[1], &result);
+    expect(status == HAL_OK &&
+               result.outcome == (changed ? JH_VERIFY_FAIL : JH_VERIFY_PASS),
+           "lines that end with CR");
+    expect_text(message(&result),
+                changed ? "initiator READY session changed" : "",
+                "lines that end with CR");
+    jh_verify_result_destroy(&result);
+  }
+}
+
+/* A line without an end is no verdict, from a port as from a log. */
+static void lora_long_line_cases(char end) {
+  static char data[JH_VERIFY_LINE_LIMIT + 64];
+  static const char fault[] = "JHCMD1 TIMEOUT id=1";
+  memset(data, ' ', sizeof data);
+  memcpy(data, fault, sizeof fault - 1);
+  for (int longer = 1; longer >= 0; --longer) {
+    const size_t length = JH_VERIFY_LINE_LIMIT - (longer ? 0 : 1);
+    data[length] = end;
+    data[length + 1] = '\0';
+    jh_verify_result_t result;
+    for (int live = 0; live < 2; ++live) {
+      script_t ports[] = {{.passive = true, .data = data},
+                          {.passive = true, .data = ""}};
+      const hal_status_t status =
+          live ? pair_live_case("lora_sx1262_commands", &ports[0], &ports[1],
+                                1000, &result)
+               : pair_case("lora_sx1262_commands", data, "", &result);
+      if (longer)
+        expect_failure(status, &result, HAL_EOVERFLOW,
+                       "the initiator sent 4096 bytes without a line end",
+                       "a line past the limit");
+      else
+        expect_failure(status, &result, HAL_OK,
+                       "firmware reported initiator: JHCMD1 TIMEOUT id=1; "
+                       "valid READY records for both declared roles were not "
+                       "observed; only 0 valid matched transactions; expected "
+                       "at least 3",
+                       "the longest line");
+    }
+  }
+}
+
+/* Records beside three valid transactions, each with one number that the
+ * firmware cannot print, so the line is damaged and the run fails. */
+static void lora_range_cases(void) {
+  static const struct {
+    jh_verify_role_t role;
+    const char *line, *problem;
+  } cases[] = {
+      {JH_VERIFY_INITIATOR, LORA_REQUEST("-1"), "request out of range: id -1"},
+      {JH_VERIFY_INITIATOR, LORA_RESPONSE("4294967296"),
+       "response out of range: id 4294967296"},
+      {JH_VERIFY_RESPONDER, LORA_HANDLE("4", "99999999999999999999"),
+       "handler out of range: call 99999999999999999999"},
+      {JH_VERIFY_INITIATOR,
+       "JHCMD1 REQUEST id=4 len=-500 crc=00C0FFEE fragments=3\n",
+       "request out of range: len -500"},
+      {JH_VERIFY_INITIATOR,
+       "JHCMD1 REQUEST id=4 len=500 crc=100C0FFEE fragments=3\n",
+       "request out of range: crc 100C0FFEE"},
+      {JH_VERIFY_INITIATOR,
+       "JHCMD1 RESPONSE id=4 len=500 crc=00C0FFEE fragments=3 status=HAL_OK "
+       "match=1 source=0x1002 session=0x1000000B2 security=0x00000000 "
+       "rssi=-60 snr=9\n",
+       "response out of range: session 0x1000000B2"},
+      {JH_VERIFY_INITIATOR,
+       "JHCMD1 RESPONSE id=4 len=500 crc=00C0FFEE fragments=3 status=HAL_OK "
+       "match=1 source=0x1002 session=0xB2 security=0x00000000 "
+       "rssi=-9223372036854775809 snr=9\n",
+       "response out of range: rssi -9223372036854775809"},
+      {JH_VERIFY_INITIATOR,
+       LORA_READY("initiator", "0x1001", "0x1002", "0xA10000000"),
+       "READY out of range: session 0xA10000000"},
+      {JH_VERIFY_RESPONDER,
+       LORA_READY("responder", "0x1002", "0x1001",
+                  "0x100000000000000000000000B2"),
+       "READY out of range: session 0x100000000000000000000000B2"},
+  };
+  for (size_t i = 0; i < 2 * COUNTOF(cases); ++i) {
+    const size_t at = i / 2;
+    char logs[JH_VERIFY_ROLES][2048], problem[128];
+    static const char *const valid[] = {LORA_INITIATOR LORA_REQUESTS,
+                                        LORA_RESPONDER LORA_HANDLE("1", "4")
+                                            LORA_HANDLE("2", "5")
+                                                LORA_HANDLE("3", "6")};
+    for (int role = 0; role < JH_VERIFY_ROLES; ++role)
+      (void)snprintf(logs[role], sizeof logs[role], "%s%s", valid[role],
+                     cases[at].role == (jh_verify_role_t)role ? cases[at].line
+                                                              : "");
+    (void)snprintf(problem, sizeof problem, "%s %s",
+                   jh_verify_role_name(cases[at].role), cases[at].problem);
+    script_t ports[] = {{.passive = true, .data = logs[0]},
+                        {.passive = true, .data = logs[1]}};
+    jh_verify_result_t result;
+    const hal_status_t status =
+        i % 2 != 0
+            ? pair_live_case("lora_sx1262_commands", &ports[0], &ports[1], 1000,
+                             &result)
+            : pair_case("lora_sx1262_commands", logs[0], logs[1], &result);
+    expect_lists(&result, "1\n2\n3", "1\n2\n3", "4\n5\n6", problem);
+    expect_failure(status, &result, HAL_OK, problem, problem);
+  }
+}
+
+static void lora_command_cases(void) {
+  static const char name[] = "lora_sx1262_commands";
+  static const char initiator[] = LORA_INITIATOR LORA_REQUESTS;
+  static const char responder[] = LORA_RESPONDER LORA_HANDLE("1", "4")
+      LORA_HANDLE("2", "5") LORA_RESPONDER LORA_HANDLE("3", "6");
+  jh_verify_result_t result;
+  hal_status_t status = pair_case(name, initiator, responder, &result);
+  expect(status == HAL_OK && result.outcome == JH_VERIFY_PASS,
+         "three matched transactions");
+  expect_lists(&result, "1\n2\n3", "1\n2\n3", "4\n5\n6",
+               "ids and calls of three transactions");
+  jh_verify_result_destroy(&result);
+  status = pair_case(
+      name,
+      LORA_INITIATOR LORA_REQUESTS
+      "JHCMD1 REQUEST id=0 len=499 crc=00000001 fragments=2\n"
+      "JHCMD1 RESPONSE id=0 len=500 crc=00000002 fragments=3 "
+      "status=HAL_ETIMEOUT match=0 source=0x1003 session=0x0 "
+      "security=0x00000001 rssi=-165 snr=-33\n",
+      LORA_RESPONDER LORA_HANDLE("1", "4") LORA_HANDLE("2", "5") LORA_HANDLE(
+          "3", "6") "JHCMD1 HANDLE id=0 len=500 crc=00000001 fragments=3 "
+                    "status=HAL_EIO call=7 source=BLE_STREAM peer=0x1002 "
+                    "session=0xA2 security=0x0000000F rssi=0 snr=32\n",
+      &result);
+  expect_lists(&result, "0\n1\n2\n3", "1\n2\n3", "4\n5\n6\n7",
+               "a matched transaction that is not valid");
+  const jh_verify_field_t *invalid = find_field(&result, "invalidTransactions");
+  if (expect(invalid != NULL, "the invalid transactions"))
+    expect_text(
+        jb_string_data(&invalid->text),
+        "0: request id is zero; lengths (499, 500, 500) do not all equal 500; "
+        "CRC values differ: ('00000001', '00000001', '00000002'); fragment "
+        "counts (2, 3, 3) do not all equal 3; handler status is HAL_EIO; "
+        "handler source is BLE_STREAM; handler peer is 0x1002; handler session "
+        "differs from initiator READY; handler security flags are 0x0000000F; "
+        "handler RSSI is outside the LoRa range: 0; handler SNR is outside the "
+        "LoRa range: 32; response status is HAL_ETIMEOUT; firmware response "
+        "integrity check failed; response source is 0x1003; response session "
+        "is zero; response security flags are 0x00000001; response RSSI is "
+        "outside the LoRa range: -165; response SNR is outside the LoRa range: "
+        "-33",
+        "every reason of an invalid transaction");
+  expect_failure(status, &result, HAL_OK,
+                 "1 matched transaction(s) failed validation",
+                 "an invalid transaction beside three valid ones");
+  /* Swapped devices, a second session, repeated records, a fault and a
+   * request on the port of the responder, which does not count. */
+  status = pair_case(
+      name,
+      LORA_INITIATOR LORA_READY("initiator", "0x1002", "0x1001", "0x0")
+          LORA_RESPONDER LORA_REQUESTS LORA_REQUEST(
+              "1") "JHCMD1 RESPONSE id=2 len=1 crc=00C0FFEE fragments=3 "
+                   "status=HAL_OK match=1 source=0x1002 session=0xB2 "
+                   "security=0x00000000 rssi=-60 snr=9\n",
+      LORA_REQUEST("3") LORA_HANDLE("1", "4") LORA_FAULT LORA_HANDLE("2", "4")
+          LORA_FAULT,
+      &result);
+  expect_failure(
+      status, &result, HAL_OK,
+      "initiator READY addresses are 0x1002->0x1001; initiator READY session "
+      "is zero; initiator READY session changed; initiator stream declares "
+      "READY role responder; duplicate request record for id 1; conflicting "
+      "response record for id 2; firmware reported responder: JHCMD1 ERROR "
+      "stage=send status=HAL_EIO; valid READY records for both declared roles "
+      "were not observed; handler call identifiers are not strictly "
+      "increasing; only 2 valid matched transactions; expected at least 3",
+      "failures of the LoRa command records");
+  lora_range_cases();
+  /* Ids and calls past uint32_t do not match each other. */
+  status = pair_case(name,
+                     LORA_INITIATOR LORA_REQUEST("1") LORA_RESPONSE("1")
+                         LORA_REQUEST("4294967295") LORA_RESPONSE("4294967295")
+                             LORA_REQUEST("9223372036854775808")
+                                 LORA_RESPONSE("9223372036854775808"),
+                     LORA_RESPONDER LORA_HANDLE("1", "4")
+                         LORA_HANDLE("4294967295", "5")
+                             LORA_HANDLE("9223372036854775809", "6")
+                                 LORA_HANDLE("3", "4294967296"),
+                     &result);
+  expect_lists(&result, "1\n4294967295", "1\n4294967295", "4\n5",
+               "ids past uint32_t");
+  expect_failure(
+      status, &result, HAL_OK,
+      "initiator request out of range: id 9223372036854775808; initiator "
+      "response out of range: id 9223372036854775808; responder handler out of "
+      "range: id 9223372036854775809; responder handler out of range: call "
+      "4294967296; "
+      "only 2 valid matched transactions; expected at least 3",
+      "ids past uint32_t");
+  /* One line is one record. */
+  status = pair_case(
+      name,
+      LORA_INITIATOR LORA_REQUEST("1") LORA_RESPONSE("1") LORA_REQUEST("2")
+          LORA_RESPONSE("2") "JHCMD1 REQUEST id=3 len=500 crc=00C0FFEE "
+                             "fragments=3 " LORA_RESPONSE("3"),
+      responder, &result);
+  expect_failure(status, &result, HAL_OK,
+                 "only 2 valid matched transactions; expected at least 3",
+                 "two records in one line");
+  lora_late_fault_case(JH_VERIFY_INITIATOR, LORA_FAULT, 990, 1000, 0);
+  lora_late_fault_case(JH_VERIFY_RESPONDER, LORA_FAULT, 990, 1000, 0);
+  lora_late_fault_case(JH_VERIFY_INITIATOR, LORA_FAULT, 970, 980, 0);
+  lora_late_fault_case(JH_VERIFY_RESPONDER, LORA_FAULT, 10, 20, 0);
+  /* A fault that ends after the run, and one that never gets its end. */
+  lora_late_fault_case(JH_VERIFY_INITIATOR, LORA_FAULT, 4990, 5000, 2);
+  lora_late_fault_case(JH_VERIFY_RESPONDER,
+                       "JHCMD1 ERROR stage=send status=HAL_EIO", 990, 1000, 0);
+  status = pair_case(name, initiator,
+                     LORA_RESPONDER LORA_HANDLE("1", "4") LORA_HANDLE("2", "5")
+                         LORA_HANDLE("3", "6") "JHCMD1 TIMEOUT id=3",
+                     &result);
+  expect_failure(status, &result, HAL_OK,
+                 "firmware reported responder: JHCMD1 TIMEOUT id=3",
+                 "a last line without an end");
+  lora_after_end_cases();
+  lora_carriage_return_cases();
+  lora_long_line_cases('\n');
+  lora_long_line_cases('\r');
+  script_t silent = {.passive = true, .data = ""};
+  script_t lost = {.passive = true, .data = responder, .fail_at = 5};
+  status = pair_live_case(name, &silent, &lost, 1000, &result);
+  expect_failure(status, &result, HAL_EIO,
+                 "serial I/O failed on the responder port", "a lost port");
+  script_t quiet = {.passive = true, .data = ""};
+  status = pair_live_case(name, &silent, &quiet, 1000, &result);
+  expect_failure(status, &result, HAL_ETIMEOUT,
+                 "no JHCMD1 record from either device", "two silent ports");
+}
+
+/* Once the log of a fake device has after in it, or from the start without one,
+ * the device sends to for from in every line. */
+typedef struct {
+  const char *after, *from, *to;
+} line_fault_t;
+
+/* The Bluetooth gamepad probe with a Zero 2 and the person at it. The probe
+ * reports every period ms of fake time and answers each command; the person
+ * does what a prompt asks for at once. log keeps the commands and prompts.
+ * Nobody reacts to a prompt or
+ * command that starts with ignored, and the probe stops sending after the one
+ * that starts with silent. */
+typedef struct {
+  line_fault_t fault;
+  const char *ignored, *silent;
+  uint32_t now, reported, period;
+  uint32_t back_ms; /* The pad is back so long after DISCONNECT. */
+  uint32_t returns; /* When that is, or 0. */
+  uint32_t rate;    /* The steps of connectedMs in the last phase. */
+  gamepad_state_t state;
+  unsigned progress; /* The lines about the last phase, and the latest. */
+  char latest[64];
+  char log[1536], out[4096];
+  size_t at, length;
+} pad_t;
+
+/* The prompt callback has no context. */
+static pad_t *prompted;
+
+static bool pad_silent(const pad_t *pad) {
+  return pad->silent != NULL && strstr(pad->log, pad->silent) != NULL;
+}
+
+/* Send line with the fault in it. */
+static void pad_send(pad_t *pad, const char *line) {
+  const line_fault_t *fault = &pad->fault;
+  const bool faulty = fault->from != NULL &&
+                      (fault->after == NULL || strstr(pad->log, fault->after));
+  const char *found = faulty ? strstr(line, fault->from) : NULL;
+  if (pad->at == pad->length)
+    pad->at = pad->length = 0;
+  char *out = pad->out + pad->length;
+  const size_t room = sizeof pad->out - pad->length;
+  const int length =
+      found != NULL ? snprintf(out, room, "%.*s%s%s\r\n", (int)(found - line),
+                               line, fault->to, found + strlen(fault->from))
+                    : snprintf(out, room, "%s\r\n", line);
+  if (expect(length > 0 && (size_t)length < room, "room for a gamepad line") &&
+      !pad_silent(pad))
+    pad->length += (size_t)length;
+}
+
+static void pad_report(pad_t *pad) {
+  char line[2560];
+  if (expect(gamepad_snapshot(line, sizeof line, &pad->state),
+             "a gamepad snapshot")) {
+    pad_send(pad, "[BT] inquiry JHBT5");
+    pad_send(pad, "JHBT5-ACK {\"command\":\"OVERFLOW\","
+                  "\"status\":\"HAL_EOVERFLOW\"}");
+    pad_send(pad, line);
+  }
+}
+
+static void pad_link(pad_t *pad) {
+  pad->state.linked = true;
+  pad->returns = pad->state.connected_ms = 0;
+  ++pad->state.connections;
+}
+
+static void pad_unlink(pad_t *pad) {
+  pad->state.releases += pad->state.active != 0;
+  pad->state.active = 0;
+  pad->state.linked = false;
+  ++pad->state.disconnections;
+}
+
+static void pad_sleep(void *context, uint32_t ms) {
+  pad_t *pad = context;
+  const bool last = strstr(pad->log, " the 30-") != NULL;
+  pad->now += ms;
+  if (pad->state.linked)
+    pad->state.connected_ms += ms * (last ? pad->rate : 1);
+  if (pad->returns != 0 && pad->now >= pad->returns)
+    pad_link(pad);
+}
+
+static uint32_t pad_clock(void *context) { return ((pad_t *)context)->now; }
+
+static hal_status_t pad_read(void *context, void *data, size_t size,
+                             uint32_t timeout_ms, size_t *count) {
+  pad_t *pad = context;
+  *count = 0;
+  if (pad->now > 3 * 3600 * 1000)
+    return HAL_EIO; /* The verifier runs past its deadlines. */
+  if (pad->at == pad->length) {
+    const uint32_t due = pad->reported + pad->period > pad->now
+                             ? pad->reported + pad->period - pad->now
+                             : 0;
+    pad_sleep(pad, due < timeout_ms ? due : timeout_ms);
+    if (due > timeout_ms || pad_silent(pad)) {
+      pad_sleep(pad, due < timeout_ms ? timeout_ms - due : 0);
+      return timeout_ms != 0 ? HAL_ETIMEOUT : HAL_EAGAIN;
+    }
+    pad->reported = pad->now;
+    ++pad->state.reports;
+    pad_report(pad);
+  }
+  *count = size < pad->length - pad->at ? size : pad->length - pad->at;
+  memcpy(data, pad->out + pad->at, *count);
+  pad->at += *count;
+  return HAL_OK;
+}
+
+/* Note the start of what the probe or the person was told; false when it is
+ * ignored. */
+static bool pad_note(pad_t *pad, const char *text, size_t length) {
+  const size_t used = strlen(pad->log);
+  const char *ignored = pad->ignored;
+  (void)snprintf(pad->log + used, sizeof pad->log - used, "%.*s\n",
+                 (int)(length < 20 ? length : 20), text);
+  return ignored == NULL || strncmp(text, ignored, strlen(ignored)) != 0;
+}
+
+static hal_status_t pad_write(void *context, const void *data, size_t size,
+                              uint32_t timeout_ms, size_t *count) {
+  pad_t *pad = context;
+  const char *text = data;
+  (void)timeout_ms;
+  *count = size;
+  if (!expect(size > 1 && text[size - 1] == '\n', "a whole gamepad command") ||
+      !pad_note(pad, text, size - 1))
+    return HAL_OK;
+  if (text[0] == 'A') {
+    pad->state.pairing = false;
+    ++pad->state.authorized;
+    pad_link(pad);
+  } else if (strncmp(text, "DISCONNECT", 10) == 0) {
+    pad_unlink(pad);
+    pad->returns = pad->now + pad->back_ms;
+    if (pad->back_ms == 0)
+      pad_link(pad);
+  }
+  char line[64];
+  (void)snprintf(line, sizeof line,
+                 "JHBT5-ACK {\"command\":\"%.*s\",\"status\":\"HAL_OK\"}",
+                 (int)size - 1, text);
+  pad_send(pad, line);
+  return HAL_OK;
+}
+
+static void pad_prompt(const char *text) {
+  pad_t *pad = prompted;
+  if (strncmp(text, "stability", 9) == 0) {
+    ++pad->progress;
+    (void)snprintf(pad->latest, sizeof pad->latest, "%s", text);
+    return;
+  }
+  if (!pad_note(pad, text, strlen(text)))
+    return;
+  if (strncmp(text, "Put", 3) == 0)
+    pad->state.pairing = true;
+  else if (strncmp(text, "Press", 5) == 0)
+    pad->state.seen = 0x0FFF;
+  else if (strncmp(text, "Hold", 4) == 0)
+    pad->state.active = 0x10;
+  else if (strncmp(text, "Switch the Zero 2 off", 21) == 0)
+    pad_unlink(pad);
+  else if (strncmp(text, "Switch the Zero 2 on", 20) == 0)
+    pad_link(pad);
+}
+
+static hal_status_t pad_case(pad_t *pad, bool resume,
+                             jh_verify_result_t *result) {
+  const jh_verify_io_t io = {.read = pad_read,
+                             .write = pad_write,
+                             .set_lines = script_lines,
+                             .clock_ms = pad_clock,
+                             .sleep_ms = pad_sleep,
+                             .context = pad};
+  const jh_verify_options_t options = {.facts = {136, 0xe51f7bbe},
+                                       .resume_stability = resume,
+                                       .prompt = pad_prompt};
+  jh_verify_session_t session;
+  prompted = pad;
+  jh_verify_attach(&session, &io);
+  return expect(jh_verify_result_init(result) == HAL_OK, "gamepad result")
+             ? jh_verify_find("bluetooth_gamepad")
+                   ->run(&session, &options, result)
+             : HAL_ENOMEM;
+}
+
+/* A probe that went through the steps up to the stability interval, which
+ * counts connectedMs 60 times as fast as the host. */
+static pad_t pad_ready(bool resume) {
+  pad_t pad = {.period = 1000, .back_ms = 2500, .rate = 60};
+  if (resume) {
+    pad.state.linked = true;
+    pad.state.connected_ms = 5000;
+    pad.state.seen = 0x0FFF;
+    pad.state.connections = 7;
+    pad.state.disconnections = 6;
+    pad.state.releases = pad.state.authorized = 1;
+  }
+  return pad;
+}
+
+#define PAD_CYCLE(number) "DISCONNECT\nReconnect cycle " number "/5:\n"
+#define PAD_LOG                                                                \
+  "DISCOVER\nPut the Zero 2 into \nAUTHORIZE\nPress A, B, X, Y, L,\n"          \
+  "Hold any gamepad con\n" PAD_CYCLE("1") "Release the held con\n" PAD_CYCLE(  \
+      "2") PAD_CYCLE("3") PAD_CYCLE("4")                                       \
+      PAD_CYCLE("5") "Switch the Zero 2 of\nSwitch the Zero 2 on\nStarting "   \
+                     "the 30-minu\n"
+
+#define PAD_POOL(name, used, capacity)                                         \
+  "resources." name ".current=" used " resources." name ".highWater=" used     \
+  " resources." name ".capacity=" capacity " resources." name                  \
+  ".allocationFailures=0 "
+/* The rest of a report after its scenario group. */
+#define PAD_REPORT(connected_ms, reports)                                      \
+  "firmware.btstack=1.6.2 firmware.gamepad=unavailable "                       \
+  "firmware.picoSdk=2.2.0 hardware.board=pico2w hardware.target=rp2350-arm "   \
+  "link.connectedMs=" connected_ms " link.descriptorLength=136 "               \
+  "link.descriptorLengthHighWater=137 link.reportLengthHighWater=12 "          \
+  "link.allControlsMask=0x0fff link.descriptorFNV1a32=0xe51f7bbe "             \
+  "link.pairingMethod=ssp-just-works link.protocol=report " PAD_POOL(          \
+      "hciConnections", "1", "1") PAD_POOL("l2capServices", "2",               \
+                                           "2") PAD_POOL("l2capChannels", "2", \
+                                                         "3")                  \
+      PAD_POOL("linkKeys", "1", "1") PAD_POOL(                                 \
+          "hidConnections", "1",                                               \
+          "1") "parser.descriptorLimit=256 parser.reportLimit=32 "             \
+               "parser.queueCapacity=16 "                                      \
+               "parser.queueHighWater=16 parser.descriptorsAccepted=1 "        \
+               "parser.descriptorsRejected=0 parser.droppedSnapshots=0 "       \
+               "parser.reportsRejected=0 parser.truncatedReports=0 "           \
+               "parser.unknownReportIds=0 parser.reportsReceived=" reports     \
+               " parser.reportsAccepted=" reports                              \
+               " parser.duplicateReports=4 "                                   \
+               "parser.stateChanges=5 parser.ignoredUsages=6 "                 \
+               "parser.reportBytes=77 "                                        \
+               "parser.descriptorLengthHighWater=136 "                         \
+               "parser.reportLengthHighWater=11 "                              \
+               "parser.lastStatus=1 parser.lastRejectReason=0 "                \
+               "counters.acceptedIncomingConnections=6 "                       \
+               "counters.authenticationFailures=0 "                            \
+               "counters.authenticationSuccesses=13 "                          \
+               "counters.connectionFailures=15 "                               \
+               "counters.connections=7 counters.disconnections=6 "             \
+               "counters.hidEvents=101 "                                       \
+               "counters.identityRejections=9 counters.inquiryCycles=3 "       \
+               "counters.inquiryResults=7 counters.invalidReports=0 "          \
+               "counters.linkKeysStored=14 counters.pairingAuthorizations=1 "  \
+               "counters.pairingRequests=12 counters.peripheralCandidates=8 "  \
+               "counters.pnpIdentityMatches=11 counters.reconnectAttempts=16 " \
+               "counters.reconnectSuccesses=17 "                               \
+               "counters.rejectedIncomingConnections=18 "                      \
+               "counters.releaseAllEvents=1 counters.reportBytes=19 "          \
+               "counters.reports=" reports                                     \
+               " counters.sdpHidMatches=10 counters.drainBudgetHits=0 "        \
+               "counters.rx=20 counters.rxAcl=22 counters.rxEvents=21 "        \
+               "counters.tx=23 "                                               \
+               "counters.txAcl=25 counters.txCommands=24"
+
+#define PAD_FIELD(name, from, to) "\"" name "\":" from, "\"" name "\":" to
+
+/* Values the firmware may also report in a run that passes. */
+static void pad_value_cases(void) {
+  static const struct {
+    line_fault_t fault;
+    const char *name, *value;
+  } cases[] = {
+      {{NULL, PAD_FIELD("lastStatus", "1", "0")}, "board", "pico2w"},
+      {{NULL, PAD_FIELD("protocol", "1", "2")}, "protocol", "boot-fallback"},
+      {{NULL, PAD_FIELD("pairingMethod", "1", "4")}, "pairingMethod", "none"},
+  };
+  for (size_t i = 0; i < COUNTOF(cases); ++i) {
+    pad_t pad = pad_ready(true);
+    pad.fault = cases[i].fault;
+    jh_verify_result_t result;
+    const hal_status_t status = pad_case(&pad, true, &result);
+    const jh_verify_field_t *field = find_field(&result, cases[i].name);
+    expect(status == HAL_OK && result.outcome == JH_VERIFY_PASS,
+           cases[i].fault.to);
+    if (expect(field != NULL && field->is_text, cases[i].name))
+      expect_text(jb_string_data(&field->text), cases[i].value, cases[i].name);
+    jh_verify_result_destroy(&result);
+  }
+}
+
+static void pad_pass_cases(void) {
+  jh_verify_result_t result;
+  pad_t pad = pad_ready(false);
+  hal_status_t status = pad_case(&pad, false, &result);
+  expect(status == HAL_OK && result.outcome == JH_VERIFY_PASS, "a gamepad run");
+  expect_text(message(&result), "", "no reason in a passing gamepad run");
+  expect_text(pad.log, PAD_LOG, "the commands and prompts of a gamepad run");
+  expect_fields(
+      &result,
+      "schemaVersion=1 capture=zero2_android_dinput.json "
+      "scenario.hostVerifierResumed=0 scenario.powerCycleReconnect=1 "
+      "scenario.releaseActiveInputOnDisconnect=1 "
+      "scenario.reconnectCycles=5 "
+      "scenario.stabilityRequiredMs=1800000 "
+      "scenario.timings.controlCaptureMs=1000 "
+      "scenario.timings.discoveryMs=2000 "
+      "scenario.timings.powerCycleMs=2000 "
+      "scenario.timings.reconnectCyclesMs=30000 "
+      "scenario.timings.scenarioMs=67000 "
+      "scenario.timings.stabilityMs=1800000 " PAD_REPORT("1801000", "67"),
+      "the report of a gamepad run");
+  jh_verify_result_destroy(&result);
+  /* A pad that is back before the next snapshot needs nobody. What the port
+   * held from before the run is dropped. */
+  pad = pad_ready(false);
+  pad.back_ms = 0;
+  pad.rate = 10;
+  pad_send(&pad, "JHBT5-ERROR snapshot-overflow");
+  status = pad_case(&pad, false, &result);
+  expect(status == HAL_OK && result.outcome == JH_VERIFY_PASS &&
+             strstr(pad.log, "Reconnect") == NULL && pad.progress == 3,
+         "a gamepad that reconnects at once");
+  jh_verify_result_destroy(&result);
+  pad = pad_ready(true);
+  status = pad_case(&pad, true, &result);
+  expect(status == HAL_OK && result.outcome == JH_VERIFY_PASS,
+         "a resumed gamepad run");
+  expect_text(pad.log, "Resuming at the 30-m\n", "a resumed run only waits");
+  expect_text(pad.latest, "stability 01:00/30:00, reports=2",
+              "the progress of the stability interval");
+  expect_fields(
+      &result,
+      "schemaVersion=1 capture=zero2_android_dinput.json "
+      "scenario.hostVerifierResumed=1 scenario.powerCycleReconnect=1 "
+      "scenario.releaseActiveInputOnDisconnect=1 "
+      "scenario.reconnectCycles=5 "
+      "scenario.stabilityRequiredMs=1800000 "
+      "scenario.timings.preStabilityConnectedMs=6000 "
+      "scenario.timings.resumeScenarioMs=31000 "
+      "scenario.timings.stabilityMs=1800000 " PAD_REPORT("1806000", "31"),
+      "the report of a resumed run");
+  jh_verify_result_destroy(&result);
+  pad_value_cases();
+}
+
+/* No value of result, nor its message, holds the address the probe sent. */
+static void expect_no_address(const jh_verify_result_t *result) {
+  bool found = strstr(message(result), "E4") != NULL;
+  for (size_t i = 0; i < jb_vector_size(&result->fields); ++i) {
+    const jh_verify_field_t *field = jb_vector_const_at(&result->fields, i);
+    found = found || (field->is_text &&
+                      strchr(jb_string_data(&field->text), ':') != NULL);
+  }
+  expect(!found, message(result));
+}
+
+static void pad_failure_case(pad_t *pad, bool resume,
+                             hal_status_t wanted_status, const char *wanted) {
+  jh_verify_result_t result;
+  const hal_status_t status = pad_case(pad, resume, &result);
+  expect_no_address(&result);
+  expect_failure(status, &result, wanted_status, wanted, wanted);
+}
+
+#define PAD_MALFORMED(name) "malformed JHBT5-SNAPSHOT line: no valid " name
+#define PAD_LAST "Starting"
+
+static void pad_failure_cases(void) {
+  static const struct {
+    line_fault_t fault;
+    const char *message;
+  } faults[] = {
+      {{NULL, PAD_FIELD("lastStatus", "1", "-5")},
+       "HAL service failed: HAL_EUNSUPPORTED"},
+      {{NULL, PAD_FIELD("transportStatus", "1", "0")},
+       "HCI transport is unhealthy: HAL_NONE"},
+      {{NULL, "[2,2,3,0]", "[2,4,3,0]"},
+       "BTstack pool l2capChannels is unhealthy: {'current': 2, 'highWater': "
+       "4, 'capacity': 3, 'allocationFailures': 0}"},
+      {{NULL, PAD_FIELD("hidConnections", "[1,1,1,0]", "[1,1,1,2]")},
+       "BTstack pool hidConnections is unhealthy: {'current': 1, 'highWater': "
+       "1, 'capacity': 1, 'allocationFailures': 2}"},
+      {{NULL, PAD_FIELD("queueCapacity", "16", "32")},
+       "gamepad parser queueCapacity changed to 32"},
+      {{NULL, PAD_FIELD("droppedSnapshots", "0", "2")},
+       "gamepad parser droppedSnapshots is nonzero: 2"},
+      {{NULL, PAD_FIELD("unknownReportIds", "0", "1")},
+       "gamepad parser unknownReportIds is nonzero: 1"},
+      {{NULL, PAD_FIELD("queueHighWater", "16", "17")},
+       "gamepad parser queueHighWater is past the queue: 17"},
+      {{NULL, PAD_FIELD("board", "\"pico2w\"", "\"picow\"")},
+       "wrong hardware image: rp2350-arm:picow"},
+      {{NULL, PAD_FIELD("target", "\"rp2350-arm\"", "\"rp2350-riscv\"")},
+       "wrong hardware image: rp2350-riscv:pico2w"},
+      {{NULL, PAD_FIELD("board", "\"pico2w\"", "\"" GAMEPAD_ADDRESS "\"")},
+       PAD_MALFORMED("board")},
+      {{NULL, PAD_FIELD("target", "\"rp2350-arm\"", "\"\"")},
+       PAD_MALFORMED("target")},
+      {{NULL, PAD_FIELD("picoSdkVersion", "\"2.2.0\"",
+                        "\"01234567890123456789012345678901\"")},
+       PAD_MALFORMED("picoSdkVersion")},
+      {{NULL, PAD_FIELD("phase", "6", "256")}, PAD_MALFORMED("phase")},
+      {{NULL, PAD_FIELD("rx", "20", "\"20\"")}, PAD_MALFORMED("transport.rx")},
+      {{NULL, PAD_FIELD("hidEvents", "101", "-1")}, PAD_MALFORMED("hidEvents")},
+      {{NULL, PAD_FIELD("linkKeys", "[1,1,1,0]", "[1,1,1,-1]")},
+       PAD_MALFORMED("pools.linkKeys")},
+      {{NULL, PAD_FIELD("linkKeys", "[1,1,1,0]", "[1,1,1]")},
+       PAD_MALFORMED("pools.linkKeys")},
+      {{NULL, "{\"schemaVersion\"", "7\r\n"},
+       "malformed JHBT5-SNAPSHOT line: no JSON object"},
+      {{NULL, "{\"schemaVersion\"", "[\"schemaVersion\""},
+       "malformed JHBT5-SNAPSHOT line: no JSON object"},
+      {{NULL, "{\"schemaVersion\"", "JHBT5-ERROR snapshot-overflow\r\n"},
+       "firmware error: b'JHBT5-ERROR snapshot-overflow'"},
+      {{"DISCOVER", PAD_FIELD("status", "\"HAL_OK\"", "\"HAL_EBUSY\"")},
+       "DISCOVER failed: 'HAL_EBUSY'"},
+      {{"DISCOVER", PAD_FIELD("status", "\"HAL_OK\"", "1")},
+       "malformed JHBT5-ACK line: no valid command or status"},
+      {{"AUTHORIZE", PAD_FIELD("pairingAuthorizations", "1", "0")},
+       "no explicit pairing authorization was recorded"},
+      {{"AUTHORIZE", PAD_FIELD("pairingMethod", "1", "3")},
+       "the gamepad requested unsupported passkey entry"},
+      {{"AUTHORIZE", PAD_FIELD("descriptorLength", "136", "137")},
+       "the HID descriptor differs from zero2_android_dinput.json"},
+      {{"AUTHORIZE", PAD_FIELD("descriptorHash", "3844045758", "3844045759")},
+       "the HID descriptor differs from zero2_android_dinput.json"},
+      {{"DISCONNECT", PAD_FIELD("releaseAllEvents", "1", "0")},
+       "disconnect did not synthesize release of active controls"},
+      {{PAD_LAST, PAD_FIELD("connected", "1", "0")},
+       "gamepad disconnected during the stability interval"},
+      {{PAD_LAST, PAD_FIELD("protocol", "1", "0")},
+       "gamepad disconnected during the stability interval"},
+      {{PAD_LAST, PAD_FIELD("connectionFailures", "15", "16")},
+       "connectionFailures changed during the stability interval to 16"},
+      {{PAD_LAST, PAD_FIELD("drainBudgetHits", "0", "1")},
+       "drainBudgetHits changed during the stability interval to 1"},
+      {{NULL, PAD_FIELD("reports", "", "5,\"was\":")},
+       "no input report arrived during the stability interval"},
+  };
+  for (size_t i = 0; i < COUNTOF(faults); ++i) {
+    pad_t pad = pad_ready(false);
+    pad.fault = faults[i].fault;
+    pad_failure_case(&pad, false, HAL_OK, faults[i].message);
+  }
+}
+
+/* A step that nobody finishes fails at its deadline; a probe that stops
+ * reporting or answering ends the run without a verdict. */
+static void pad_timeout_cases(void) {
+#define PAD_WAITED "timed out waiting for "
+  static const struct {
+    line_fault_t fault;
+    const char *ignored, *silent;
+    uint32_t back_ms, ends_ms;
+    hal_status_t status;
+    const char *message;
+  } steps[] = {
+      {.fault = {NULL, PAD_FIELD("profileReady", "1", "0")},
+       .ends_ms = 20000,
+       .status = HAL_OK,
+       .message = PAD_WAITED "controller and profile readiness"},
+      {.ignored = "Put",
+       .ends_ms = 122900,
+       .status = HAL_OK,
+       .message = PAD_WAITED "the characterized Zero 2 connection"},
+      {.ignored = "Press",
+       .ends_ms = 188700,
+       .status = HAL_OK,
+       .message = PAD_WAITED "all twelve characterized controls"},
+      {.ignored = "Hold",
+       .ends_ms = 131600,
+       .status = HAL_OK,
+       .message = PAD_WAITED "an active control before disconnect"},
+      {.fault = {"DISCONNECT", PAD_FIELD("disconnections", "1", "0")},
+       .ends_ms = 74500,
+       .status = HAL_OK,
+       .message = PAD_WAITED "disconnect in cycle 1"},
+      {.back_ms = UINT32_MAX / 2,
+       .ends_ms = 197400,
+       .status = HAL_OK,
+       .message = PAD_WAITED "known-pad reconnect in cycle 1"},
+      {.fault = {"DISCONNECT", PAD_FIELD("connections", "2", "1")},
+       .ends_ms = 197400,
+       .status = HAL_OK,
+       .message = PAD_WAITED "known-pad reconnect in cycle 1"},
+      {.fault = {"DISCONNECT", PAD_FIELD("connectedMs", "", "0,\"was\":")},
+       .ends_ms = 37400,
+       .status = HAL_OK,
+       .message = PAD_WAITED "settled reconnect in cycle 1"},
+      {.ignored = "Switch the Zero 2 of",
+       .ends_ms = 178000,
+       .status = HAL_OK,
+       .message = PAD_WAITED "gamepad power-off disconnect"},
+      {.fault = {"2 of\n", PAD_FIELD("connected", "0", "1")},
+       .ends_ms = 178000,
+       .status = HAL_OK,
+       .message = PAD_WAITED "gamepad power-off disconnect"},
+      {.ignored = "Switch the Zero 2 on",
+       .ends_ms = 180900,
+       .status = HAL_OK,
+       .message = PAD_WAITED "known-pad reconnect after power cycle"},
+      {.ends_ms = 1925600,
+       .status = HAL_OK,
+       .message = "30-minute connected interval was not completed"},
+      {.ignored = "DISCOVER",
+       .ends_ms = 7900,
+       .status = HAL_ETIMEOUT,
+       .message = "no acknowledgement for DISCOVER"},
+      {.silent = "Press",
+       .ends_ms = 11700,
+       .status = HAL_ETIMEOUT,
+       .message = PAD_WAITED "firmware output"},
+      {.silent = "Starting",
+       .ends_ms = 66800,
+       .status = HAL_ETIMEOUT,
+       .message = PAD_WAITED "firmware output"},
+  };
+  for (size_t i = 0; i < COUNTOF(steps); ++i) {
+    pad_t pad = pad_ready(false);
+    pad.fault = steps[i].fault;
+    pad.ignored = steps[i].ignored;
+    pad.silent = steps[i].silent;
+    pad.back_ms = steps[i].back_ms;
+    pad.rate = 0;
+    pad.period = 2900;
+    pad_failure_case(&pad, false, steps[i].status, steps[i].message);
+    expect(pad.now == steps[i].ends_ms, steps[i].message);
+  }
+#undef PAD_WAITED
+}
+
+/* A line without an end stops the run without a verdict. */
+static void pad_long_line_case(void) {
+  static char line[5000];
+  memset(line, 'x', sizeof line - 1);
+  script_t script = {.passive = true, .data = line};
+  jh_verify_result_t result;
+  const hal_status_t status = run_fixture("bluetooth_gamepad", &script,
+                                          &(jh_verify_options_t){0}, &result);
+  expect_failure(status, &result, HAL_EOVERFLOW,
+                 "line exceeds 4096 bytes without a newline",
+                 "an endless line of a gamepad probe");
+}
+
+/* --resume-stability takes only a probe that ran since the first step. */
+static void pad_resume_cases(void) {
+  static const struct {
+    line_fault_t fault;
+    const char *message;
+  } faults[] = {
+      {{NULL, PAD_FIELD("connected", "1", "0")},
+       "timed out waiting for the uninterrupted characterized connection"},
+      {{NULL, PAD_FIELD("board", "\"pico2w\"", "\"picow\"")},
+       "wrong hardware image: rp2350-arm:picow"},
+      {{NULL, PAD_FIELD("descriptorLength", "136", "137")},
+       "the HID descriptor differs from zero2_android_dinput.json"},
+      {{NULL, PAD_FIELD("connections", "7", "6")},
+       "cannot resume: too few connections: 6"},
+      {{NULL, PAD_FIELD("releaseAllEvents", "1", "0")},
+       "cannot resume: too few releaseAllEvents: 0"},
+      {{NULL, PAD_FIELD("seenControlsMask", "4095", "4094")},
+       "cannot resume: not all twelve controls were captured"},
+      {{NULL, PAD_FIELD("drainBudgetHits", "0", "3")},
+       "cannot resume: nonzero drainBudgetHits: 3"},
+  };
+  for (size_t i = 0; i < COUNTOF(faults); ++i) {
+    pad_t pad = pad_ready(true);
+    pad.fault = faults[i].fault;
+    pad_failure_case(&pad, true, HAL_OK, faults[i].message);
+    expect_text(pad.log, "", "a refused resume asks nobody for anything");
+    expect(pad.now == (i == 0 ? 20000U : 1000U), faults[i].message);
+  }
+}
+
+/* A board of an OTA fixture: a serial port and a network that share its clock.
+ * It starts updates, trials, confirmations and rollbacks as hal_ota does. log
+ * keeps what the host asked for, except for the status. */
+typedef struct {
+  uint32_t generation;
+  const char *version;
+} ota_program_t;
+
+/* What a board does otherwise. */
+typedef struct {
+  line_fault_t line; /* In every answer. */
+  /* The answer to the request that is step in the log. HAL_OK for one the
+   * board would refuse starts the update. */
+  const char *step;
+  hal_status_t answer;
+  /* No answer on the serial port, or no port, once the log has this. */
+  const char *mute, *gone;
+  /* The next stalls commands are not taken in time once the log has this. */
+  const char *stall;
+  size_t stalls;
+  size_t devices;      /* The others that answer a discovery. */
+  bool hidden;         /* This one does not. */
+  uint32_t busy_ms;    /* How long it stays with an exchange that ended. */
+  uint32_t ignores_ms; /* It ignores invitations for so long at first. */
+  bool sticky;         /* A trial never rolls back. */
+  bool open;           /* It keeps the stream of an image it refuses. */
+} ota_fault_t;
+
+typedef struct {
+  bool esp, coexistence;
+  ota_fault_t fault;
+  uint32_t now;
+  uint32_t back_ms; /* When the port is there again after a restart. */
+  uint32_t idle_ms; /* When the board takes an invitation again. */
+  int state;
+  unsigned mode, attempts, boots;
+  ota_program_t program, staging, packaged[2];
+  bool uploaded; /* An update came since the board got its firmware. */
+  char proof[JH_VERIFY_OTA_PROOF_SIZE];
+  char log[1024], out[1024];
+  size_t at, length;
+} ota_board_t;
+
+#define OTA_SECRET "secret"
+#define OTA_ADDRESS "192.168.1.5"
+#define OTA_SLOT 4096u
+/* What an exchange that is not answered costs. */
+#define OTA_WAIT_MS 5000u
+
+/* The network callbacks have no context. */
+static ota_board_t *ota_board;
+
+static bool ota_seen(const ota_board_t *board, const char *text) {
+  return text != NULL && strstr(board->log, text) != NULL;
+}
+
+/* Note a request and answer it with normal, unless a fault does. */
+static hal_status_t ota_note(ota_board_t *board, const char *request,
+                             hal_status_t normal) {
+  const size_t used = strlen(board->log);
+  const int length =
+      snprintf(board->log + used, sizeof board->log - used, "%s\n", request);
+  expect(length > 0 && (size_t)length < sizeof board->log - used,
+         "room for the log of an OTA board");
+  const char *step = board->fault.step;
+  return step != NULL && strcmp(step, request) == 0 ? board->fault.answer
+                                                    : normal;
+}
+
+static void ota_restart(ota_board_t *board) {
+  board->back_ms = board->now + 1500;
+  board->at = board->length = 0;
+  ++board->boots;
+  if (board->mode != JH_VERIFY_OTA_TRIAL)
+    return;
+  if (++board->attempts <= (board->esp ? 1u : 3u) || board->fault.sticky)
+    return;
+  const ota_program_t trial = board->program;
+  board->program = board->staging;
+  board->staging = trial;
+  board->mode = JH_VERIFY_OTA_STABLE;
+  board->attempts = 0;
+}
+
+static void ota_install(ota_board_t *board, ota_program_t program) {
+  board->staging = board->program;
+  board->program = program;
+  board->mode = JH_VERIFY_OTA_TRIAL;
+  board->attempts = 0;
+  board->state = HAL_OK;
+  board->uploaded = true;
+  ota_restart(board);
+}
+
+static void ota_send(ota_board_t *board, const char *line) {
+  const line_fault_t *fault = &board->fault.line;
+  const char *found = fault->from != NULL && (fault->after == NULL ||
+                                              ota_seen(board, fault->after))
+                          ? strstr(line, fault->from)
+                          : NULL;
+  const int length =
+      found != NULL ? snprintf(board->out, sizeof board->out, "%.*s%s%s\n",
+                               (int)(found - line), line, fault->to,
+                               found + strlen(fault->from))
+                    : snprintf(board->out, sizeof board->out, "%s\n", line);
+  board->at = 0;
+  board->length = ota_seen(board, board->fault.mute) ? 0 : (size_t)length;
+}
+
+static void ota_status(ota_board_t *board) {
+  char line[900], coexistence[128] = "";
+  const int wifi = board->now >= 3000;
+  if (board->coexistence)
+    (void)snprintf(coexistence, sizeof coexistence,
+                   " coex=1 ota_transfer_observed=%d ota_transfer_complete=%d "
+                   "ota_ble_checks=%d ota_ble_errors=0",
+                   board->uploaded, board->uploaded, 40 * board->uploaded);
+  if (board->esp)
+    (void)snprintf(line, sizeof line,
+                   "I (512) app: JH_ESP32_OTA image=%s ip=" OTA_ADDRESS
+                   " wifi=%d ota=%d mode=%u",
+                   board->program.version, wifi, wifi, board->mode);
+  else
+    (void)snprintf(
+        line, sizeof line,
+        "JHOTA-HW1 target=rp2040 board=picow runtime=freertos ipv4=" OTA_ADDRESS
+        " config=1 wifi=%d ota=%d state=%d mode=%u attempts=%u max=3 "
+        "program_generation=%u staging_generation=%u program_version=%s "
+        "staging_version=%s gspi_status=1 clk_sys=125000000 "
+        "gspi_target=31250000 gspi_actual=31250000 gspi_div_int=2 "
+        "gspi_div_frac8=0 gspi_program=0 kv_status=1 kv_count=%u littlefs=1 "
+        "littlefs_format=%d storage_total=65536%s",
+        wifi, wifi, board->state, board->mode, board->attempts,
+        (unsigned)board->program.generation,
+        (unsigned)board->staging.generation, board->program.version,
+        board->staging.version, board->boots, board->boots == 1, coexistence);
+  ota_send(board, line);
+}
+
+static void ota_confirm(ota_board_t *board) {
+  const hal_status_t status =
+      ota_note(board, "confirm",
+               board->mode == JH_VERIFY_OTA_TRIAL ? HAL_OK : HAL_ESTATE);
+  char line[64];
+  if (status == HAL_OK)
+    board->mode = JH_VERIFY_OTA_STABLE;
+  if (board->esp)
+    (void)snprintf(line, sizeof line, "JH_ESP32_OTA confirm=%s",
+                   hal_status_to_string(status));
+  else
+    (void)snprintf(line, sizeof line, "JHOTA-CONFIRM status=%d", (int)status);
+  ota_send(board, line);
+}
+
+static bool ota_away(const ota_board_t *board) {
+  return board->now < board->back_ms || ota_seen(board, board->fault.gone);
+}
+
+static hal_status_t ota_write(void *context, const void *data, size_t size,
+                              uint32_t timeout_ms, size_t *count) {
+  ota_board_t *board = context;
+  if (ota_away(board))
+    return HAL_EIO;
+  if (board->fault.stalls != 0 && ota_seen(board, board->fault.stall)) {
+    --board->fault.stalls;
+    board->now += timeout_ms;
+    *count = 0;
+    return HAL_ETIMEOUT;
+  }
+  *count = size;
+  if (!expect(size == 1, "OTA fixtures take one-byte commands"))
+    return HAL_OK;
+  const char command = *(const char *)data;
+  if (command == 'S')
+    ota_status(board);
+  else if (command == 'C')
+    ota_confirm(board);
+  else if (expect(command == 'R', "a command of an OTA fixture")) {
+    (void)ota_note(board, "restart", HAL_OK);
+    if (board->esp)
+      ota_send(board, "JH_ESP32_OTA restarting=1");
+    else
+      ota_restart(board);
+  }
+  return HAL_OK;
+}
+
+/* The ESP board restarts once its answer is out. */
+static hal_status_t ota_read(void *context, void *data, size_t size,
+                             uint32_t timeout_ms, size_t *count) {
+  ota_board_t *board = context;
+  *count = 0;
+  if (ota_away(board) || board->now > 3600 * 1000)
+    return HAL_EIO;
+  if (board->at == board->length) {
+    board->now += timeout_ms;
+    return timeout_ms != 0 ? HAL_ETIMEOUT : HAL_EAGAIN;
+  }
+  *count = size < board->length - board->at ? size : board->length - board->at;
+  memcpy(data, board->out + board->at, *count);
+  board->at += *count;
+  if (strstr(board->out, "restarting=1") != NULL) {
+    board->out[0] = '\0';
+    ota_restart(board);
+  }
+  return HAL_OK;
+}
+
+static hal_status_t ota_open(void *context) {
+  return ota_away(context) ? HAL_ENOENT : HAL_OK;
+}
+
+static void ota_close(void *context) { (void)context; }
+
+static uint32_t ota_clock(void *context) {
+  return ((ota_board_t *)context)->now;
+}
+
+static void ota_sleep(void *context, uint32_t ms) {
+  ((ota_board_t *)context)->now += ms;
+}
+
+static hal_status_t ota_discover(const jh_ota_discovery_options_t *options,
+                                 jb_vector_t *devices, const char **operation) {
+  ota_board_t *board = ota_board;
+  const uint32_t end = board->now + options->timeout_ms;
+  const uint32_t from =
+      board->back_ms > board->idle_ms ? board->back_ms : board->idle_ms;
+  *operation = "cannot send OTA discovery request";
+  expect(options->port == JH_OTA_DISCOVERY_PORT &&
+             options->listen_port == JH_OTA_DISCOVERY_PORT &&
+             (options->host != NULL) == board->esp &&
+             (!board->esp || strcmp(options->host, OTA_ADDRESS) == 0),
+         "where an OTA board is looked for");
+  const hal_status_t answer = ota_note(board, "discover", HAL_OK);
+  const bool found = from < end && !board->fault.hidden;
+  board->now =
+      options->first && found ? (from > board->now ? from : board->now) : end;
+  jh_ota_discovered_device_t device = {.address = OTA_ADDRESS,
+                                       .slot_size = OTA_SLOT,
+                                       .generation = board->program.generation,
+                                       .port = JH_OTA_DISCOVERY_PORT,
+                                       .boot_mode = (uint8_t)board->mode};
+  const char *hostname = board->esp ? "jh-ota-esp32s3" : "jh-ota-rp2040";
+  device.target_offset = strlen(hostname) + 1;
+  (void)snprintf(device.names, sizeof device.names, "%s%c%s", hostname, '\0',
+                 board->esp ? "esp32s3" : "rp2040");
+  hal_status_t status = answer;
+  if (status == HAL_OK && found)
+    status = jb_vector_append(devices, &device, 1);
+  for (size_t i = 0; i < board->fault.devices && status == HAL_OK; ++i)
+    status = jb_vector_append(devices, &device, 1);
+  /* A board of another fixture. */
+  device.names[0] = 'x';
+  return status == HAL_OK ? jb_vector_append(devices, &device, 1) : status;
+}
+
+static hal_status_t ota_package(const char *binary, const char *output,
+                                const char *target, uint32_t program_offset,
+                                uint32_t generation, const char *version,
+                                jh_failure_t *failure) {
+  ota_board_t *board = ota_board;
+  const size_t index = strcmp(output, "A.ota") == 0 ? 0 : 1;
+  expect(strcmp(binary, "firmware.bin") == 0 && strcmp(target, "rp2040") == 0 &&
+             program_offset == 0x20000,
+         "what an OTA image is packaged from");
+  board->packaged[index] = (ota_program_t){generation, version};
+  const hal_status_t status =
+      ota_note(board, index == 0 ? "package A" : "package B", HAL_OK);
+  if (status != HAL_OK)
+    (void)jh_fail_text(failure, status, 3, "no space left");
+  return status;
+}
+
+/* The answer to an invitation: false when the board ignores it. */
+static bool ota_answers(ota_board_t *board) {
+  if (board->now >= board->back_ms && board->now >= board->idle_ms &&
+      board->now >= board->fault.ignores_ms)
+    return true;
+  board->now += OTA_WAIT_MS;
+  return false;
+}
+
+static hal_status_t ota_upload(const jh_ota_upload_options_t *options,
+                               jh_ota_upload_result_t *result,
+                               const char **operation) {
+  ota_board_t *board = ota_board;
+  const bool second = options->file[0] == 'B';
+  const bool trial = board->mode == JH_VERIFY_OTA_TRIAL;
+  const bool wrong = strcmp(options->password, OTA_SECRET) != 0;
+  expect(strcmp(options->host, OTA_ADDRESS) == 0 &&
+             options->port == JH_OTA_DISCOVERY_PORT &&
+             options->listen_port == JH_OTA_DISCOVERY_PORT &&
+             options->slot_size == OTA_SLOT &&
+             (options->sha256 != NULL) == board->esp &&
+             (options->output != NULL) == (!board->esp && !trial && !wrong),
+         "the options of an OTA upload");
+  *operation = "cannot receive OTA invitation response";
+  result->unanswered = true;
+  if (!ota_answers(board))
+    return HAL_ETIMEOUT;
+  result->unanswered = false;
+  *operation = wrong ? "device rejected OTA AUTH2"
+                     : "device refused to start the OTA update";
+  char request[32];
+  (void)snprintf(request, sizeof request, "upload %c%s%s", options->file[0],
+                 wrong ? " wrong" : "", trial ? " trial" : "");
+  const hal_status_t status = ota_note(board, request,
+                                       wrong   ? HAL_EAUTH
+                                       : trial ? HAL_ESTATE
+                                               : HAL_OK);
+  board->now += 2000;
+  if (status == HAL_OK)
+    ota_install(board, board->esp ? (ota_program_t){0, second ? "B" : "A"}
+                                  : board->packaged[second]);
+  return status;
+}
+
+/* How the board takes an exchange that it does not ignore. */
+typedef struct {
+  const char *name;
+  hal_status_t status;
+  jh_verify_ota_step_t step;
+  bool closed;
+} ota_answer_t;
+
+static ota_answer_t ota_answer_to(const ota_board_t *board,
+                                  const jh_verify_ota_exchange_t *exchange) {
+  const char *proof = exchange->proof;
+  if (strcmp(exchange->options.password, OTA_SECRET) != 0)
+    return (ota_answer_t){"wrong", HAL_EAUTH, JH_VERIFY_OTA_PROVE, false};
+  if (exchange->foreign)
+    return (ota_answer_t){"foreign", HAL_ETIMEOUT, JH_VERIFY_OTA_PROVE, false};
+  if (proof != NULL && strcmp(proof, board->proof) == 0)
+    return (ota_answer_t){"replayed", HAL_EAUTH, JH_VERIFY_OTA_PROVE, false};
+  if (proof != NULL && strncmp(proof, "200 ", 4) == 0 && strlen(proof) == 70)
+    return (ota_answer_t){"legacy", HAL_EAUTH, JH_VERIFY_OTA_PROVE, false};
+  if (exchange->command != 0)
+    return (ota_answer_t){exchange->command == 100 ? "files" : "?", HAL_ESTATE,
+                          JH_VERIFY_OTA_PROVE, false};
+  if (exchange->size > OTA_SLOT)
+    return (ota_answer_t){"large", HAL_ESTATE, JH_VERIFY_OTA_PROVE, false};
+  if (exchange->bytes < exchange->length)
+    return (ota_answer_t){exchange->bytes == 0 ? "abort" : "half", HAL_OK,
+                          JH_VERIFY_OTA_TRANSFER, false};
+  if (exchange->md5 != NULL)
+    return (ota_answer_t){"md5", HAL_EPROTO, JH_VERIFY_OTA_CONFIRM, true};
+  if (exchange->image[0] != 0xE9)
+    return (ota_answer_t){"junk", HAL_EPROTO, JH_VERIFY_OTA_TRANSFER, true};
+  return (ota_answer_t){"?", HAL_OK, JH_VERIFY_OTA_CONFIRM, false};
+}
+
+static hal_status_t ota_exchange(const jh_verify_ota_exchange_t *exchange,
+                                 jh_verify_ota_outcome_t *outcome) {
+  ota_board_t *board = ota_board;
+  const jh_ota_upload_options_t *options = &exchange->options;
+  expect(strcmp(options->host, OTA_ADDRESS) == 0 &&
+             options->port == JH_OTA_DISCOVERY_PORT &&
+             options->listen_port == JH_OTA_DISCOVERY_PORT,
+         "where an OTA exchange goes");
+  *outcome = (jh_verify_ota_outcome_t){.step = JH_VERIFY_OTA_INVITE,
+                                       .operation = "no invitation response"};
+  if (!ota_answers(board))
+    return HAL_ETIMEOUT;
+  const ota_answer_t answer = ota_answer_to(board, exchange);
+  const hal_status_t status = ota_note(board, answer.name, answer.status);
+  outcome->step = answer.step;
+  outcome->operation = "what the board did";
+  outcome->closed = answer.closed && !board->fault.open;
+  outcome->acknowledged =
+      answer.step >= JH_VERIFY_OTA_TRANSFER ? exchange->bytes : 0;
+  if (exchange->proof == NULL)
+    (void)snprintf(board->proof, sizeof board->proof, "201 %u\n",
+                   (unsigned)board->now);
+  (void)snprintf(outcome->proof, sizeof outcome->proof, "%s", board->proof);
+  board->now += 100;
+  if (exchange->foreign) {
+    board->idle_ms = board->now + 5000;
+    board->now += 3000;
+  } else if (exchange->bytes < exchange->length)
+    board->idle_ms = board->now + board->fault.busy_ms + 40;
+  if (status == HAL_OK && answer.status != HAL_OK) {
+    outcome->step = JH_VERIFY_OTA_CONFIRM;
+    ota_install(board, (ota_program_t){0, "B"});
+  }
+  return status;
+}
+
+static const jh_verify_ota_io_t ota_io = {.discover = ota_discover,
+                                          .upload = ota_upload,
+                                          .package = ota_package,
+                                          .exchange = ota_exchange};
+
+/* The options of both fixtures for the images of ota_board_t. */
+static jh_verify_ota_options_t ota_options(bool esp) {
+  static const unsigned char images[2][3000] = {{0xE9, 1}, {0xE9, 2}};
+  jh_verify_ota_options_t options = {
+      .io = &ota_io,
+      .target = "rp2040",
+      .password = OTA_SECRET,
+      .port = JH_OTA_DISCOVERY_PORT,
+      .step_ms = 60000,
+      .gspi_hz = 31250000,
+      .binary = "firmware.bin",
+      .program_offset = 0x20000,
+      .images = {{"A.ota", "A.signed", NULL, NULL, 0},
+                 {"B.ota", "B.signed", NULL, NULL, 0}}};
+  if (!esp)
+    return options;
+  options.target = "esp32s3";
+  for (size_t i = 0; i < COUNTOF(images); ++i)
+    options.images[i] =
+        (jh_verify_ota_image_t){.path = i == 0 ? "A.bin" : "B.bin",
+                                .sha256 = "digest",
+                                .data = images[i],
+                                .size = sizeof images[i]};
+  return options;
+}
+
+static hal_status_t ota_run(ota_board_t *board,
+                            const jh_verify_ota_options_t *ota,
+                            jh_verify_result_t *result) {
+  const jh_verify_io_t io = {.read = ota_read,
+                             .write = ota_write,
+                             .set_lines = script_lines,
+                             .open = ota_open,
+                             .close = ota_close,
+                             .clock_ms = ota_clock,
+                             .sleep_ms = ota_sleep,
+                             .context = board};
+  const jh_verify_options_t options = {.port = "COM7",
+                                       .assembly = "picow",
+                                       .runtime = "freertos",
+                                       .timeout_ms = ota->step_ms,
+                                       .ota = ota};
+  jh_verify_session_t session;
+  ota_board = board;
+  jh_verify_attach(&session, &io);
+  const hal_status_t status = jh_verify_result_init(result);
+  return status == HAL_OK
+             ? jh_verify_find(board->esp ? "esp32s3_ota" : "rp_ota")
+                   ->run(&session, &options, result)
+             : status;
+}
+
+static ota_board_t ota_ready(bool esp, const ota_fault_t *fault) {
+  ota_board_t board = {.esp = esp,
+                       .state = esp ? HAL_OK : HAL_ENOENT,
+                       .boots = 1,
+                       .program = {0, esp ? "A" : ""},
+                       .staging = {0, ""}};
+  if (fault != NULL)
+    board.fault = *fault;
+  return board;
+}
+
+#define RP_READY                                                               \
+  "target=rp2040 board=picow runtime=freertos ipv4=192.168.1.5 "               \
+  "gspiClock.clkSysHz=125000000 gspiClock.targetHz=31250000 "                  \
+  "gspiClock.actualHz=31250000 gspiClock.dividerInt=2 "                        \
+  "gspiClock.dividerFrac8=0 gspiClock.program=0 "
+#define RP_FRESH                                                               \
+  RP_READY                                                                     \
+  "storage.kvBootCount=1 storage.littlefsBytes=65536 "                         \
+  "storage.startupFormat=1 "                                                   \
+  "wrongPassword.status=HAL_EAUTH wrongPassword.stateUnchanged=1 "             \
+  "trialA.state=1 trialA.mode=2 trialA.attempts=1 trialA.max=3 "               \
+  "trialA.program_generation=1001 trialA.staging_generation=0 "                \
+  "trialA.kv_count=2 trialA.program_version=hw-A trialA.staging_version= "     \
+  "stableA.state=1 stableA.mode=0 stableA.attempts=1 stableA.max=3 "           \
+  "stableA.program_generation=1001 stableA.staging_generation=0 "              \
+  "stableA.kv_count=2 stableA.program_version=hw-A stableA.staging_version= "  \
+  "trialB.state=1 trialB.mode=2 trialB.attempts=1 trialB.max=3 "               \
+  "trialB.program_generation=1002 trialB.staging_generation=1001 "             \
+  "trialB.kv_count=3 trialB.program_version=hw-B "                             \
+  "trialB.staging_version=hw-A "                                               \
+  "trialUpload.status=HAL_ESTATE trialUpload.stateUnchanged=1 "                \
+  "rolledBack.state=1 rolledBack.mode=0 rolledBack.attempts=0 "                \
+  "rolledBack.max=3 rolledBack.program_generation=1001 "                       \
+  "rolledBack.staging_generation=1002 rolledBack.kv_count=6 "                  \
+  "rolledBack.program_version=hw-A rolledBack.staging_version=hw-B "           \
+  "rolledBack.restarts=3 "                                                     \
+  "device.port=8266 device.slotSize=4096 device.generation=1001 "              \
+  "device.bootMode=0 device.address=192.168.1.5 "                              \
+  "device.hostname=jh-ota-rp2040"
+#define RP_LOG                                                                 \
+  "package A\npackage B\ndiscover\nupload A wrong\ndiscover\nupload A\n"       \
+  "confirm\ndiscover\nupload B\ndiscover\nupload A trial\nrestart\nrestart\n"  \
+  "restart\ndiscover\n"
+
+static void expect_ota_pass(ota_board_t *board,
+                            const jh_verify_ota_options_t *options,
+                            const char *fields, const char *log,
+                            const char *description) {
+  jh_verify_result_t result;
+  const hal_status_t status = ota_run(board, options, &result);
+  expect(status == HAL_OK && result.outcome == JH_VERIFY_PASS, description);
+  expect_text(message(&result), "", description);
+  if (fields != NULL)
+    expect_fields(&result, fields, description);
+  if (log != NULL)
+    expect_text(board->log, log, description);
+  jh_verify_result_destroy(&result);
+}
+
+static void rp_ota_pass_cases(void) {
+  jh_verify_ota_options_t options = ota_options(false);
+  ota_board_t board = ota_ready(false, NULL);
+  expect_ota_pass(&board, &options, RP_FRESH, RP_LOG, "a new RP board");
+
+  /* A run that ended in a trial: it is confirmed first, and the images are
+   * newer than those of the board. */
+  board = ota_ready(false, NULL);
+  board.state = HAL_OK;
+  board.mode = JH_VERIFY_OTA_TRIAL;
+  board.program = (ota_program_t){2002, "hw-B"};
+  board.staging = (ota_program_t){2001, "hw-A"};
+  expect_ota_pass(&board, &options, NULL, "confirm\n" RP_LOG,
+                  "an RP board left in a trial");
+  expect(board.program.generation == 2003 && board.staging.generation == 2004,
+         "newer images for a board that has some");
+
+  /* What an earlier run leaves. */
+  board = ota_ready(false, NULL);
+  board.state = HAL_OK;
+  board.program = (ota_program_t){2001, "hw-A"};
+  board.staging = (ota_program_t){2002, "hw-B"};
+  expect_ota_pass(&board, &options, NULL, RP_LOG, "an RP board used before");
+  expect(board.program.generation == 2003 && board.staging.generation == 2004,
+         "images newer than those of an earlier run");
+
+  /* RP2350 cannot reach the target exactly. */
+  board = ota_ready(false, &(ota_fault_t){.line = {NULL, "actual=31250000",
+                                                   "actual=30937500"}});
+  expect_ota_pass(&board, &options, NULL, RP_LOG, "a slightly slower gSPI");
+
+  /* The coexistence firmware reports the transfer after an update only. */
+  options.coexistence = true;
+  board = ota_ready(false, NULL);
+  board.coexistence = true;
+  expect_ota_pass(&board, &options, RP_FRESH, RP_LOG, "coexistence firmware");
+  options.coexistence = false;
+
+  /* A board busy at first takes the invitation later. */
+  board = ota_ready(false, &(ota_fault_t){.ignores_ms = 12000});
+  expect_ota_pass(&board, &options, RP_FRESH, RP_LOG, "a busy RP board");
+
+  /* A command the board does not take is sent again until the deadline. */
+  board = ota_ready(false, &(ota_fault_t){.stall = "upload B", .stalls = 3});
+  expect_ota_pass(&board, &options, RP_FRESH, RP_LOG,
+                  "an RP board that takes no command for a while");
+
+  options.status_only = true;
+  options.password = NULL;
+  board = ota_ready(false, NULL);
+  board.boots = 7;
+  expect_ota_pass(&board, &options,
+                  RP_READY "storage.kvBootCount=7 storage.littlefsBytes=65536 "
+                           "storage.startupFormat=0",
+                  "", "the status of an RP board");
+}
+
+typedef struct {
+  ota_fault_t fault;
+  hal_status_t status;
+  const char *message; /* How it starts. */
+} ota_case_t;
+
+static void ota_failure_cases(bool esp, const jh_verify_ota_options_t *options,
+                              const ota_case_t *cases, size_t count) {
+  for (size_t i = 0; i < count; ++i) {
+    ota_board_t board = ota_ready(esp, &cases[i].fault);
+    board.coexistence = options->coexistence;
+    jh_verify_result_t result;
+    const hal_status_t status = ota_run(&board, options, &result);
+    const char *wanted = cases[i].message;
+    expect(status == cases[i].status &&
+               (status != HAL_OK || result.outcome == JH_VERIFY_FAIL),
+           wanted);
+    if (strncmp(message(&result), wanted, strlen(wanted)) != 0)
+      expect_text(message(&result), wanted, "why an OTA run failed");
+    jh_verify_result_destroy(&result);
+  }
+}
+
+#define RP_STATUS(rest)                                                        \
+  "{'target': 'rp2040', 'board': 'picow', 'runtime': 'freertos', 'ipv4': "     \
+  "'" OTA_ADDRESS "', 'config': 1, " rest
+
+static void rp_ota_failure_cases(void) {
+  static const ota_case_t cases[] = {
+      {{.mute = ""}, HAL_ETIMEOUT, "the device did not answer S"},
+      {{.stall = "", .stalls = 1000},
+       HAL_ETIMEOUT,
+       "the device did not answer S"},
+      {{.line = {NULL, "ota=1", "ota=0"}},
+       HAL_OK,
+       "the device did not reach WiFi and a running OTA service: " RP_STATUS(
+           "'wifi': 1, 'ota': 0, ")},
+      {{.line = {NULL, "board=picow", "board=pico2w"}},
+       HAL_OK,
+       "unexpected fixture identity: {"},
+      {{.line = {NULL, "target=rp2040", "target=rp2350-arm"}},
+       HAL_OK,
+       "unexpected fixture identity: {"},
+      {{.line = {NULL, "freertos", "baremetal"}},
+       HAL_OK,
+       "unexpected fixture identity: {"},
+      {{.line = {NULL, "kv_status=1", "kv_status=-4"}},
+       HAL_OK,
+       "persistent storage failed: {"},
+      {{.line = {NULL, "kv_count=1", "kv_count=0"}},
+       HAL_OK,
+       "persistent storage failed: {"},
+      {{.line = {NULL, "littlefs=1", "littlefs=0"}},
+       HAL_OK,
+       "persistent storage failed: {"},
+      {{.line = {NULL, "total=65536", "total=65535"}},
+       HAL_OK,
+       "persistent storage failed: {"},
+      {{.line = {NULL, "format=1", "format=2"}},
+       HAL_OK,
+       "persistent storage failed: {"},
+      {{.line = {"upload A\n", "format=0", "format=1"}},
+       HAL_OK,
+       "LittleFS was formatted after a restart: {"},
+      {{.line = {NULL, "gspi_status=1", "gspi_status=-3"}},
+       HAL_OK,
+       "unexpected automatic gSPI clock: {"},
+      {{.line = {NULL, "gspi_target=31250000", "gspi_target=31250001"}},
+       HAL_OK,
+       "unexpected automatic gSPI clock: {"},
+      {{.line = {NULL, "gspi_actual=31250000", "gspi_actual=31250001"}},
+       HAL_OK,
+       "unexpected automatic gSPI clock: {"},
+      {{.line = {NULL, "gspi_actual=31250000", "gspi_actual=30937499"}},
+       HAL_OK,
+       "unexpected automatic gSPI clock: {"},
+      {{.line = {NULL, "gspi_program=0", "gspi_program=1"}},
+       HAL_OK,
+       "unexpected automatic gSPI clock: {"},
+      {{.line = {NULL, "state=-6", "state=-15"}},
+       HAL_OK,
+       "the device starts with an invalid OTA state: {"},
+      {{.line = {NULL, "staging_generation=0",
+                 "staging_generation=4294967294"}},
+       HAL_OK,
+       "no newer image generation is left: {"},
+      {{.step = "package B", .answer = HAL_EIO},
+       HAL_OK,
+       "cannot package an image: no space left"},
+      {{.step = "package A", .answer = HAL_ENOMEM}, HAL_ENOMEM, ""},
+      {{.step = "upload A", .answer = HAL_ENOMEM}, HAL_ENOMEM, ""},
+      {{.step = "discover", .answer = HAL_EIO},
+       HAL_EIO,
+       "cannot send OTA discovery request"},
+      {{.hidden = true},
+       HAL_OK,
+       "expected one rp2040/jh-ota-rp2040 OTA device, found 0"},
+      {{.devices = 1},
+       HAL_OK,
+       "expected one rp2040/jh-ota-rp2040 OTA device, found 2"},
+      {{.step = "upload A wrong", .answer = HAL_OK},
+       HAL_OK,
+       "the device did not refuse an upload with a wrong password: HAL_OK"},
+      {{.step = "upload A wrong", .answer = HAL_ESTATE},
+       HAL_OK,
+       "the device did not refuse an upload with a wrong password: "
+       "HAL_ESTATE: device rejected OTA AUTH2"},
+      {{.ignores_ms = 40000},
+       HAL_OK,
+       "the device did not refuse an upload with a wrong password: "
+       "HAL_ETIMEOUT: cannot receive OTA invitation response"},
+      {{.line = {"wrong", "attempts=0", "attempts=1"}},
+       HAL_OK,
+       "an upload with a wrong password changed the OTA state: before="
+       "{'state': -6, 'mode': 0, 'attempts': 0, 'max': 3, "
+       "'program_generation': 0, 'staging_generation': 0, 'kv_count': 1, "
+       "'program_version': '', 'staging_version': ''}, after={'state': -6, "
+       "'mode': 0, 'attempts': 1, 'max': 3, 'program_generation': 0, "
+       "'staging_generation': 0, 'kv_count': 1, 'program_version': '', "
+       "'staging_version': ''}"},
+      {{.line = {"wrong", "staging_version=", "staging_version=hw-A"}},
+       HAL_OK,
+       "an upload with a wrong password changed the OTA state: before="},
+      {{.step = "upload A", .answer = HAL_ESTATE},
+       HAL_OK,
+       "the upload of hw-A failed: HAL_ESTATE: device refused to start the OTA "
+       "update"},
+      {{.line = {"upload A\n", "program_version=hw-A", "program_version=hw-B"}},
+       HAL_OK,
+       "the device did not reach the trial of hw-A: {"},
+      {{.line = {"upload A\n", "program_generation=1001",
+                 "program_generation=1000"}},
+       HAL_OK,
+       "the device did not reach the trial of hw-A: {"},
+      {{.line = {"upload A\n", "mode=2", "mode=0"}},
+       HAL_OK,
+       "the device did not reach the trial of hw-A: {"},
+      {{.gone = "upload A\n"}, HAL_ETIMEOUT, "the device did not answer S"},
+      {{.step = "confirm", .answer = HAL_EIO},
+       HAL_OK,
+       "the device did not confirm the trial: {'status': -4}"},
+      {{.line = {"confirm", "mode=0", "mode=2"}},
+       HAL_OK,
+       "the device did not reach a stable hw-A: {"},
+      {{.step = "upload B", .answer = HAL_EPROTO},
+       HAL_OK,
+       "the upload of hw-B failed: HAL_EPROTO: "},
+      {{.step = "upload A trial", .answer = HAL_OK},
+       HAL_OK,
+       "the device did not refuse an upload during the trial: HAL_OK"},
+      {{.step = "upload A trial", .answer = HAL_EAUTH},
+       HAL_OK,
+       "the device did not refuse an upload during the trial: HAL_EAUTH: "},
+      {{.line = {"trial", "staging_generation=1001", "staging_generation=1"}},
+       HAL_OK,
+       "an upload during the trial changed the OTA state: before="},
+      {{.gone = "restart"},
+       HAL_ETIMEOUT,
+       "the port did not come back after a restart"},
+      {{.sticky = true}, HAL_OK, "automatic rollback failed: {"},
+      {{.line = {"restart\nrestart\nrestart", "staging_version=hw-B",
+                 "staging_version=hw-A"}},
+       HAL_OK,
+       "automatic rollback failed: {"},
+      {{.line = {"restart\nrestart\nrestart", "kv_count=6", "kv_count=1"}},
+       HAL_OK,
+       "automatic rollback failed: {"},
+      {{.line = {"restart", "format=0", "format=1"}},
+       HAL_OK,
+       "LittleFS was formatted after a restart: {"},
+  };
+  static const ota_case_t coexistence[] = {
+      {{.line = {NULL, "coex=1", "coex=0"}},
+       HAL_OK,
+       "the device did not reach WiFi and a running OTA service: {"},
+      {{.line = {NULL, " coex=1", ""}},
+       HAL_ETIMEOUT,
+       "the device did not answer S"},
+      {{.line = {"wrong", "coex=1", "coex=0"}},
+       HAL_OK,
+       "BLE, WiFi and MQTT stopped: {"},
+      {{.line = {"upload A\n", "observed=1", "observed=0"}},
+       HAL_OK,
+       "the device did not reach the trial of hw-A: {"},
+      {{.line = {"upload A\n", "complete=1", "complete=0"}},
+       HAL_OK,
+       "the device did not reach the trial of hw-A: {"},
+      {{.line = {"upload A\n", "checks=40", "checks=0"}},
+       HAL_OK,
+       "the device did not reach the trial of hw-A: {"},
+      {{.line = {"upload A\n", "errors=0", "errors=1"}},
+       HAL_OK,
+       "the device did not reach the trial of hw-A: {"},
+      {{.line = {"upload A\n", " ota_ble_errors=0", ""}},
+       HAL_OK,
+       "the device did not reach the trial of hw-A: {"},
+  };
+  jh_verify_ota_options_t options = ota_options(false);
+  ota_failure_cases(false, &options, cases, COUNTOF(cases));
+  options.coexistence = true;
+  ota_failure_cases(false, &options, coexistence, COUNTOF(coexistence));
+}
+
+/* The status of the ESP board with image A or B, in a trial or not. */
+#define ESP_BOARD(image)                                                       \
+  "{'image': '" image "', 'ip': '192.168.1.5', 'wifi': 1, 'ota': 1, 'mode': "
+#define ESP_A ESP_BOARD("A") "0}"
+#define ESP_A_TRIAL ESP_BOARD("A") "2}"
+#define ESP_B ESP_BOARD("B") "0}"
+#define ESP_B_TRIAL ESP_BOARD("B") "2}"
+
+static void esp_ota_pass_cases(void) {
+  static const char wanted[] =
+      "start_image_a=" ESP_A " "
+      "discovery=1 devices, address=192.168.1.5 slot=4096 bootMode=0 "
+      "wrong_password=HAL_EAUTH: what the board did "
+      "abort_closes_at_once=stopped after 0 bytes, idle after 40 ms "
+      "replayed_auth=HAL_EAUTH: what the board did "
+      "foreign_source_auth=HAL_ETIMEOUT: what the board did "
+      "auth_downgrade=HAL_EAUTH: what the board did "
+      "filesystem_command=HAL_ESTATE: what the board did "
+      "oversized=HAL_ESTATE: what the board did "
+      "md5_mismatch=HAL_EPROTO: what the board did "
+      "not_an_application=HAL_EPROTO: what the board did "
+      "interrupted=stopped after 1500 bytes, idle after 40 ms "
+      "faults_keep_image_a=" ESP_A " "
+      "upload_b=HAL_OK trial_b=" ESP_B_TRIAL " "
+      "trial_refuses_upload=HAL_ESTATE: device refused to start the OTA update "
+      "rollback_to_a=" ESP_A " "
+      "upload_b_again=HAL_OK confirm_b=HAL_OK, then " ESP_B " "
+      "confirmed_b_persists=" ESP_B " "
+      "upload_a=HAL_OK return_to_a=HAL_OK, then " ESP_A;
+  static const char log[] =
+      "discover\nwrong\nabort\ndiscover\nreplayed\nforeign\nlegacy\nfiles\n"
+      "large\nmd5\njunk\nhalf\ndiscover\nupload B\nupload A trial\nrestart\n"
+      "upload B\nconfirm\nrestart\nupload A\nconfirm\n";
+  const jh_verify_ota_options_t options = ota_options(true);
+  ota_board_t board = ota_ready(true, NULL);
+  expect_ota_pass(&board, &options, wanted, log, "an ESP board");
+
+  board = ota_ready(true, &(ota_fault_t){.ignores_ms = 12000});
+  expect_ota_pass(&board, &options, wanted, log, "a busy ESP board");
+
+  board = ota_ready(true, &(ota_fault_t){.stall = "upload B", .stalls = 3});
+  expect_ota_pass(&board, &options, wanted, log,
+                  "an ESP board that takes no command for a while");
+
+  /* The network may report the refused image as a lost connection. */
+  board = ota_ready(true, &(ota_fault_t){.step = "junk", .answer = HAL_EIO});
+  expect_ota_pass(&board, &options, NULL, log, "an ESP board that resets");
+}
+
+static void esp_ota_failure_cases(void) {
+  static const ota_case_t cases[] = {
+      {{.mute = ""}, HAL_ETIMEOUT, "the device did not answer S"},
+      {{.line = {NULL, "image=A", "image=B"}},
+       HAL_OK,
+       "the device did not reach image A: " ESP_B},
+      {{.line = {NULL, "mode=0", "mode=2"}},
+       HAL_OK,
+       "start_image_a: " ESP_A_TRIAL "; faults_keep_image_a: "},
+      {{.devices = 1}, HAL_OK, "discovery: 2 devices, "},
+      {{.step = "wrong", .answer = HAL_ETIMEOUT},
+       HAL_OK,
+       "wrong_password: HAL_ETIMEOUT: what the board did"},
+      {{.step = "wrong", .answer = HAL_OK},
+       HAL_OK,
+       "wrong_password: accepted; "},
+      {{.step = "replayed", .answer = HAL_ESTATE},
+       HAL_OK,
+       "replayed_auth: HAL_ESTATE: what the board did"},
+      {{.step = "foreign", .answer = HAL_EAUTH},
+       HAL_OK,
+       "foreign_source_auth: HAL_EAUTH: what the board did"},
+      {{.step = "legacy", .answer = HAL_EPROTO},
+       HAL_OK,
+       "auth_downgrade: HAL_EPROTO: what the board did"},
+      {{.step = "files", .answer = HAL_EAUTH},
+       HAL_OK,
+       "filesystem_command: HAL_EAUTH: what the board did"},
+      {{.step = "large", .answer = HAL_ETIMEOUT},
+       HAL_OK,
+       "oversized: HAL_ETIMEOUT: what the board did"},
+      {{.step = "md5", .answer = HAL_ETIMEOUT},
+       HAL_OK,
+       "md5_mismatch: HAL_ETIMEOUT: what the board did"},
+      {{.step = "junk", .answer = HAL_ETIMEOUT},
+       HAL_OK,
+       "not_an_application: HAL_ETIMEOUT: what the board did"},
+      {{.step = "junk", .answer = HAL_ENOMEM}, HAL_ENOMEM, ""},
+      /* A malformed acknowledgement does not refuse the image. */
+      {{.open = true},
+       HAL_OK,
+       "not_an_application: HAL_EPROTO: what the board did"},
+      {{.line = {"half", "mode=0", "mode=2"}},
+       HAL_OK,
+       "faults_keep_image_a: " ESP_A_TRIAL},
+      {{.step = "half", .answer = HAL_EPROTO},
+       HAL_OK,
+       "interrupted: HAL_EPROTO: what the board did"},
+      /* The board gives up only after its receive timeout. */
+      {{.busy_ms = 5000},
+       HAL_OK,
+       "abort_closes_at_once: stopped after 0 bytes, idle after 5040 ms; "
+       "interrupted: stopped after 1500 bytes, idle after 5040 ms"},
+      {{.busy_ms = 60000},
+       HAL_OK,
+       "abort_closes_at_once: stopped after 0 bytes, never idle; "
+       "replayed_auth: HAL_ETIMEOUT: no invitation response"},
+      {{.step = "upload B", .answer = HAL_EIO},
+       HAL_OK,
+       "upload_b: HAL_EIO: device refused to start the OTA update"},
+      {{.line = {"upload B", "mode=2", "mode=0"}}, HAL_OK, "trial_b: " ESP_B},
+      {{.step = "upload A trial", .answer = HAL_EAUTH},
+       HAL_OK,
+       "trial_refuses_upload: HAL_EAUTH: device refused to start the OTA "
+       "update"},
+      {{.sticky = true},
+       HAL_OK,
+       "the device did not reach image A: " ESP_B_TRIAL},
+      {{.step = "confirm", .answer = HAL_ESTATE},
+       HAL_OK,
+       "confirm_b: HAL_ESTATE, then " ESP_B_TRIAL},
+      {{.line = {"confirm", "mode=0", "mode=2"}},
+       HAL_OK,
+       "confirm_b: HAL_OK, then " ESP_B_TRIAL},
+      {{.gone = "restart"}, HAL_ETIMEOUT, "the device did not answer R"},
+      /* A failed check stays the verdict when the board then goes away. */
+      {{.step = "files", .answer = HAL_EAUTH, .mute = "large"},
+       HAL_OK,
+       "filesystem_command: HAL_EAUTH: what the board did; the device did not "
+       "answer S"},
+  };
+  const jh_verify_ota_options_t options = ota_options(true);
+  ota_failure_cases(true, &options, cases, COUNTOF(cases));
+
+  /* Without the device the run ends: no exchange starts, and the checks that
+   * are left have no outcome to describe. */
+  ota_board_t board = ota_ready(true, &(ota_fault_t){.hidden = true});
+  jh_verify_result_t result;
+  expect_failure(ota_run(&board, &options, &result), &result, HAL_OK,
+                 "discovery: 0 devices, address= slot=0 bootMode=0",
+                 "an ESP board that no discovery finds");
+  expect_text(board.log, "discover\n", "nothing after a failed discovery");
+}
+
+/* A run without memory ends without a verdict, whichever allocation fails. */
+static void ota_memory_cases(bool esp, size_t step) {
+  const jh_verify_ota_options_t options = ota_options(esp);
+  size_t refused = 0;
+  for (size_t at = 1;; at += step) {
+    ota_board_t board = ota_ready(esp, NULL);
+    jh_verify_result_t result;
+    allocations = 0;
+    refuse_at = at;
+    const hal_status_t status = ota_run(&board, &options, &result);
+    refuse_at = 0;
+    const bool reached = allocations >= at;
+    expect(status == (reached ? HAL_ENOMEM : HAL_OK),
+           esp ? "an ESP run without memory" : "an RP run without memory");
+    jh_verify_result_destroy(&result);
+    if (!reached)
+      break;
+    ++refused;
+  }
+  expect(refused > 20, "an OTA run allocates");
+}
+
+static void ota_password_cases(void) {
+  static const struct {
+    const char *header, *password; /* NULL for a header without one. */
+  } cases[] = {
+      {"#pragma once\n#define JH_OTA_TEST_SSID \"net\"\n"
+       "#define JH_OTA_TEST_PASSWORD \"ota secret\"\n#define X 1\n",
+       "ota secret"},
+      {"\t# define\tJH_OTA_TEST_PASSWORD \t\"a\\\"b\\\\c\"  \r\nint a;",
+       "a\"b\\c"},
+      {"#define JH_OTA_TEST_PASSWORD \"last\"", "last"},
+      {"//#define JH_OTA_TEST_PASSWORD \"old\"\n"
+       "#define JH_OTA_TEST_PASSWORD \"new\"\n",
+       "new"},
+      {"#define JH_OTA_TEST_PASSWORD \"\"\n", NULL},
+      {"#define JH_OTA_TEST_PASSWORD \"a\\x41\"\n", NULL},
+      {"#define JH_OTA_TEST_PASSWORD \"a\n\"\n", NULL},
+      {"#define JH_OTA_TEST_PASSWORD \"a\" \"b\"\n", NULL},
+      {"#define JH_OTA_TEST_WIFI_PASSWORD \"net\"\n", NULL},
+      {"", NULL},
+  };
+  jb_string_t out = {0};
+  if (!expect(jb_string_init(&out, jb_heap_allocator()) == HAL_OK,
+              "room for a password"))
+    return;
+  for (size_t i = 0; i < COUNTOF(cases); ++i) {
+    const char *wanted = cases[i].password;
+    bool found = false;
+    expect(jh_verify_ota_password(jh_span(cases[i].header), &out, &found) ==
+                   HAL_OK &&
+               found == (wanted != NULL),
+           cases[i].header);
+    expect_text(jb_string_data(&out), wanted != NULL ? wanted : "",
+                "the password of a header");
+  }
+  jb_string_destroy(&out);
+}
+
 int main(void) {
   read_line_cases();
   echo_cases();
@@ -2054,5 +4187,19 @@ int main(void) {
   phase2_cases();
   phase1_replay_cases();
   phase1_live_cases();
+  lora_pair_cases();
+  lora_command_cases();
+  pad_pass_cases();
+  pad_failure_cases();
+  pad_timeout_cases();
+  pad_long_line_case();
+  pad_resume_cases();
+  ota_password_cases();
+  rp_ota_pass_cases();
+  rp_ota_failure_cases();
+  esp_ota_pass_cases();
+  esp_ota_failure_cases();
+  ota_memory_cases(false, 1);
+  ota_memory_cases(true, 1);
   return expect_exit_status();
 }

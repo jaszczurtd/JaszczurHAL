@@ -10,6 +10,7 @@
 #include "../src/main.c"
 #undef main
 #undef wmain
+#include "gamepad_snapshot.h"
 #include "jh_bootsel.h"
 #include "jh_esp_build.h"
 #include "jh_ide_vscode.h"
@@ -19,6 +20,7 @@
 #include "jh_ota_upload.h"
 #include "jh_process_support.h"
 #include "jh_project_config.h"
+#include "jh_verify.h"
 #include <jb/filesystem.h>
 
 static enum {
@@ -1421,6 +1423,208 @@ static void check_cross_volume(const char *root, const char *work) {
 #undef SCHEMA_BASE
 }
 
+/* The Bluetooth gamepad probe before its stability interval, which reports
+ * every ten connected minutes. */
+static gamepad_state_t gamepad;
+static uint32_t gamepad_now;
+/* A directory that appears once the port is open. */
+static const char *gamepad_blocker;
+
+static hal_status_t gamepad_read(void *context, void *data, size_t size,
+                                 uint32_t timeout_ms, size_t *count) {
+  static char line[2560];
+  static size_t at;
+  (void)context;
+  *count = 0;
+  if (timeout_ms == 0)
+    return HAL_EAGAIN;
+  if (line[at] == '\0') {
+    at = 0;
+    gamepad_now += 1000;
+    gamepad.connected_ms += 10 * 60 * 1000;
+    ++gamepad.reports;
+    if (!gamepad_snapshot(line, sizeof line - 1, &gamepad))
+      return HAL_EIO;
+    memcpy(line + strlen(line), "\n", 2);
+  }
+  *count = strlen(line + at) < size ? strlen(line + at) : size;
+  memcpy(data, line + at, *count);
+  at += *count;
+  return HAL_OK;
+}
+
+static hal_status_t gamepad_write(void *context, const void *data, size_t size,
+                                  uint32_t timeout_ms, size_t *count) {
+  (void)context;
+  (void)data;
+  (void)size;
+  (void)timeout_ms;
+  *count = 0;
+  return HAL_EIO;
+}
+
+static hal_status_t gamepad_lines(void *context, bool dtr, bool rts) {
+  (void)context;
+  (void)dtr;
+  (void)rts;
+  return HAL_OK;
+}
+
+static uint32_t gamepad_clock(void *context) {
+  (void)context;
+  return gamepad_now;
+}
+
+static void gamepad_sleep(void *context, uint32_t ms) {
+  (void)context;
+  gamepad_now += ms;
+}
+
+hal_status_t jh_test_verify_open(jh_verify_session_t *session,
+                                 const char *device, uint32_t baud, bool raise,
+                                 uint32_t wait_ms) {
+  static const jh_verify_io_t io = {.read = gamepad_read,
+                                    .write = gamepad_write,
+                                    .set_lines = gamepad_lines,
+                                    .clock_ms = gamepad_clock,
+                                    .sleep_ms = gamepad_sleep};
+  if (strstr(device, "COM7") == NULL || baud != 115200 || !raise ||
+      wait_ms != 0)
+    return HAL_EINVAL;
+  if (gamepad_blocker != NULL && jb_fs_mkdir(gamepad_blocker, true) != HAL_OK)
+    return HAL_EIO;
+  gamepad = (gamepad_state_t){.linked = gamepad.linked,
+                              .seen = 0x0FFF,
+                              .connections = 7,
+                              .disconnections = 6,
+                              .releases = 1,
+                              .authorized = 1};
+  jh_verify_attach(session, &io);
+  return HAL_OK;
+}
+
+/* Run fixture verify bluetooth_gamepad --resume-stability with a pad that is
+ * connected or not; the exit code is the one of jh. */
+static int verify_gamepad(jh_cli_t *ctx, const char *root, const char *output,
+                          bool connected) {
+  const char *args[] = {"jh",
+                        "fixture",
+                        "verify",
+                        "bluetooth_gamepad",
+                        "--root",
+                        root,
+                        "--port",
+                        "COM7",
+                        "--output",
+                        output,
+                        "--resume-stability"};
+  gamepad.linked = connected;
+  const int code = cli_dispatch(ctx, COUNTOF(args), args);
+  return ctx->failure.status != HAL_OK ? ctx->failure.exit_code : code;
+}
+
+static void expect_file(const char *path, const char *part, const char *what) {
+  jb_file_data_t file = {0};
+  const bool found =
+      jb_file_read(path, 1024 * 1024, &file) == HAL_OK &&
+      jh_verify_search((jb_json_span_t){(const char *)file.data, file.length},
+                       part, NULL);
+  expect(found, what);
+  if (!found)
+    fprintf(stderr, "%s holds:\n%.*s\n", path, (int)file.length,
+            file.data != NULL ? (const char *)file.data : "");
+  jb_file_release(&file);
+}
+
+static bool redirect_stdout(const char *path) {
+#ifdef _WIN32
+  FILE *file = NULL;
+  return freopen_s(&file, path, "wb", stdout) == 0;
+#else
+  return freopen(path, "wb", stdout) != NULL;
+#endif
+}
+
+/* The report of a run goes to --output only when it passes, and a file that
+ * cannot be written any more is an error. Runs last: stdout becomes a file,
+ * closed before it is read because Windows opens it for the writer alone. */
+static void check_gamepad_report(const char *root, const char *directory) {
+  jb_string_t output = {0}, text = {0};
+  if (jb_fs_mkdir(directory, true) != HAL_OK ||
+      jb_string_init(&output, jb_heap_allocator()) != HAL_OK ||
+      jb_string_init(&text, jb_heap_allocator()) != HAL_OK ||
+      !join_path(directory, "report.json", &output) ||
+      !join_path(directory, "report.txt", &text) ||
+      !write_text(jb_string_data(&output), "earlier")) {
+    expect(false, "gamepad report fixture");
+    goto done;
+  }
+  const char *path = jb_string_data(&output);
+  jh_cli_t ctx = {.json = true};
+  expect(verify_gamepad(&ctx, root, path, false) == 1, "a pad that is away");
+  expect_file(path, "earlier", "a failed run keeps the earlier report");
+  cli_destroy(&ctx);
+  ctx = (jh_cli_t){.json = true};
+  expect(verify_gamepad(&ctx, root, path, true) == 0 &&
+             strstr(jb_string_data(&ctx.result),
+                    "\"timings\":{\"preStabilityConnectedMs\":600000,"
+                    "\"resumeScenarioMs\":4000,\"stabilityMs\":1800000}},"
+                    "\"firmware\":{") != NULL,
+         "the JSON result of a gamepad run");
+  cli_destroy(&ctx);
+  expect_file(path,
+              "{\n  \"capture\": \"zero2_android_dinput.json\",\n"
+              "  \"counters\": {\n    \"acceptedIncomingConnections\": 6,\n",
+              "the sorted report of a gamepad run");
+  expect_file(
+      path,
+      "    \"linkKeys\": {\n      \"allocationFailures\": 0,\n"
+      "      \"capacity\": 1,\n      \"current\": 1,\n"
+      "      \"highWater\": 1\n    }\n  },\n  \"result\": \"pass\",\n"
+      "  \"scenario\": {\n    \"hostVerifierResumed\": true,\n"
+      "    \"powerCycleReconnect\": true,\n    \"reconnectCycles\": 5,\n"
+      "    \"releaseActiveInputOnDisconnect\": true,\n"
+      "    \"stabilityRequiredMs\": 1800000,\n    \"timings\": {\n"
+      "      \"preStabilityConnectedMs\": 600000,\n"
+      "      \"resumeScenarioMs\": 4000,\n"
+      "      \"stabilityMs\": 1800000\n    }\n  },\n"
+      "  \"schemaVersion\": 1\n}\n",
+      "the nested objects of a saved gamepad report");
+  ctx = (jh_cli_t){.json = true};
+  gamepad_blocker = path;
+  expect(jb_fs_remove(path, false) == HAL_OK &&
+             verify_gamepad(&ctx, root, path, true) == 3 &&
+             strstr(failure_message(&ctx.failure), "cannot write") != NULL,
+         "a gamepad report that cannot be written after the run");
+  cli_destroy(&ctx);
+  gamepad_blocker = NULL;
+  ctx = (jh_cli_t){0};
+  expect(jb_fs_remove(path, false) == HAL_OK &&
+             redirect_stdout(jb_string_data(&text)) &&
+             verify_gamepad(&ctx, root, path, true) == 0 && fclose(stdout) == 0,
+         "a gamepad run with text output");
+  expect_file(jb_string_data(&text),
+              "bluetooth_gamepad: pass\n  schemaVersion: 1\n"
+              "  capture: zero2_android_dinput.json\n  scenario:\n"
+              "    hostVerifierResumed: true\n    powerCycleReconnect: true\n"
+              "    releaseActiveInputOnDisconnect: true\n"
+              "    reconnectCycles: 5\n    stabilityRequiredMs: 1800000\n"
+              "    timings:\n      preStabilityConnectedMs: 600000\n"
+              "      resumeScenarioMs: 4000\n      stabilityMs: 1800000\n"
+              "  firmware:\n    btstack: 1.6.2\n",
+              "the nested values of a gamepad run as text");
+  expect_file(jb_string_data(&text),
+              "  resources:\n    hciConnections:\n      current: 1\n"
+              "      highWater: 1\n      capacity: 1\n"
+              "      allocationFailures: 0\n    l2capServices:\n"
+              "      current: 2\n",
+              "objects of one group as text");
+  cli_destroy(&ctx);
+done:
+  jb_string_destroy(&text);
+  jb_string_destroy(&output);
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strstr(argv[1], "custom-flash.py"))
     return argc >= 7 && !strcmp(argv[2], "flash") &&
@@ -1596,6 +1800,11 @@ int main(int argc, char **argv) {
     expect(false, "allocate editor serial fixture path");
   jb_string_destroy(&editor);
   check_cross_volume(argv[1], argv[2]);
+  if (join_path(argv[2], "cli-failures gamepad", &output)) {
+    check_gamepad_report(argv[1], jb_string_data(&output));
+    (void)jb_fs_remove(jb_string_data(&output), true);
+  } else
+    expect(false, "allocate gamepad report path");
 done:
   jb_string_destroy(&dependency);
   jb_string_destroy(&output);

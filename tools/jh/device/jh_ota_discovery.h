@@ -23,6 +23,7 @@ typedef struct {
   uint32_t timeout_ms;
   uint16_t port;
   uint16_t listen_port; /* Zero requests an ephemeral port. */
+  bool first;           /* Return as soon as one device answers. */
   bool (*canceled)(void *);
   void *user;
 } jh_ota_discovery_options_t;

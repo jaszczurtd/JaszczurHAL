@@ -4,7 +4,7 @@
 #include "hal/network/ota/jh_ota_image.h"
 #include "hal/network/ota/jh_ota_protocol.h"
 #include "hal/security/hal_crypto.h"
-#include "jh_ota_upload.h"
+#include "jh_verify_ota.h"
 
 #include <ctype.h>
 #include <jb/array.h>
@@ -39,7 +39,10 @@ enum behavior {
   UPDATE_REFUSED,
   BAD_ACK,
   BAD_FINAL,
-  CANCEL
+  CANCEL,
+  FORCED_PROOF,  /* The proof of the exchange, which must be refused. */
+  FOREIGN_PROOF, /* A valid proof from another port, which gets no answer. */
+  EARLY_END      /* The host ends the stream before the whole image. */
 };
 
 typedef struct {
@@ -77,6 +80,9 @@ typedef struct {
   size_t reported;
   unsigned phase;
   enum behavior behavior;
+  /* What the host announces and sends, or NULL for a plain upload. */
+  const jh_verify_ota_exchange_t *exchange;
+  uint16_t invited;     /* The port the invitation came from. */
   const reply_t *reply; /* Sent by BAD_INVITATION, BAD_CONTROL and BAD_ACK. */
 } responder_t;
 
@@ -124,19 +130,33 @@ static bool connect_to_listener(responder_t *server) {
                 "device can connect to the advertised callback port");
 }
 
+/* The announcement of a plain upload, or the one the exchange asks for. */
+static bool is_announced(const responder_t *server) {
+  const jh_ota_invitation_t *invitation = &server->invitation;
+  const jh_verify_ota_exchange_t *exchange = server->exchange;
+  char md5[JH_OTA_MD5_HEX_BUFFER_SIZE];
+  if (!hal_md5_hex(server->expected, server->size, md5, sizeof md5))
+    return false;
+  if (exchange == NULL)
+    return invitation->command == 0u &&
+           invitation->image_size == server->size &&
+           strcmp(md5, invitation->image_md5) == 0;
+  return invitation->command == exchange->command &&
+         invitation->image_size ==
+             (exchange->size != 0u ? exchange->size : server->size) &&
+         strcmp(exchange->md5 != NULL ? exchange->md5 : md5,
+                invitation->image_md5) == 0;
+}
+
 static bool handle_invitation(responder_t *server, const uint8_t *request,
                               size_t length) {
-  char md5[JH_OTA_MD5_HEX_BUFFER_SIZE];
-  if (!expect(
-          jh_ota_parse_invitation(request, length, &server->invitation) ==
-                  HAL_OK &&
-              server->invitation.command == 0u &&
-              server->invitation.image_size == server->size &&
-              hal_md5_hex(server->expected, server->size, md5, sizeof md5) &&
-              strcmp(md5, server->invitation.image_md5) == 0,
-          "advertise command 0 and the exact image size and MD5"))
+  if (!expect(jh_ota_parse_invitation(request, length, &server->invitation) ==
+                      HAL_OK &&
+                  is_announced(server),
+              "advertise the command, the image size and its MD5"))
     return false;
   server->phase = 1u;
+  server->invited = server->client.port;
   switch (server->behavior) {
   case LEGACY_AUTH:
     return send_udp(server, server->control, "AUTH 123456");
@@ -174,6 +194,11 @@ static bool handle_invitation(responder_t *server, const uint8_t *request,
 
 static bool handle_proof(responder_t *server, const uint8_t *request,
                          size_t length) {
+  if (server->behavior == FORCED_PROOF)
+    return expect(length == strlen(server->exchange->proof) &&
+                      memcmp(request, server->exchange->proof, length) == 0,
+                  "send the proof of the exchange unchanged") &&
+           send_udp(server, server->control, "Authentication Failed");
   jh_ota_auth_response_t proof = {0};
   if (!expect(jh_ota_parse_auth_response(request, length, &proof) == HAL_OK,
               "send an AUTH2 response in the device format"))
@@ -182,7 +207,8 @@ static bool handle_proof(responder_t *server, const uint8_t *request,
   char transcript[JH_OTA_AUTH_TRANSCRIPT_BUFFER_SIZE];
   char expected[JH_OTA_AUTH_TAG_HEX_BUFFER_SIZE];
   const int count = snprintf(
-      transcript, sizeof transcript, "JHOTA-AUTH-2:0:%u:%lu:%s:%s:%s",
+      transcript, sizeof transcript, "JHOTA-AUTH-2:%u:%u:%lu:%s:%s:%s",
+      (unsigned)server->invitation.command,
       (unsigned)server->invitation.tcp_port,
       (unsigned long)server->invitation.image_size,
       server->invitation.image_md5, normalized_nonce, proof.client_nonce);
@@ -200,6 +226,14 @@ static bool handle_proof(responder_t *server, const uint8_t *request,
     return false;
   if (!valid)
     return send_udp(server, server->control, "Authentication Failed");
+  if (!expect((server->client.port != server->invited) ==
+                  (server->behavior == FOREIGN_PROOF),
+              "the port the proof comes from"))
+    return false;
+  if (server->behavior == FOREIGN_PROOF) {
+    server->phase = 3u;
+    return true;
+  }
   if (server->behavior == UPDATE_REFUSED)
     return send_udp(server, server->control, "ERR: Update Begin");
   /* A lax parser would read these as "OK" or as a rejection (HAL_EAUTH). */
@@ -291,29 +325,38 @@ static uint16_t bind_responder(hal_udp_socket_t socket, uint8_t host) {
   return 0u;
 }
 
+/* Open the device and point options at it. */
+static bool start_responder(responder_t *server,
+                            jh_ota_upload_options_t *options) {
+  const bool other = server->behavior == WRONG_PEER;
+  if (!expect(hal_udp_socket_open_ex(&server->control) == HAL_OK,
+              "open the simulated device"))
+    return false;
+  options->host = other ? "127.0.0.2" : "127.0.0.1";
+  options->port = bind_responder(server->control, other ? 2 : 1);
+  options->user = server;
+  options->canceled = drive_device;
+#if defined(__APPLE__)
+  /* macOS configures only 127.0.0.1 on the loopback interface. */
+  if (other && options->port == 0) {
+    fprintf(stderr, "SKIP: 127.0.0.2 is not available for the TCP peer case\n");
+    hal_udp_socket_close(server->control);
+    return false;
+  }
+#endif
+  (void)expect(options->port != 0, "bind the simulated device");
+  return true;
+}
+
 static void exercise_reply(jh_ota_upload_options_t options,
                            const unsigned char *image, size_t length,
                            enum behavior behavior, const reply_t *reply,
                            hal_status_t expected_status) {
   responder_t server = {
       .expected = image, .size = length, .behavior = behavior, .reply = reply};
-  if (!expect(hal_udp_socket_open_ex(&server.control) == HAL_OK,
-              "open the simulated device"))
+  if (!start_responder(&server, &options))
     return;
-  if (behavior == WRONG_PEER)
-    options.host = "127.0.0.2";
-  options.port = bind_responder(server.control, behavior == WRONG_PEER ? 2 : 1);
-#if defined(__APPLE__)
-  /* macOS configures only 127.0.0.1 on the loopback interface. */
-  if (behavior == WRONG_PEER && options.port == 0) {
-    fprintf(stderr, "SKIP: 127.0.0.2 is not available for the TCP peer case\n");
-    hal_udp_socket_close(server.control);
-    return;
-  }
-#endif
-  if (expect(options.port != 0, "bind the simulated device")) {
-    options.user = &server;
-    options.canceled = drive_device;
+  if (options.port != 0) {
     options.progress = record_progress;
     jh_ota_upload_result_t result = {0};
     const char *operation = NULL;
@@ -322,6 +365,7 @@ static void exercise_reply(jh_ota_upload_options_t options,
       fprintf(stderr, "case %d: %s (%d, wanted %d)\n", (int)behavior, operation,
               (int)status, (int)expected_status);
     (void)expect(status == expected_status, "OTA session result");
+    (void)expect(!result.unanswered, "tell a device that answers");
     if (expected_status == HAL_OK)
       (void)expect(result.bytes == length &&
                        strcmp(result.address, "127.0.0.1") == 0 &&
@@ -352,6 +396,110 @@ static void exercise(jh_ota_upload_options_t options,
                      const unsigned char *image, size_t length,
                      enum behavior behavior, hal_status_t expected_status) {
   exercise_reply(options, image, length, behavior, NULL, expected_status);
+}
+
+/* An exchange that departs from the protocol, with the step it must end at. */
+static void exercise_exchange(jh_verify_ota_exchange_t exchange,
+                              enum behavior behavior, hal_status_t wanted,
+                              jh_verify_ota_step_t step,
+                              const char *description) {
+  responder_t server = {.expected = exchange.image,
+                        .size = exchange.length,
+                        .behavior = behavior,
+                        .exchange = &exchange};
+  if (!start_responder(&server, &exchange.options))
+    return;
+  if (exchange.options.port != 0) {
+    jh_verify_ota_outcome_t outcome;
+    const hal_status_t status = jh_verify_ota_exchange(&exchange, &outcome);
+    if (status != wanted || outcome.step != step)
+      fprintf(stderr, "%s: %s (%d, wanted %d) at step %d, wanted %d\n",
+              description, outcome.operation, (int)status, (int)wanted,
+              (int)outcome.step, (int)step);
+    (void)expect(status == wanted && outcome.step == step, description);
+    (void)expect(outcome.acknowledged == server.acknowledged &&
+                     outcome.closed == (behavior == AUTH2_OK),
+                 "the bytes and the end of the stream of an exchange");
+    if (step < JH_VERIFY_OTA_PROVE)
+      (void)expect(outcome.proof[0] == '\0', "no proof without a challenge");
+    else
+      (void)expect(exchange.proof != NULL
+                       ? strcmp(outcome.proof, exchange.proof) == 0
+                       : strncmp(outcome.proof, "201 ", 4) == 0,
+                   "the proof of an exchange");
+  }
+  if (behavior == EARLY_END && server.connection) {
+    uint8_t byte = 0u;
+    size_t count = 1u;
+    (void)expect(server.acknowledged == exchange.bytes &&
+                     hal_tcp_socket_recv_ex(server.connection, &byte, 1u, 1000u,
+                                            &count) == HAL_OK &&
+                     count == 0u,
+                 "the host ends the stream after the last byte it wants");
+  }
+  if (server.connection)
+    hal_tcp_socket_close(server.connection);
+  hal_udp_socket_close(server.control);
+}
+
+static void exchange_cases(const unsigned char *image, size_t length) {
+  const jh_verify_ota_exchange_t plain = {
+      .options = {.password = password, .timeout_ms = 2500u},
+      .image = image,
+      .length = length,
+      .bytes = length};
+  exercise_exchange(plain, AUTH2_OK, HAL_OK, JH_VERIFY_OTA_CONFIRM,
+                    "an exchange without a departure");
+  exercise_exchange(plain, LEGACY_AUTH, HAL_EAUTH, JH_VERIFY_OTA_INVITE,
+                    "a refused invitation");
+  exercise_exchange(plain, WRONG_PEER, HAL_EAUTH, JH_VERIFY_OTA_CONNECT,
+                    "a connection from another address");
+  jh_verify_ota_exchange_t exchange = plain;
+  exchange.command = 100u;
+  exercise_exchange(exchange, UPDATE_REFUSED, HAL_ESTATE, JH_VERIFY_OTA_PROVE,
+                    "the announcement of a file system");
+  exchange = plain;
+  exchange.size = 1u << 24u;
+  exercise_exchange(exchange, UPDATE_REFUSED, HAL_ESTATE, JH_VERIFY_OTA_PROVE,
+                    "the announcement of a larger image");
+  exchange = plain;
+  exchange.md5 = "00000000000000000000000000000000";
+  exercise_exchange(exchange, BAD_FINAL, HAL_EPROTO, JH_VERIFY_OTA_CONFIRM,
+                    "the announcement of another MD5");
+  exchange = plain;
+  exchange.proof = "200 0123456789abcdef0123456789abcdef "
+                   "0123456789abcdef0123456789abcdef\n";
+  exercise_exchange(exchange, FORCED_PROOF, HAL_EAUTH, JH_VERIFY_OTA_PROVE,
+                    "a proof of the caller");
+  exchange = plain;
+  exchange.bytes = 0u;
+  exercise_exchange(exchange, EARLY_END, HAL_OK, JH_VERIFY_OTA_TRANSFER,
+                    "an end before the first byte");
+  exchange.bytes = 1024u;
+  exercise_exchange(exchange, EARLY_END, HAL_OK, JH_VERIFY_OTA_TRANSFER,
+                    "an end inside the image");
+  exchange = plain;
+  exchange.foreign = true;
+  exchange.options.timeout_ms = 300u;
+  exercise_exchange(exchange, FOREIGN_PROOF, HAL_ETIMEOUT, JH_VERIFY_OTA_PROVE,
+                    "a proof from another port");
+}
+
+/* The device ignores the invitation: only then the upload says so. */
+static void exercise_unanswered(jh_ota_upload_options_t options) {
+  hal_udp_socket_t silent = NULL;
+  const char *operation = NULL;
+  jh_ota_upload_result_t result = {0};
+  if (!expect(hal_udp_socket_open_ex(&silent) == HAL_OK, "open a silent port"))
+    return;
+  options.port = bind_responder(silent, 1);
+  options.timeout_ms = 200u;
+  (void)expect(options.port != 0 &&
+                   jh_ota_upload(&options, &result, &operation) ==
+                       HAL_ETIMEOUT &&
+                   result.unanswered,
+               "report an ignored invitation");
+  hal_udp_socket_close(silent);
 }
 
 static bool cancel_after_image_check(void *user) {
@@ -429,6 +577,8 @@ int main(int argc, char **argv) {
                "restore the valid ESP image");
   options.sha256 = digest;
   exercise(options, image, sizeof image, AUTH2_OK, HAL_OK);
+  exchange_cases(image, sizeof image);
+  exercise_unanswered(options);
   char uppercase[JH_OTA_AUTH_TAG_HEX_BUFFER_SIZE];
   for (size_t i = 0; i < sizeof uppercase; ++i)
     uppercase[i] = (char)toupper((unsigned char)digest[i]);

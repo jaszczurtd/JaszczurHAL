@@ -1,8 +1,8 @@
 cmake_minimum_required(VERSION 3.22)
 # Check declarations and stored reports on the host. This test never
 # connects to a device or executes a firmware image.
-if(NOT JH_ROOT OR NOT WORK_DIR OR NOT JH_TEST_PYTHON)
-    message(FATAL_ERROR "JH_ROOT, WORK_DIR and JH_TEST_PYTHON are required")
+if(NOT JH_ROOT OR NOT WORK_DIR)
+    message(FATAL_ERROR "JH_ROOT and WORK_DIR are required")
 endif()
 file(REAL_PATH "${JH_ROOT}" root)
 file(MAKE_DIRECTORY "${WORK_DIR}/cwd")
@@ -38,22 +38,8 @@ foreach(language IN ITEMS en pl)
     endforeach()
 endforeach()
 
-# Validate the private gamepad verifier and sanitized reports without
-# starting a Bluetooth scan or replaying pairing commands.
+# The stored gamepad reports passed and hold no Bluetooth address.
 set(gamepad "${hardware}/bluetooth_gamepad")
-file(READ "${gamepad}/verify_zero2.py" verifier)
-require_fragments(verifier
-    "DISCONNECT_TIMEOUT_S = 60.0" "RECONNECT_CYCLES = 5" "RECONNECT_SETTLE_MS = 3_000"
-    "RECONNECT_TIMEOUT_S = 180.0" "STABILITY_DURATION_MS = 30 * 60 * 1000"
-    [=[probe.command("DISCOVER")]=] [=[probe.command("AUTHORIZE")]=] [=[probe.command("DISCONNECT")]=]
-    [=["--resume-stability"]=] [=["hostVerifierResumed"]=] health_counter [=["gamepad": "unavailable"]=]
-    [=[DEFAULT_RESULT_PATH = Path(__file__).with_name("zero2_pico2w_c6_result.json")]=]
-    [=["descriptorsRejected"]=] [=["droppedSnapshots"]=] [=["reportsRejected"]=])
-contains("${verifier}" "known-pad reconnect in cycle" "gamepad reconnect check")
-foreach(secret IN ITEMS bd_addr_to_str [=["linkKey":]=] [=["deviceAddress":]=])
-    lacks("${verifier}" "${secret}" "gamepad privacy")
-endforeach()
-
 set(pair "[0-9A-Fa-f][0-9A-Fa-f]")
 foreach(version IN ITEMS c5 c6)
     set(path "${gamepad}/zero2_pico2w_${version}_result.json")
@@ -120,24 +106,3 @@ endforeach()
 invoke(0 feature lint --effective --input-root "${hardware}" --root "${root}" --include-hardware-fixtures)
 invoke(0 docs links --root "${root}" --include-hardware-fixtures)
 invoke(0 docs parity --root "${root}" --include-hardware-fixtures)
-
-# Exercise the Python verifiers themselves with a synthetic ESP report and
-# a fake clock/serial stream for the RP verifier deadline tests.
-execute_process(COMMAND "${JH_TEST_PYTHON}" -B "${root}/tests/test_hardware_verifiers.py" "${root}"
-    COMMAND_ERROR_IS_FATAL ANY)
-
-# Only parse options. RP obtains its choices from the native hardware model
-# before parsing --help. Neither verifier opens a port in this mode.
-foreach(family IN ITEMS rp esp32s3)
-    execute_process(COMMAND "${CMAKE_COMMAND}" -E env
-        "JH_EXECUTABLE=${CMAKE_CURRENT_LIST_FILE}" "JH_EXECUTABLE_ROOT=${JH_WORK}"
-        "JH_BOOTSTRAP_CMAKE=${CMAKE_COMMAND}" "${JH_TEST_PYTHON}" -B
-        "${hardware}/${family}_ota/verify_ota.py" --help
-        WORKING_DIRECTORY "${JH_WORK}/cwd" OUTPUT_VARIABLE help COMMAND_ERROR_IS_FATAL ANY)
-    contains("${help}" "--port" "${family} verifier arguments")
-    if(family STREQUAL "rp")
-        foreach(assembly IN ITEMS picow pico2w pico-rm2)
-            contains("${help}" "${assembly}" "RP OTA assembly")
-        endforeach()
-    endif()
-endforeach()

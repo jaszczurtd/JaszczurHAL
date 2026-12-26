@@ -16,6 +16,7 @@ typedef struct {
   jb_json_tree_view_t production_excluded_prefixes;
   size_t minimum;
   bool production;
+  bool optional; /* May have no files, and then no report. */
   jb_vector_t files;
   cpd_report_t report;
 } cpd_scope_t;
@@ -178,9 +179,10 @@ static const char *pmd_path(jh_cli_t *ctx, jh_esp_t *e) {
 }
 
 static bool write_sources(jh_esp_t *e, const char *path,
-                          const jb_vector_t *files) {
+                          const cpd_scope_t *scope) {
+  const jb_vector_t *files = &scope->files;
   jb_string_t text = {0};
-  if (jb_vector_size(files) == 0)
+  if (jb_vector_size(files) == 0 && !scope->optional)
     return ESP_FAIL(e, jh_span("CPD source list would be empty: "),
                     jh_span(path));
   if (!esp_storage(e, jb_string_init(&text, jb_heap_allocator())))
@@ -208,8 +210,13 @@ static bool scan_scope(jh_esp_t *e, cpd_scope_t *scope, const char *pmd,
   const char *report = esp_join(
       e, output, ESP_TEXT(e, jh_span(scope->label), jh_span("_cpd.xml")));
   jb_temp_dir_t *scratch = NULL;
-  if (write_sources(e, files, &scope->files) &&
-      esp_storage(e, jh_process_scratch(&scratch, e->failure))) {
+  if (!write_sources(e, files, scope))
+    return false;
+  if (jb_vector_size(&scope->files) == 0) {
+    const hal_status_t removed = jb_fs_remove(report, false);
+    return esp_storage(e, removed == HAL_ENOENT ? HAL_OK : removed);
+  }
+  if (esp_storage(e, jh_process_scratch(&scratch, e->failure))) {
     const char *staging = esp_join(e, jb_temp_dir_path(scratch), "cpd.xml");
     if (jh_cpd_scan_report(e, pmd, files, staging, scope->language,
                            scope->minimum) &&
@@ -447,7 +454,8 @@ int jh_cli_cpd_gate(jh_cli_t *ctx) {
       {.name = "tests/examples", .label = "tests_examples", .language = "cpp"},
       {.name = "scripts/python",
        .label = "scripts_python",
-       .language = "python"}};
+       .language = "python",
+       .optional = true}};
   jb_json_tree_view_t policy = {0};
   jb_json_tree_t *policy_tree = NULL;
   if (esp_list_init(&e, &e.strings))

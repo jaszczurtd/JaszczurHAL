@@ -18,8 +18,9 @@ cp tests/hardware/rp_ota/ota_test_secrets.example.h \
   tests/hardware/rp_ota/ota_test_secrets.h
 ```
 
-The verifier reads the OTA password from this ignored header. An environment
-variable can override it when needed:
+The verifier reads the OTA password from this ignored header. The environment
+variable `JH_OTA_TEST_PASSWORD`, or the one named by `--password-env`, can
+override it when needed:
 
 ```sh
 export JH_OTA_TEST_PASSWORD='the-value-from-ota_test_secrets.h'
@@ -39,7 +40,7 @@ vscode/entry/jh-vscode build \
 vscode/entry/jh-vscode upload \
   --project tests/hardware/rp_ota --assembly picow \
   --port /dev/serial/by-id/<device>
-python3 tests/hardware/rp_ota/verify_ota.py \
+scripts/jh fixture verify rp_ota --root . \
   --port /dev/serial/by-id/<device> \
   --assembly picow --runtime baremetal
 ```
@@ -70,7 +71,7 @@ vscode/entry/jh-vscode build \
 vscode/entry/jh-vscode upload \
   --project tests/hardware/rp_ota --assembly pico-rm2 \
   --port /dev/serial/by-id/<device>
-python3 tests/hardware/rp_ota/verify_ota.py \
+scripts/jh fixture verify rp_ota --root . \
   --port /dev/serial/by-id/<device> \
   --assembly pico-rm2 --runtime baremetal
 ```
@@ -86,17 +87,23 @@ Each assembly and variant builds into its own directory,
 it for FreeRTOS. The verifier reads the artifacts of the selected assembly and
 runtime from there; `--artifact-dir` points it at another build output.
 
+`--coexistence` is for firmware that keeps BLE, WiFi and MQTT running next to
+OTA and adds `coex`, `ota_transfer_observed`, `ota_transfer_complete`,
+`ota_ble_checks` and `ota_ble_errors` to its status line. The verifier then
+also requires that BLE advertising went on during both transfers. The firmware
+of this fixture does not report these fields.
+
 Pico W and Pico 2 W may remain connected together. Their OTA hostnames are
 `jh-ota-rp2040` and `jh-ota-rp2350-arm`, so discovery never guesses between
 them. Pico W and Pico+PIM730 share the RP2040 hostname; when both are powered,
-pass the selected device's IP to `--broadcast`. The CDC status response
+pass the selected device's IP to `--host`. The CDC status response
 includes and the verifier checks the assembly name, current IPv4 address,
 target, runtime and OTA boot state, plus the live `clk_sys`, requested and
 effective gSPI rates, 16.8 divider, selected PIO timing program, KV boot count
-and LittleFS mount/format state. The verifier discovers and uploads with
-`jh ota discover` and `jh ota upload`, the client used by VS Code. It saves
-the signed A/B containers in the artifact directory and leaves the device in
-stable image A after proving rollback from image B.
+and LittleFS mount/format state. The verifier discovers and uploads with the
+OTA client of `jh ota discover` and `jh ota upload`, which VS Code also uses.
+It saves the signed A/B containers in the artifact directory and leaves the
+device in stable image A after proving rollback from image B.
 
 `hal_ota_begin()` also publishes the configured hostname through mDNS. While
 the probe is connected, verify the responder independently with, for example,
@@ -125,19 +132,18 @@ host:
 Apply the same scope from an already elevated PowerShell after removing
 `--dry-run`. The helper requests confirmation, creates an idempotent Windows
 Defender Firewall rule limited to the `Private` profile, interface, source
-subnet, and TCP/8266, and never changes the network profile itself. Windows
-hardware verification uses the managed Python executable and accepts a COM
-port such as `--port COM3`.
+subnet, and TCP/8266, and never changes the network profile itself. On Windows
+run the verifier as `.\scripts\jh.ps1 fixture verify rp_ota` with a COM port
+such as `--port COM3`.
 
 If the test network differs from the network selected during initial setup,
 re-run the helper with explicit `--interface` and `--network`. Without
-`--broadcast`, discovery uses the broadcast address of each host interface. If
+`--host`, discovery uses the broadcast address of each host interface. If
 broadcast discovery is blocked but the device IP is known, use a unicast
 discovery destination:
 
 ```sh
-python3 tests/hardware/rp_ota/verify_ota.py \
-  <other-options> --broadcast <device-ip>
+scripts/jh fixture verify rp_ota <other-options> --host <device-ip>
 ```
 
 When a factory UF2 replaces the active program with a different target/runtime

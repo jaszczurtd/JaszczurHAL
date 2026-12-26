@@ -1382,7 +1382,6 @@ if(JH_ENABLE_HARDWARE_FIXTURE_CHECKS)
         COMMAND ${CMAKE_COMMAND}
             "-DJH_ROOT=${CMAKE_SOURCE_DIR}"
             "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/hardware_fixture_files"
-            "-DJH_TEST_PYTHON=${Python3_EXECUTABLE}"
             -P ${CMAKE_CURRENT_SOURCE_DIR}/test_hardware_fixture_files.cmake
     )
 endif()
@@ -1411,11 +1410,6 @@ if(UNIX)
             -P ${CMAKE_CURRENT_SOURCE_DIR}/test_complexity_gate.cmake
     )
 endif()
-add_test(NAME test_serial_io
-    COMMAND ${Python3_EXECUTABLE}
-        ${CMAKE_CURRENT_SOURCE_DIR}/test_serial_io.py
-        ${CMAKE_CURRENT_SOURCE_DIR}/..
-)
 # Default checks never read tests/hardware; the case runs on throwaway trees.
 add_test(NAME test_hardware_isolation
     COMMAND ${CMAKE_COMMAND}

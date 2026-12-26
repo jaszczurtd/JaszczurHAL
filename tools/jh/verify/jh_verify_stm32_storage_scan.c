@@ -80,9 +80,7 @@ static void problem(jh_verify_result_t *result, hal_status_t *status,
                     bool failed, const char *text) {
   if (!failed)
     return;
-  if (result->outcome == JH_VERIFY_FAIL)
-    jh_put(&result->message, status, "; ");
-  result->outcome = JH_VERIFY_FAIL;
+  jh_verify_problem(result, status);
   jh_put(&result->message, status, text);
 }
 

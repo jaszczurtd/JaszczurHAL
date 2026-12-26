@@ -19,10 +19,12 @@ static const option_spec_t options[] = {
      "board config: the values an assembly owns)"},
     {"schema", "<path>", "Validate with this local schema (json validate)"},
     {"pointer", "<path>", "Select a plain RFC 6901 pointer (default: root)"},
-    {"output", "<path>", "Atomically write command output"},
+    {"output", "<path>",
+     "Atomically write command output (fixture verify: the values of a "
+     "passing run)"},
     {"root", "<path>",
      "JaszczurHAL checkout the generator reads (fixture verify: the checkout "
-     "whose tests/hardware holds the fixture)"},
+     "whose tests directory holds the fixture)"},
     {"bindings", "<path>",
      "Directory of HAL types (default: <root>/config/hardware/bindings)"},
     {"output-root", "<path>",
@@ -175,10 +177,14 @@ static const option_spec_t options[] = {
      "from PATH) or JH_COMPONENT_PYTHON of an ESP-IDF build"},
     {"bootsel-volume", "<id>",
      "Select a BOOTSEL mount, block path or volume GUID"},
-    {"host", "<name|IPv4>", "Explicit destination for OTA discovery or upload"},
+    {"host", "<name|IPv4>",
+     "Explicit destination for OTA discovery or upload (fixture verify: where "
+     "to look for the device)"},
     {"listen-port", "<port>",
      "OTA discovery reply or upload TCP callback port (0 selects a free port)"},
-    {"password-env", "<name>", "Environment variable holding the OTA password"},
+    {"password-env", "<name>",
+     "Environment variable holding the OTA password (fixture verify: used "
+     "before the header of the fixture; default: JH_OTA_TEST_PASSWORD)"},
     {"allow-empty-password", NULL,
      "Authorize an OTA upload with an empty password"},
     {"allow-unverified-port", NULL,
@@ -278,6 +284,49 @@ static const option_spec_t options[] = {
      "(fixture verify)"},
     {"skip-reset", NULL,
      "Leave out the checks that reset the board (fixture verify)"},
+    {"initiator-port", "<port>",
+     "Serial device of the initiator in a fixture of two devices (fixture "
+     "verify)"},
+    {"responder-port", "<port>",
+     "Serial device of the responder in a fixture of two devices (fixture "
+     "verify)"},
+    {"initiator-log", "<path>",
+     "Captured output of the initiator to check instead of its port (fixture "
+     "verify)"},
+    {"responder-log", "<path>",
+     "Captured output of the responder to check instead of its port (fixture "
+     "verify)"},
+    {"duration-ms", "<count>",
+     "How long both ports are read (fixture verify; default: the fixture's)"},
+    {"minimum", "<count>",
+     "Complete exchanges of the two devices a pass needs (fixture verify; "
+     "default: the fixture's)"},
+    {"resume-stability", NULL,
+     "Only repeat the 30-minute connected interval, after checking that the "
+     "firmware still holds the earlier steps (fixture verify)"},
+    {"ota-port", "<port>",
+     "OTA port of the device and of this host (fixture verify; default: "
+     "8266)"},
+    {"artifact-dir", "<path>",
+     "Build output of the fixture firmware (fixture verify; default: that of "
+     "--assembly and --runtime)"},
+    {"status-only", NULL,
+     "Check what the board reports without an update (fixture verify)"},
+    {"coexistence", NULL,
+     "Also require BLE, WiFi and MQTT to run through the update (fixture "
+     "verify)"},
+    {"expected-gspi-hz", "<number>",
+     "Clock of the CYW43 bus the board must ask for (fixture verify; default: "
+     "31250000)"},
+    {"expected-gspi-program", "<0|1>",
+     "PIO program of the CYW43 bus the board must use (fixture verify; "
+     "default: 0)"},
+    {"image-a", "<path>",
+     "ESP-IDF build of image A (fixture verify; default: "
+     ".build/esp-idf/image-a of the fixture)"},
+    {"image-b", "<path>",
+     "ESP-IDF build of image B (fixture verify; default: "
+     ".build/esp-idf/image-b of the fixture)"},
     {"json", NULL, "Write a versioned JSON result on stdout"},
     {"json-version", "<major>",
      "Require a supported JSON result major version (1)"},
@@ -807,10 +856,41 @@ static const jh_command_spec_t commands[] = {
     {"fixture",
      "verify",
      "fixture.verify",
-     {opt_port, opt_report, opt_root, opt_assembly, opt_target,
-      opt_board_option, opt_runtime, opt_records, opt_timeout_ms,
-      opt_require_bus, opt_size, opt_pause_ms, opt_dtr_stuck_ms, opt_identity,
-      opt_serial, opt_skip_reset, opt_count}},
+     {opt_port,
+      opt_report,
+      opt_root,
+      opt_assembly,
+      opt_target,
+      opt_board_option,
+      opt_runtime,
+      opt_records,
+      opt_timeout_ms,
+      opt_require_bus,
+      opt_size,
+      opt_pause_ms,
+      opt_dtr_stuck_ms,
+      opt_identity,
+      opt_serial,
+      opt_skip_reset,
+      opt_initiator_port,
+      opt_responder_port,
+      opt_initiator_log,
+      opt_responder_log,
+      opt_duration_ms,
+      opt_minimum,
+      opt_resume_stability,
+      opt_output,
+      opt_host,
+      opt_ota_port,
+      opt_password_env,
+      opt_artifact_dir,
+      opt_status_only,
+      opt_coexistence,
+      opt_expected_gspi_hz,
+      opt_expected_gspi_program,
+      opt_image_a,
+      opt_image_b,
+      opt_count}},
 };
 
 static const char usage[] =
@@ -994,12 +1074,20 @@ static const char device_usage[] =
     "          [--mode <pico|probe|esp|any>] [--lock-policy <policy>]\n"
     "          [--follow-identity] [--identity-json <json>]\n"
     "          [--identity-token <text>]...\n"
-    "       jh fixture verify <fixture> (--port <port> | --report <path>)\n"
+    "       jh fixture verify <fixture> (--port <port> | --report <path> |\n"
+    "          --initiator-port <port> --responder-port <port> |\n"
+    "          --initiator-log <path> --responder-log <path>)\n"
     "          [--root <path>] [--assembly <name>] [--target <id>]\n"
     "          [--board <id>] [--runtime <id>] [--records <count>]\n"
     "          [--timeout-ms <count>] [--require-bus] [--size <number>]\n"
     "          [--pause-ms <count>] [--dtr-stuck-ms <count>] [--identity]\n"
-    "          [--serial <id>] [--skip-reset] [--json]\n\n"
+    "          [--serial <id>] [--skip-reset] [--duration-ms <count>]\n"
+    "          [--minimum <count>] [--resume-stability] [--output <path>]\n"
+    "          [--host <name|IPv4>] [--ota-port <port>] [--password-env "
+    "<name>]\n"
+    "          [--artifact-dir <path>] [--status-only] [--coexistence]\n"
+    "          [--expected-gspi-hz <number>] [--expected-gspi-program <0|1>]\n"
+    "          [--image-a <path>] [--image-b <path>] [--json]\n\n"
     "Read JSON, select a value and optionally compare or write it,\n"
     "generate the C defaults of the HAL component types or the feature\n"
     "registry artifacts, evaluate a project's hal_project_config.h as\n"

@@ -202,7 +202,7 @@ listen_for_devices(hal_udp_socket_t socket,
     *operation = "cannot store OTA discovery reply";
     const hal_status_t collected =
         collect_device(devices, payload, received, &peer);
-    if (collected != HAL_OK)
+    if (collected != HAL_OK || (options->first && jb_vector_size(devices) != 0))
       return collected;
   }
 }

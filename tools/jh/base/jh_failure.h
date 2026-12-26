@@ -152,6 +152,8 @@ hal_status_t jh_list_push_parts(jb_vector_t *list, const jb_json_span_t *parts,
 void jh_list_sort(jb_vector_t *list);
 /** Whether the list holds text. */
 bool jh_list_contains(const jb_vector_t *list, jb_json_span_t text);
+/** jh_list_push unless list already holds text. */
+hal_status_t jh_list_push_once(jb_vector_t *list, jb_json_span_t text);
 /** Release every string and the list. */
 void jh_list_destroy(jb_vector_t *list);
 

@@ -247,6 +247,13 @@ hal_status_t jh_verify_write(jh_verify_session_t *session, const void *data,
   return HAL_OK;
 }
 
+hal_status_t jh_verify_write_repeated(jh_verify_session_t *session,
+                                      const char *command) {
+  const hal_status_t status =
+      jh_verify_write(session, command, strlen(command));
+  return status == HAL_ETIMEOUT ? HAL_OK : status;
+}
+
 /* Move buffered bytes into line through a line feed or up to limit. */
 static hal_status_t take_buffered(jh_verify_session_t *session, size_t limit,
                                   jb_string_t *line, bool *complete) {
@@ -265,26 +272,20 @@ static hal_status_t take_buffered(jh_verify_session_t *session, size_t limit,
   return HAL_OK;
 }
 
-/* Before the deadline, call idle and wait for the next bytes of the port:
- * HAL_OK with the bytes read ahead, HAL_EAGAIN when none arrived in this
- * step, HAL_ETIMEOUT past the deadline. */
-static hal_status_t fill(jh_verify_session_t *session, uint32_t started_ms,
-                         uint32_t timeout_ms, jh_verify_idle_t idle,
-                         void *context) {
-  uint32_t elapsed = jh_verify_now(session) - started_ms;
-  hal_status_t status =
-      elapsed < timeout_ms && idle != NULL ? idle(session, context) : HAL_OK;
-  if (status != HAL_OK)
-    return status;
-  elapsed = jh_verify_now(session) - started_ms;
-  if (elapsed >= timeout_ms)
-    return HAL_ETIMEOUT;
-  const uint32_t left = timeout_ms - elapsed;
+typedef struct {
+  uint32_t started_ms, timeout_ms;
+  jh_verify_idle_t idle; /* NULL, or called before each read. */
+  void *context;
+} wait_t;
+
+/* HAL_OK with the next bytes read ahead, HAL_EAGAIN when none arrived within
+ * wait_ms. */
+static hal_status_t read_ahead(jh_verify_session_t *session, uint32_t wait_ms) {
   size_t count = 0;
-  status = session->io.read(
-      session->io.context, session->buffer, sizeof session->buffer,
-      left < JH_VERIFY_READ_STEP_MS ? left : JH_VERIFY_READ_STEP_MS, &count);
-  if (status == HAL_ETIMEOUT || status == HAL_EAGAIN)
+  const hal_status_t status =
+      session->io.read(session->io.context, session->buffer,
+                       sizeof session->buffer, wait_ms, &count);
+  if (status == HAL_ETIMEOUT || (status == HAL_OK && count == 0))
     return HAL_EAGAIN;
   if (status != HAL_OK)
     return status;
@@ -294,18 +295,34 @@ static hal_status_t fill(jh_verify_session_t *session, uint32_t started_ms,
   return HAL_OK;
 }
 
-hal_status_t jh_verify_read_line_busy(jh_verify_session_t *session,
-                                      uint32_t started_ms, uint32_t timeout_ms,
-                                      size_t limit, jh_verify_idle_t idle,
-                                      void *context, jb_string_t *line) {
-  if (limit == 0)
-    return HAL_EINVAL;
-  jb_string_clear(line);
+/* Before the deadline of wait, call idle and read ahead; HAL_ETIMEOUT past
+ * it. Without wait, HAL_ETIMEOUT when no byte is there yet. */
+static hal_status_t fill(jh_verify_session_t *session, const wait_t *wait) {
+  if (wait == NULL) {
+    const hal_status_t status = read_ahead(session, 0);
+    return status == HAL_EAGAIN ? HAL_ETIMEOUT : status;
+  }
+  uint32_t elapsed = jh_verify_now(session) - wait->started_ms;
+  const hal_status_t status = elapsed < wait->timeout_ms && wait->idle != NULL
+                                  ? wait->idle(session, wait->context)
+                                  : HAL_OK;
+  if (status != HAL_OK)
+    return status;
+  elapsed = jh_verify_now(session) - wait->started_ms;
+  if (elapsed >= wait->timeout_ms)
+    return HAL_ETIMEOUT;
+  const uint32_t left = wait->timeout_ms - elapsed;
+  return read_ahead(
+      session, left < JH_VERIFY_READ_STEP_MS ? left : JH_VERIFY_READ_STEP_MS);
+}
+
+/* Append to line, shorter than limit, through the next line feed. */
+static hal_status_t complete_line(jh_verify_session_t *session,
+                                  const wait_t *wait, size_t limit,
+                                  jb_string_t *line) {
   for (;;) {
     hal_status_t status =
-        session->start < session->end
-            ? HAL_OK
-            : fill(session, started_ms, timeout_ms, idle, context);
+        session->start < session->end ? HAL_OK : fill(session, wait);
     if (status == HAL_EAGAIN)
       continue;
     bool complete = false;
@@ -316,6 +333,33 @@ hal_status_t jh_verify_read_line_busy(jh_verify_session_t *session,
     if (jb_string_size(line) >= limit)
       return HAL_EOVERFLOW;
   }
+}
+
+hal_status_t jh_verify_read_line_busy(jh_verify_session_t *session,
+                                      uint32_t started_ms, uint32_t timeout_ms,
+                                      size_t limit, jh_verify_idle_t idle,
+                                      void *context, jb_string_t *line) {
+  if (limit == 0)
+    return HAL_EINVAL;
+  jb_string_clear(line);
+  const wait_t wait = {started_ms, timeout_ms, idle, context};
+  return complete_line(session, &wait, limit, line);
+}
+
+hal_status_t jh_verify_resume_line(jh_verify_session_t *session,
+                                   uint32_t started_ms, uint32_t timeout_ms,
+                                   size_t limit, jb_string_t *line) {
+  const wait_t wait = {started_ms, timeout_ms, NULL, NULL};
+  return jb_string_size(line) < limit
+             ? complete_line(session, &wait, limit, line)
+             : HAL_EINVAL;
+}
+
+hal_status_t jh_verify_waiting_line(jh_verify_session_t *session, size_t limit,
+                                    jb_string_t *line) {
+  return jb_string_size(line) < limit
+             ? complete_line(session, NULL, limit, line)
+             : HAL_EINVAL;
 }
 
 hal_status_t jh_verify_read_line(jh_verify_session_t *session,

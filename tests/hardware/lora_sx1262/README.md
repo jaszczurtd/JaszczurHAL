@@ -82,16 +82,25 @@ Run long enough to observe the automatic lifecycle probes at sequence 10 and
 20:
 
 ```bash
-python3 tests/hardware/lora_sx1262/verify_pair.py \
+scripts/jh fixture verify lora_sx1262_pair \
   --initiator-port /dev/serial/by-id/<initiator> \
-  --responder-port /dev/serial/by-id/<responder> \
-  --duration 75
+  --responder-port /dev/serial/by-id/<responder>
 ```
 
-A pass requires at least five matched ping/pong sequences, packet metadata,
-the asynchronous event-loop marker on both radios, non-zero IRQ/callback/cancel
-counters, `HAL_OK` sleep/wake and `HAL_OK` reinitialization. Then swap which
-physical device receives the `RESPONDER` build and repeat.
+The command reads both ports for 75 s (`--duration-ms`) and shows their lines
+as they arrive. It exits with 0 for a pass, with 1 when a check fails and with
+3 when a port fails or neither device reports anything. On Windows run
+`.\scripts\jh.ps1` with the `COM` ports. Add `--json` for a result that can be
+saved with the hardware report. Logs saved earlier can be checked with
+`--initiator-log` and `--responder-log` instead of the two ports.
+
+A pass requires at least five matched ping/pong sequences (`--minimum`),
+packet metadata, the asynchronous event loop running on both radios, non-zero
+IRQ/callback/cancel counters, `HAL_OK` sleep/wake and `HAL_OK`
+reinitialization. The event loop counts as running once a radio prints its
+start line or a completed transmission, which the firmware reports only from
+that loop. The start line comes once at boot, usually before the port is open.
+Then swap which physical device receives the `RESPONDER` build and repeat.
 
 Repeat the gate for the two deterministic test combinations. The base and
 `RESPONDER` variants use SF9/10 dBm; `SF7` and `RESPONDER_SF7` use SF7/6 dBm.
@@ -134,11 +143,14 @@ After both CDC devices enumerate, use stable `/dev/serial/by-id/` paths and
 capture at least three complete transactions:
 
 ```bash
-python3 tests/hardware/lora_sx1262/verify_commands.py \
+scripts/jh fixture verify lora_sx1262_commands \
   --initiator-port /dev/serial/by-id/<command-initiator> \
-  --responder-port /dev/serial/by-id/<command-responder> \
-  --duration 75 --minimum-transactions 3
+  --responder-port /dev/serial/by-id/<command-responder>
 ```
+
+`--duration-ms`, `--json`, the log options and the exit codes work as for the
+raw packets. `--minimum` asks for more than three transactions; a lower number
+is rejected.
 
 A pass requires the expected role marker from both devices and no `JHCMD1`
 error or timeout. For at least three nonzero request identifiers, the
@@ -148,9 +160,7 @@ source must be `0x1001` and `0x1002`, respectively; both session identifiers
 must match their role's nonzero `READY` value. The plaintext security flags
 must be zero, RSSI must be in the negative LoRa range, SNR must be bounded, the
 handler source must be `LORA_LINK`, handler calls must strictly increase, and
-the final status and byte comparison must both succeed. Saved logs can be
-checked with `--initiator-log` and `--responder-log` instead of live serial
-ports.
+the final status and byte comparison must both succeed.
 
 Swap the two physical devices' roles and repeat. Record their module and
 antenna labels, firmware revision, distance, matched request identifiers,

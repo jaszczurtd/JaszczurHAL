@@ -186,6 +186,18 @@ size_t jh_json_count(jb_json_tree_view_t value) {
   return count;
 }
 
+bool jh_json_lists(jb_json_tree_view_t list, const char *text) {
+  if (jh_json_type(list) != JB_JSON_ARRAY)
+    return false;
+  for (size_t i = 0; i < jh_json_count(list); ++i) {
+    jb_json_span_t item = {0};
+    if (jh_json_string(jh_json_item(list, i), &item) &&
+        jh_span_equal(item, jh_span(text)))
+      return true;
+  }
+  return false;
+}
+
 bool jh_json_int64(jb_json_tree_view_t value, int64_t *out) {
   jb_json_span_t text = {NULL, 0};
   if (jh_json_type(value) != JB_JSON_NUMBER ||

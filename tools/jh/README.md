@@ -332,14 +332,57 @@ the pins or a descriptor without one of the values exits with 2.
 the first report of a saved monitor log; a log without a report, or one that
 cannot be read, exits with 3.
 
+`lora_sx1262_pair` and `lora_sx1262_commands` check two devices at once and
+take `--initiator-port` and `--responder-port` instead of `--port`. The
+command reads both ports for `--duration-ms`, shows their lines on stderr as
+they arrive and then compares what the devices reported. `--minimum` sets how
+many complete exchanges a pass needs. Saved logs of both devices can be
+checked with `--initiator-log` and `--responder-log`. When neither device
+reports anything the fixture knows, the command exits with 3. Lines end with
+LF, CRLF or CR; a line of 4096 bytes or more, from a port or a log, also ends
+the command with 3 (`HAL_EOVERFLOW`). A record with a number the firmware
+cannot print, such as an id past 32 bits, is damaged and fails the check.
+
+`bluetooth_gamepad` leads a person through the steps of its check with prompts
+on stderr. It reads the expected HID descriptor from
+`tests/fixtures/bluetooth_gamepad` of the `--root` checkout and takes no
+`--assembly`. A passing run writes its values to `--output` as a JSON file; a
+path that cannot be written exits with 3 before the check starts, and when the
+write fails after it, the report goes to stderr. `--resume-stability` repeats
+only the last step, the 30-minute connection.
+
+`rp_ota` and `esp32s3_ota` update their board over WiFi while they ask it for
+its state over the serial port. They discover and upload like `jh ota
+discover` and `jh ota upload`, over UDP and TCP port 8266 or `--ota-port`, and
+read the OTA password from the ignored header of the fixture in the `--root`
+checkout. `--timeout-ms` limits the wait for each state of the board, not the
+whole run. When the host cannot search for the board, for example because that
+port is in use, the command exits with 3.
+
+`rp_ota` needs `--assembly` and `--runtime`. It takes the build of that
+assembly from `.build/hardware/rp_ota` of the checkout or from
+`--artifact-dir`, and writes the images it packages and signs next to it. The
+environment variable `JH_OTA_TEST_PASSWORD`, or the one `--password-env`
+names, overrides the password. `--host` names the device when a broadcast does
+not reach it or finds two. `--expected-gspi-hz` and `--expected-gspi-program`
+change the expected clock of the wireless chip, `--status-only` stops after
+the first status and needs neither a password nor a build, and `--coexistence`
+also checks firmware that keeps BLE, WiFi and MQTT running during the update.
+
+`esp32s3_ota` reads two ESP-IDF builds, `--image-a` and `--image-b` or
+`.build/esp-idf/image-a` and `image-b` of the fixture, and compares each
+application with its `jh_esp_idf_artifacts.json`. Besides the update it sends
+faulty uploads that the board must refuse.
+
 The text output and the `--json` result (`command: "fixture.verify"`) give
 `result` (`pass` or `fail`), the `message` of a failed check and the
 reported `values`. A list of texts, such as the checks of
 `stm32_fdcan_canhat`, is a JSON array and takes one line per item in the text
-output. Exit code 0 means the expected report, 1 a different one, 2 invalid
-arguments and 3 a port that cannot be opened or used. A report that does not
-arrive in time also exits with 3 (`HAL_ETIMEOUT`), as does an answer to a
-command longer than 4096 bytes without a newline (`HAL_EOVERFLOW`).
+output; a list of numbers stays on one line there. Exit code 0 means the
+expected report, 1 a different one, 2 invalid arguments and 3 a port that
+cannot be opened or used. A report that does not arrive in time also exits
+with 3 (`HAL_ETIMEOUT`), as does an answer to a command longer than 4096 bytes
+without a newline (`HAL_EOVERFLOW`).
 
 ## BOOTSEL and UF2
 

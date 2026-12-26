@@ -4,15 +4,15 @@
 `waveshare-esp32-s3-zero` profile: discovery, AUTH2, the rejections of faulty
 uploads, trial boot, a refused upload during the trial, rollback of an
 unconfirmed image, confirmation, and the return to the first image. The board
-needs its native USB cable and a WiFi network; the host needs Python with
-`pyserial`, the `jh` tool prepared by `./runmefirst.sh`, and must accept the
-OTA callback on TCP/8266 and discovery replies on UDP/8266 (see the firewall
-section of [OTAWorkflow.md](../../../doc/en/OTAWorkflow.md)).
+needs its native USB cable and a WiFi network; the host needs the `jh` tool
+prepared by `./runmefirst.sh` and must accept the OTA callback on TCP/8266 and
+discovery replies on UDP/8266 (see the firewall section of
+[OTAWorkflow.md](../../../doc/en/OTAWorkflow.md)).
 
-The verifier finds the board with `jh ota discover` and installs image B and
-the final image A with `jh ota upload`, the client used by VS Code. The faulty
-uploads need control over each protocol step, so the verifier sends them
-itself.
+The verifier finds the board and installs image B and the final image A with
+the OTA client of `jh ota discover` and `jh ota upload`, which VS Code also
+uses. The faulty uploads need control over each protocol step, so the verifier
+takes these steps itself.
 
 The firmware joins the network as `jh-ota-esp32s3`, starts the OTA service on
 UDP/8266 and answers single-byte commands on the debug serial port: `S`
@@ -27,10 +27,10 @@ The verifier checks:
   from another UDP source and a pre-AUTH2 answer are rejected or ignored;
 - a filesystem image (command 100) is refused;
 - an upload that the host ends after authentication is given up at once, not
-  after the receive timeout;
+  after the receive timeout: the board answers a discovery again within 2 s;
 - an image whose MD5 differs from the announcement, data that is not an ESP
-  application, an announcement larger than the slot and a transfer stopped
-  halfway are all refused, and image A keeps running;
+  application and an announcement larger than the slot are refused, a transfer
+  stopped halfway is given up as quickly, and image A keeps running;
 - image B is accepted and boots as a trial; an upload during the trial is
   refused; a restart without confirmation rolls back to A;
 - image B again, confirmed, stays after a restart;
@@ -66,13 +66,17 @@ scripts/jh esp flash --root . \
   --name jh_esp32_ota --output .build/esp-idf/image-a \
   --port /dev/serial/by-id/usb-Espressif_USB_JTAG_serial_debug_unit_SERIAL-if00
 
-python3 tests/hardware/esp32s3_ota/verify_ota.py \
+scripts/jh fixture verify esp32s3_ota --root . \
   --port /dev/serial/by-id/usb-Espressif_USB_JTAG_serial_debug_unit_SERIAL-if00
 ```
 
 `--output` is relative to the project. The serial flash writes the partition
 table, the OTA data and image A, so the board starts from slot 0. The verifier
-prints one JSON line per check and a summary; it fails when any check fails.
+reads both builds from these directories; `--image-a` and `--image-b` name
+others. It names each check on stderr when the check ends, and its report
+gives the detail of every check. A failed check fails the run, which goes on
+as long as the next checks do not need the failed step. `--json` prints the
+report as JSON.
 
 ## Hardware coverage
 

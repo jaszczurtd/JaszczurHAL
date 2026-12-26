@@ -62,7 +62,7 @@ endforeach()
 # fixture verify checks its fixture and options before it opens the port.
 invoke(2 fixture verify --json)
 status(HAL_EINVAL)
-contains("${stdout}" "fixtures: esp32s3_adc_scan, esp32s3_phase1, esp32s3_phase2, rp_flash_transaction, rp_freertos_smp, rp_gpio_irq_context, rp_kv_power_loss, rp_storage, rp_usb_cdc_echo, rp_usb_multicore, stm32_fdcan_canhat, stm32_storage_scan, stm32_uart"
+contains("${stdout}" "fixtures: esp32s3_adc_scan, esp32s3_phase1, esp32s3_phase2, rp_flash_transaction, rp_freertos_smp, rp_gpio_irq_context, rp_kv_power_loss, rp_storage, rp_usb_cdc_echo, rp_usb_multicore, stm32_fdcan_canhat, stm32_storage_scan, stm32_uart, lora_sx1262_pair, lora_sx1262_commands, bluetooth_gamepad, rp_ota, esp32s3_ota"
   "fixture list of a missing name")
 invoke(2 fixture verify rp_kv_power_loss --port "${JH_WORK}/no port" --json)
 status(HAL_EINVAL)
@@ -199,6 +199,207 @@ endif()
 file(WRITE "${JH_WORK}/capture.txt" "I (123) firmware started\r\n")
 invoke(3 ${phase1_fixture} --report "${JH_WORK}/capture.txt")
 contains("${stderr}" "esp32s3_phase1: no report in" "capture without a report")
+# bluetooth_gamepad reads the descriptor of the pad from its capture below
+# --root and refuses an --output it cannot write, both before the port opens.
+set(pad_capture "${gpio_root}/tests/fixtures/bluetooth_gamepad/zero2_android_dinput.json")
+set(pad_fixture fixture verify bluetooth_gamepad --port "${JH_WORK}/no port")
+invoke(2 ${pad_fixture})
+contains("${stderr}" "fixture bluetooth_gamepad requires --root" "capture of the gamepad")
+invoke(2 fixture verify rp_storage --port "${JH_WORK}/no port" --output "${JH_WORK}/x.json")
+contains("${stderr}" "--output does not apply to fixture rp_storage"
+  "saved report of another fixture")
+invoke(2 fixture verify rp_storage --port "${JH_WORK}/no port" --resume-stability)
+contains("${stderr}" "--resume-stability does not apply to fixture rp_storage"
+  "stability interval of another fixture")
+list(APPEND pad_fixture --root "${gpio_root}")
+invoke(3 ${pad_fixture} --json)
+status(HAL_ENOENT)
+file(WRITE "${pad_capture}" "{\"reportDescriptor\": {\"btstackExtraction\": {
+  \"length\": 136, \"fnv1a32\": \"e51f7bbe\"}}}\n")
+invoke(2 ${pad_fixture})
+contains("${stderr}" "has no integer reportDescriptor.btstackExtraction.fnv1a32"
+  "capture without a descriptor hash")
+file(COPY "${JH_HAL_SOURCE}/tests/fixtures/bluetooth_gamepad/zero2_android_dinput.json"
+  DESTINATION "${gpio_root}/tests/fixtures/bluetooth_gamepad")
+foreach(output IN ITEMS "${JH_WORK}" "${JH_WORK}/missing/pad.json" "${pad_capture}/pad.json")
+  invoke(3 ${pad_fixture} --output "${output}")
+  cmake_path(NATIVE_PATH output native)
+  contains("${stderr}" "cannot write ${native}" "gamepad report at ${output}")
+endforeach()
+file(WRITE "${JH_WORK}/pad.json" "earlier report\n")
+invoke(3 ${pad_fixture} --output "${JH_WORK}/pad.json" --resume-stability --json)
+contains("${stdout}" "cannot open serial port" "gamepad options read before the port")
+file(READ "${JH_WORK}/pad.json" pad_report)
+file(GLOB pad_files RELATIVE "${JH_WORK}" "${JH_WORK}/pad.json*")
+if(NOT pad_report STREQUAL "earlier report\n" OR NOT pad_files STREQUAL "pad.json"
+   OR EXISTS "${JH_WORK}/missing")
+  message(FATAL_ERROR "a gamepad run that did not start changed files: ${pad_files}")
+endif()
+if(UNIX)
+  # Root writes there all the same.
+  execute_process(COMMAND id -u OUTPUT_VARIABLE pad_uid OUTPUT_STRIP_TRAILING_WHITESPACE)
+  if(NOT pad_uid STREQUAL "0")
+    set(pad_locked "${JH_WORK}/locked")
+    file(WRITE "${pad_locked}/old.json" "earlier report\n")
+    file(CHMOD "${pad_locked}" PERMISSIONS OWNER_READ OWNER_EXECUTE)
+    foreach(output IN ITEMS new old)
+      invoke_unchecked(${pad_fixture} --output "${pad_locked}/${output}.json")
+      set(pad_${output} "${code} ${stderr}")
+    endforeach()
+    file(CHMOD "${pad_locked}" PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE)
+    foreach(output IN ITEMS new old)
+      contains("${pad_${output}}" "3 jh: cannot write ${pad_locked}/${output}.json (HAL_EPERM)"
+        "${output} gamepad report in a read-only directory")
+    endforeach()
+    file(REMOVE_RECURSE "${pad_locked}")
+  endif()
+endif()
+# rp_ota reads the password and the build of --assembly and --runtime before
+# the port opens; --status-only needs neither. No message shows a password.
+unset(ENV{JH_OTA_TEST_PASSWORD})
+set(ota_directory "${gpio_root}/tests/hardware/rp_ota")
+file(WRITE "${ota_directory}/device_tree.json"
+  "{\"schemaVersion\": 1, \"nodes\": {}, \"assemblies\": {\"picow\": {
+    \"target\": \"rp2040\", \"board\": \"picow\", \"clock\": {\"tree\": \"default\"},
+    \"statusLed\": {\"node\": \"board.statusLed\"}, \"buses\": {}, \"nodes\": {}}}}\n")
+set(ota_fixture fixture verify rp_ota --port "${JH_WORK}/no port" --timeout-ms 100
+  --assembly picow)
+invoke(2 ${ota_fixture} --runtime baremetal)
+contains("${stderr}" "fixture rp_ota requires --root" "checkout of an OTA fixture")
+list(APPEND ota_fixture --root "${gpio_root}" --runtime)
+foreach(option IN ITEMS "--ota-port;0" "--ota-port;65536" "--expected-gspi-hz;0"
+    "--expected-gspi-program;2")
+  invoke(2 ${ota_fixture} baremetal --status-only ${option})
+  list(GET option 0 option)
+  contains("${stderr}" "${option} requires " "range of ${option}")
+endforeach()
+invoke(2 ${ota_fixture} baremetal --image-a "${JH_WORK}")
+contains("${stderr}" "--image-a does not apply to fixture rp_ota" "images of an ESP fixture")
+invoke(2 fixture verify rp_storage --port "${JH_WORK}/no port" --host 127.0.0.1)
+contains("${stderr}" "--host does not apply to fixture rp_storage" "host without an update")
+invoke(3 ${ota_fixture} baremetal --status-only)
+contains("${stderr}" "cannot open serial port" "status of an OTA fixture without an update")
+invoke(3 ${ota_fixture} baremetal)
+cmake_path(NATIVE_PATH ota_directory native)
+contains("${stderr}" "cannot read ${native}" "OTA fixture without a header")
+file(WRITE "${ota_directory}/ota_test_secrets.h"
+  "#define JH_OTA_TEST_WIFI_PASSWORD \"private-net\"\n#define JH_OTA_TEST_PASSWORD private-ota\n")
+invoke(2 ${ota_fixture} baremetal)
+contains("${stderr}" "ota_test_secrets.h: no usable JH_OTA_TEST_PASSWORD" "header without a password")
+if("${stdout}${stderr}" MATCHES "private-")
+  message(FATAL_ERROR "a message shows a password")
+endif()
+file(WRITE "${ota_directory}/ota_test_secrets.h"
+  "#define JH_OTA_TEST_PASSWORD \"private-ota\"\n")
+foreach(case IN ITEMS "baremetal;" "freertos;/variants/FREERTOS")
+  list(GET case 0 runtime)
+  list(GET case 1 variant)
+  set(ota_binary "${gpio_root}/.build/hardware/rp_ota/rp2040/picow${variant}/firmware.bin")
+  cmake_path(NATIVE_PATH ota_binary native)
+  invoke(3 ${ota_fixture} ${runtime})
+  contains("${stderr}" "cannot read ${native}" "missing build of the ${runtime} fixture")
+endforeach()
+set(ota_build "${JH_WORK}/ota build")
+string(REPEAT "firmware" 64 firmware)
+file(WRITE "${ota_build}/firmware.bin" "${firmware}")
+file(WRITE "${ota_build}/firmware.ota" "${firmware}")
+list(APPEND ota_fixture baremetal --artifact-dir "${ota_build}")
+invoke(2 ${ota_fixture})
+contains("${stderr}" "firmware.ota: no OTA image" "container that is no OTA image")
+foreach(target IN ITEMS rp2350-arm rp2040)
+  invoke(0 artifact package-ota --file "${ota_build}/firmware.bin"
+    --output "${ota_build}/firmware.ota" --target ${target}
+    --program-offset 131072 --generation 1 --image-version fixture)
+  if(target STREQUAL "rp2040")
+    break()
+  endif()
+  invoke(2 ${ota_fixture})
+  contains("${stderr}" "firmware.ota: an OTA image of another target"
+    "container of another target")
+endforeach()
+invoke(3 ${ota_fixture} --json)
+contains("${stdout}" "cannot open serial port" "OTA fixture read before the port")
+file(REMOVE "${ota_directory}/ota_test_secrets.h")
+set(ENV{JH_TEST_OTA_PASSWORD} "fixture-password")
+invoke(3 ${ota_fixture} --password-env JH_TEST_OTA_PASSWORD)
+contains("${stderr}" "cannot open serial port" "OTA password of the environment")
+unset(ENV{JH_TEST_OTA_PASSWORD})
+# esp32s3_ota checks both ESP-IDF builds against their manifests.
+set(esp_directory "${gpio_root}/tests/hardware/esp32s3_ota")
+file(WRITE "${esp_directory}/ota_test_config.h"
+  "#define JH_OTA_TEST_PASSWORD \"private-ota\"\n")
+set(esp_fixture fixture verify esp32s3_ota --port "${JH_WORK}/no port" --timeout-ms 100
+  --root "${gpio_root}")
+invoke(2 ${esp_fixture} --host 127.0.0.1)
+contains("${stderr}" "--host does not apply to fixture esp32s3_ota" "host of an ESP fixture")
+function(esp_image name target feature content)
+  set(build "${esp_directory}/.build/esp-idf/${name}")
+  file(WRITE "${build}/app.bin" "application ${name}")
+  file(SHA256 "${build}/app.bin" sha256)
+  file(SIZE "${build}/app.bin" size)
+  file(WRITE "${build}/app.bin" "${content}")
+  file(WRITE "${build}/jh_esp_idf_artifacts.json" "{\"target\": \"${target}\",
+    \"artifacts\": {\"applicationBinary\": \"app.bin\"},
+    \"integration\": {\"resolvedFeatures\": [\"HAL_ENABLE_WIFI\", \"${feature}\"]},
+    \"flashImages\": [{\"path\": \"boot.bin\", \"size\": 1, \"sha256\": \"\"},
+      {\"path\": \"app.bin\", \"size\": ${size}, \"sha256\": \"${sha256}\"}]}\n")
+endfunction()
+invoke(2 ${esp_fixture})
+contains("${stderr}" "jh_esp_idf_artifacts.json: invalid JSON" "ESP fixture without a build")
+esp_image(image-a esp32s3 HAL_ENABLE_OTA "application image-b")
+invoke(2 ${esp_fixture})
+contains("${stderr}" "app.bin: differs from its manifest" "changed ESP application")
+esp_image(image-a esp32s3 HAL_ENABLE_UDP "application image-a")
+invoke(2 ${esp_fixture})
+contains("${stderr}" "the build has no HAL_ENABLE_OTA" "ESP build without OTA")
+esp_image(image-a esp32s3 HAL_ENABLE_OTA "application image-a")
+esp_image(image-b esp32 HAL_ENABLE_OTA "application image-b")
+invoke(2 ${esp_fixture})
+contains("${stderr}" "a build for another target" "ESP builds of two targets")
+esp_image(image-b esp32s3 HAL_ENABLE_OTA "application image-b")
+invoke(3 ${esp_fixture} --json)
+contains("${stdout}" "cannot open serial port" "ESP builds read before the port")
+invoke(3 ${esp_fixture} --image-b "${esp_directory}/.build/esp-idf/image-a")
+contains("${stderr}" "cannot open serial port" "ESP build of an option")
+# A fixture with two devices reads two ports or two logs.
+set(lora_fixture fixture verify lora_sx1262_pair)
+set(lora_logs --initiator-log "${JH_WORK}/lora initiator.txt"
+  --responder-log "${JH_WORK}/lora responder.txt")
+foreach(sources IN ITEMS "" "--initiator-log=a" "--responder-port=a"
+    "--initiator-port=a;--responder-log=b"
+    "--initiator-port=a;--responder-port=b;--initiator-log=c;--responder-log=d")
+  invoke(2 ${lora_fixture} ${sources})
+  contains("${stderr}" "requires --initiator-port and --responder-port, or --initiator-log and --responder-log"
+    "sources of two devices: ${sources}")
+endforeach()
+invoke(2 ${lora_fixture} --initiator-port a --responder-port a)
+contains("${stderr}" "must be different" "one port for two devices")
+invoke(2 ${lora_fixture} ${lora_logs} --port a)
+contains("${stderr}" "--port does not apply to fixture lora_sx1262_pair"
+  "single port of a fixture with two devices")
+invoke(2 fixture verify lora_sx1262_commands ${lora_logs} --minimum 2)
+contains("${stderr}" "--minimum of fixture lora_sx1262_commands must be at least 3"
+  "minimum of the command fixture")
+invoke(3 ${lora_fixture} --initiator-port "${JH_WORK}/no port" --responder-port
+  "${JH_WORK}/no other port" --duration-ms 100 --json)
+contains("${stdout}" "cannot open serial port" "unopenable port of two devices")
+file(WRITE "${JH_WORK}/lora initiator.txt" "TX ping sequence=7\r\n"
+  "RX 'JHLORA1 PONG 7 tone' RSSI=-70 dBm SNR=9 dB\r\n")
+invoke(3 ${lora_fixture} ${lora_logs})
+contains("${stderr}" "cannot read report" "missing log of the responder")
+file(WRITE "${JH_WORK}/lora responder.txt"
+  "RX 'JHLORA1 PING 7 tone' RSSI=-60 dBm SNR=8 dB\nTX reply sequence=7\n"
+  "Sleep/wake sequence=7 sleep=HAL_OK wake=HAL_OK\n"
+  "Reinitialize sequence=7 status=HAL_OK\n"
+  "Async diagnostics sequence=7 irq=1 callbacks=1 cancelled=1\n")
+invoke(0 ${lora_fixture} ${lora_logs} --minimum 1 --json)
+status(HAL_OK)
+json_equals("${stdout}" "[7]" "sequences of two logs" values completeSequences)
+string(JSON lora_log GET "${stdout}" responderLog)
+contains("${lora_log}" "lora responder.txt" "log of the responder")
+invoke(1 ${lora_fixture} ${lora_logs} --minimum 2)
+contains("${stdout}" "lora_sx1262_pair: fail\n  only 1 complete exchanges; expected 2\n  completeExchanges: 1\n  completeSequences: 7\n"
+  "integers of two logs in text")
 # Listing accepts an omitted selector on a host with any number of drives.
 invoke(0 bootsel list --json)
 status(HAL_OK)
