@@ -19,9 +19,10 @@ cmake_minimum_required(VERSION 3.22)
 #
 # The key covers every input of the tool build: the tools/jh sources, the
 # CMake modules and pins they read, this script, the verified revisions of
-# jhbase, utf8proc and PCRE2, the host variant, the compiler, the generator,
-# the build type and the CMake version. A published executable is reused only
-# when its manifest records the same key and its SHA-256 still matches.
+# jhbase, utf8proc, PCRE2 and BearSSL, the host variant, the compiler, the
+# generator, the build type and the CMake version. A published executable is
+# reused only when its manifest records the same key and its SHA-256 still
+# matches.
 # Nothing is selected through PATH, version numbers or timestamps.
 #
 # A build removes its work tree after publishing, since a rebuild of a key
@@ -55,8 +56,8 @@ cmake_minimum_required(VERSION 3.22)
 # 32-bit process on Windows x64). On Linux the variant follows the target
 # triple of the host compiler, so a 32-bit user space on a 64-bit kernel
 # builds the 32-bit variant. JH_DEPENDENCY_ROOT in the environment takes the
-# managed checkouts (third_party/jhbase, utf8proc, pcre2) from another
-# JaszczurHAL checkout, verified against the pins of JH_ROOT; an index
+# managed checkouts (third_party/jhbase, utf8proc, pcre2, BearSSL) from
+# another JaszczurHAL checkout, verified against the pins of JH_ROOT; an index
 # snapshot of the hook uses it. The pinned installer sources missing from its
 # .build/installer-sources are fetched there. JH_OUTPUT_ROOT in the
 # environment, like the -D option, publishes below another directory: the
@@ -70,9 +71,10 @@ cmake_minimum_required(VERSION 3.22)
 # of the installed release (2026 before CMake 4.2) builds with Ninja and the
 # environment of that installation's vcvarsall.bat, so Ninja must be in PATH
 # or come with the installation. The managed checkouts come from
-# scripts/ensure_jhbase.sh, scripts/ensure_utf8proc.sh and
-# scripts/ensure_pcre2.sh. Bootstrap includes the native installer and
-# prepares its pinned sources unless JH_WITH_INSTALLER is OFF.
+# scripts/ensure_jhbase.sh, scripts/ensure_utf8proc.sh,
+# scripts/ensure_pcre2.sh and scripts/ensure_bearssl.sh. Bootstrap includes
+# the native installer and prepares its pinned sources unless
+# JH_WITH_INSTALLER is OFF.
 
 function(jh_fail message)
   message(FATAL_ERROR "[jh-bootstrap] ${message}")
@@ -932,6 +934,16 @@ get_filename_component(pcre2_dir "${dependency_root}/${pcre2_rel}" ABSOLUTE)
 set(JH_VERIFY_JHBASE_DIR "${jhbase_dir}")
 set(ENV{JH_DEPENDENCY_ROOT} "${dependency_root}")
 include("${JH_ROOT}/cmake/jh_verify_pcre2.cmake")
+
+jh_read_pin("${JH_ROOT}/third_party/bearssl_version.conf" BEARSSL bearssl_repo bearssl_ref bearssl_rel)
+if(bearssl_rel STREQUAL "")
+  jh_fail("BEARSSL_DIR is missing from third_party/bearssl_version.conf")
+endif()
+get_filename_component(bearssl_dir "${dependency_root}/${bearssl_rel}" ABSOLUTE)
+jb_check_git_dependency("${bearssl_dir}" "${bearssl_repo}" "${bearssl_ref}" error)
+if(NOT error STREQUAL "")
+  jh_fail("${error}. Run scripts/ensure_bearssl.sh")
+endif()
 set(installer_pins "")
 if(JH_WITH_INSTALLER)
   include("${JH_ROOT}/cmake/jh_install_dependencies.cmake")
@@ -968,7 +980,7 @@ endforeach()
 set(host_text "os=${os}\nvariant=${variant}\ncompiler=${compiler_identity}\n")
 string(APPEND host_text "generator=${JH_GENERATOR}\nplatform=${platform}\n")
 string(APPEND host_text "buildType=${JH_BUILD_TYPE}\ncmake=${CMAKE_VERSION}\n")
-set(deps_text "jhbase ${jhbase_key}\nutf8proc ${utf8proc_ref}\npcre2 ${pcre2_ref}\n${installer_pins}")
+set(deps_text "jhbase ${jhbase_key}\nutf8proc ${utf8proc_ref}\npcre2 ${pcre2_ref}\nbearssl ${bearssl_ref}\n${installer_pins}")
 string(SHA256 source_key "${deps_text}${inputs}")
 if(NOT DEFINED linux_abi)
   string(SHA256 full_key "${host_text}${deps_text}${inputs}")
@@ -1235,7 +1247,7 @@ if(NOT reusable)
   string(JSON manifest SET "${manifest}" compiler identity "${quoted}")
   string(JSON manifest SET "${manifest}" dependencies "{}")
   foreach(dependency "jhbase;${jhbase_dir};${jhbase_revision}" "utf8proc;${utf8proc_dir};${utf8proc_ref}"
-      "pcre2;${pcre2_dir};${pcre2_ref}")
+      "pcre2;${pcre2_dir};${pcre2_ref}" "bearssl;${bearssl_dir};${bearssl_ref}")
     list(GET dependency 0 name)
     list(GET dependency 1 path)
     list(GET dependency 2 revision)

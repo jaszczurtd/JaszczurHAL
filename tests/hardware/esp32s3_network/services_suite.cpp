@@ -27,8 +27,7 @@
 #include <time.h>
 
 #if !__has_include("net_test_tls.h")
-#error                                                                         \
-    "Run verify_network.py prepare-tls --host <host address> first (see README.md)"
+#error "Run jh fixture prepare esp32s3_network first (see README.md)"
 #endif
 #include "net_test_tls.h"
 

@@ -111,6 +111,9 @@ typedef enum {
 typedef struct {
   uint32_t address; /**< Assigned IPv4 address. */
   uint32_t netmask; /**< IPv4 subnet mask. */
+  /** Number the system gives the interface, as in the scope_id of a link-local
+   * @ref hal_net_endpoint_t, or 0 when it is not known. */
+  uint32_t index;
 } hal_net_ipv4_interface_t;
 
 /**

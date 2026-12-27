@@ -39,7 +39,7 @@ entry point.
 | libyaml | `libyaml_version.conf` | `libyaml/` | Parses the GitHub Actions workflow for the host tests |
 | tomlc17 | `tomlc17_version.conf` | `tomlc17/` | Parses vulnerability decisions for the scanners and their host tests |
 | PCRE2 | `pcre2_version.conf` | `pcre2/` | Host-only regex backend for `jh` schema validation; static PCRE2-8 without JIT |
-| BearSSL | `bearssl_version.conf` | `BearSSL/` | TLS engine used by host, RP and STM32 builds |
+| BearSSL | `bearssl_version.conf` | `BearSSL/` | TLS engine used by host, RP and STM32 builds, and by `jh` for the TLS servers and test certificates of `jh fixture` |
 | cJSON | `cjson_version.conf` | `cJSON/` | JSON parser and utility API |
 | LodePNG | `lodepng_version.conf` | `lodepng/` | Memory-oriented PNG codec |
 | TJpg_Decoder | `jpeg_version.conf` | `TJpg_Decoder/` | Tiny JPEG Decompressor core for RGB565 output |
@@ -83,7 +83,8 @@ or contains local Git objects, its copy stays under
 of the copy, along with the command that removes it.
 
 The Linux and Windows setup scripts use `jh components ensure` by default.
-They first prepare jhbase, utf8proc, and PCRE2 so the host CLI can build.
+They first prepare jhbase, utf8proc, PCRE2, and BearSSL so the host CLI can
+build.
 For on-demand ESP-IDF setup, use `jh esp setup --root <JaszczurHAL>`.
 The shared recipes install cppcheck, PMD, the RISC-V toolchain,
 the minimum CMake, and ccache under `.build/component-tools/`.

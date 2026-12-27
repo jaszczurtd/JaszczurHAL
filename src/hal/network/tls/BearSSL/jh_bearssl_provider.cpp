@@ -147,7 +147,7 @@ jh_bearssl_verify_server_key_pin(const jh_bearssl_client_t *provider,
 }
 
 const char *jh_bearssl_provider_source_revision(void) {
-  return "aca13833b6f9ddffaea2041a01facc76829dc03b";
+  return "a3d598f81c1f605ac9e2003657dd1b50d8e3589b";
 }
 
 #endif

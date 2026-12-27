@@ -62,7 +62,7 @@ endforeach()
 # fixture verify checks its fixture and options before it opens the port.
 invoke(2 fixture verify --json)
 status(HAL_EINVAL)
-contains("${stdout}" "fixtures: esp32s3_adc_scan, esp32s3_phase1, esp32s3_phase2, rp_flash_transaction, rp_freertos_smp, rp_gpio_irq_context, rp_kv_power_loss, rp_storage, rp_usb_cdc_echo, rp_usb_multicore, stm32_fdcan_canhat, stm32_storage_scan, stm32_uart, lora_sx1262_pair, lora_sx1262_commands, bluetooth_gamepad, rp_ota, esp32s3_ota"
+contains("${stdout}" "fixtures: esp32s3_adc_scan, esp32s3_phase1, esp32s3_phase2, rp_flash_transaction, rp_freertos_smp, rp_gpio_irq_context, rp_kv_power_loss, rp_storage, rp_usb_cdc_echo, rp_usb_multicore, stm32_fdcan_canhat, stm32_storage_scan, stm32_uart, lora_sx1262_pair, lora_sx1262_commands, bluetooth_gamepad, rp_ota, esp32s3_ota, esp32s3_network"
   "fixture list of a missing name")
 invoke(2 fixture verify rp_kv_power_loss --port "${JH_WORK}/no port" --json)
 status(HAL_EINVAL)
@@ -361,6 +361,45 @@ invoke(3 ${esp_fixture} --json)
 contains("${stdout}" "cannot open serial port" "ESP builds read before the port")
 invoke(3 ${esp_fixture} --image-b "${esp_directory}/.build/esp-idf/image-a")
 contains("${stderr}" "cannot open serial port" "ESP build of an option")
+# esp32s3_network reads the certificates that fixture prepare wrote; a client
+# other than the BearSSL of both sides accepts them.
+set(net_directory "${gpio_root}/tests/hardware/esp32s3_network")
+set(net_prepare fixture prepare esp32s3_network --root "${gpio_root}" --host)
+invoke(2 fixture prepare rp_ota --root "${gpio_root}" --host 192.0.2.1)
+contains("${stderr}" "needs a fixture with certificates: esp32s3_network" "fixture without certificates")
+invoke(2 ${net_prepare} example.org)
+contains("${stderr}" "requires --host with the IPv4 address" "certificates of a host name")
+invoke(2 ${net_prepare} 192.0.2.1 --valid-days 0)
+contains("${stderr}" "--valid-days requires " "range of --valid-days")
+invoke(3 ${net_prepare} 192.0.2.1)
+contains("${stderr}" "cannot create " "certificates in a checkout without the fixture")
+file(MAKE_DIRECTORY "${net_directory}")
+invoke(0 ${net_prepare} 192.0.2.1 --json)
+status(HAL_OK)
+string(JSON net_name GET "${stdout}" hostname)
+file(READ "${net_directory}/net_test_tls.h" net_header)
+if(NOT net_name STREQUAL "192-0-2-1.sslip.io"
+   OR NOT net_header MATCHES "#define JH_NET_TEST_TLS_HOSTNAME \"192-0-2-1.sslip.io\"\n"
+   OR NOT net_header MATCHES "kNetTestTlsCa\\[\\] = {\n    0x30, 0x82, "
+   OR NOT net_header MATCHES "kNetTestTlsOtherCa\\[\\] = {\n    0x30, 0x82, ")
+  message(FATAL_ERROR "fixture prepare: ${stdout}\n${net_header}")
+endif()
+find_program(openssl openssl)
+if(openssl)
+  foreach(name IN ITEMS ca server)
+    execute_process(COMMAND "${openssl}" x509 -inform DER -in "${net_directory}/.tls/${name}.der"
+      -out "${JH_WORK}/${name}.pem" COMMAND_ERROR_IS_FATAL ANY)
+  endforeach()
+  execute_process(COMMAND "${openssl}" verify -CAfile "${JH_WORK}/ca.pem" -purpose sslserver
+    -verify_hostname ${net_name} -verify_ip 192.0.2.1 "${JH_WORK}/server.pem"
+    OUTPUT_QUIET COMMAND_ERROR_IS_FATAL ANY)
+endif()
+set(net_fixture fixture verify esp32s3_network --port "${JH_WORK}/no port" --timeout-ms 100
+  --root "${gpio_root}")
+invoke(2 ${net_fixture} --soak-seconds 0)
+contains("${stderr}" "--soak-seconds requires a positive integer" "length of the soak run")
+invoke(3 ${net_fixture} --soak-seconds 5)
+contains("${stderr}" "cannot open serial port" "certificates read before the port")
 # A fixture with two devices reads two ports or two logs.
 set(lora_fixture fixture verify lora_sx1262_pair)
 set(lora_logs --initiator-log "${JH_WORK}/lora initiator.txt"
@@ -998,7 +1037,7 @@ if(NOT install_status EQUAL 0)
 endif()
 file(RENAME "${JH_WORK}/installed" "${JH_WORK}/relocated prefix")
 foreach(license pcre2/LICENCE.md JaszczurHAL/LICENSE jhbase/LICENSE ryu/LICENSE-Apache2 ryu/LICENSE-Boost
-    utf8proc/LICENSE.md)
+    utf8proc/LICENSE.md BearSSL/LICENSE.txt)
   if(NOT EXISTS "${JH_WORK}/relocated prefix/share/jh/licenses/${license}")
     message(FATAL_ERROR "Installed CLI lacks license ${license}")
   endif()
@@ -1188,27 +1227,28 @@ file(COPY "${JH_HAL_SOURCE}/third_party/pcre2_version.conf" DESTINATION "${check
 file(COPY "${JH_PCRE2}/" DESTINATION "${checkout}/third_party/pcre2")
 find_program(git NAMES git REQUIRED)
 set(dependency "${checkout}/third_party/pcre2")
-function(check_pcre2 expected_error)
+# Run the verifier script of a pinned checkout, as a build of jh does.
+function(check_pin script expected_error)
   # The verifier must read the mutated copy, also when the environment names
   # another dependency checkout.
   execute_process(COMMAND "${CMAKE_COMMAND}" -E env "JH_DEPENDENCY_ROOT=${checkout}"
       "${CMAKE_COMMAND}" "-DJH_VERIFY_JHBASE_DIR=${JH_JHBASE}"
-      -P "${checkout}/cmake/jh_verify_pcre2.cmake"
+      -P "${checkout}/cmake/${script}"
     RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE output)
   if(expected_error STREQUAL "")
     if(NOT result EQUAL 0)
-      message(FATAL_ERROR "Clean PCRE2 verification failed: ${output}")
+      message(FATAL_ERROR "Clean verification by ${script} failed: ${output}")
     endif()
   elseif(result EQUAL 0 OR NOT output MATCHES "${expected_error}")
-    message(FATAL_ERROR "Expected PCRE2 rejection ${expected_error}: ${result}, ${output}")
+    message(FATAL_ERROR "Expected ${script} rejection ${expected_error}: ${result}, ${output}")
   endif()
 endfunction()
-check_pcre2("")
+check_pin(jh_verify_pcre2.cmake "")
 execute_process(COMMAND "${git}" -C "${dependency}" remote get-url origin
   OUTPUT_VARIABLE origin OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
 execute_process(COMMAND "${git}" -C "${dependency}" remote set-url origin https://example.invalid/wrong.git
   COMMAND_ERROR_IS_FATAL ANY)
-check_pcre2("Wrong origin")
+check_pin(jh_verify_pcre2.cmake "Wrong origin")
 execute_process(COMMAND "${git}" -C "${dependency}" remote set-url origin "${origin}"
   COMMAND_ERROR_IS_FATAL ANY)
 file(APPEND "${dependency}/src/pcre2_compile.c" "\n/* hidden mutation */\n")
@@ -1219,9 +1259,20 @@ execute_process(COMMAND "${git}" --no-optional-locks -C "${dependency}" status -
 if(NOT dirty STREQUAL "")
   message(FATAL_ERROR "PCRE2 mutation must be hidden from status for this regression")
 endif()
-check_pcre2("source bytes differ")
+check_pin(jh_verify_pcre2.cmake "source bytes differ")
 file(COPY "${JH_PCRE2}/src/pcre2_compile.c" DESTINATION "${dependency}/src")
-check_pcre2("")
+check_pin(jh_verify_pcre2.cmake "")
+# The build of jh runs cmake/jh_bearssl.cmake as a script to verify BearSSL.
+file(COPY "${JH_HAL_SOURCE}/cmake/jh_bearssl.cmake" "${JH_HAL_SOURCE}/cmake/jh_version_pins.cmake"
+  DESTINATION "${checkout}/cmake")
+file(COPY "${JH_HAL_SOURCE}/third_party/bearssl_version.conf" DESTINATION "${checkout}/third_party")
+file(COPY "${JH_BEARSSL}/" DESTINATION "${checkout}/third_party/BearSSL")
+set(dependency "${checkout}/third_party/BearSSL")
+check_pin(jh_bearssl.cmake "")
+file(APPEND "${dependency}/src/ssl/ssl_server.c" "\n/* hidden mutation */\n")
+execute_process(COMMAND "${git}" -C "${dependency}" update-index --assume-unchanged src/ssl/ssl_server.c
+  COMMAND_ERROR_IS_FATAL ANY)
+check_pin(jh_bearssl.cmake "source bytes differ")
 # jh esp: the failures of scripts/build_esp_idf.py that need no SDK, with its
 # stage names and messages, exit code 1 and the diagnostic in the build
 # directory; a later run replaces the diagnostic of the one before.

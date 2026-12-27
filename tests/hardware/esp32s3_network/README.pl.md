@@ -3,9 +3,9 @@
 `tests/hardware/esp32s3_network` uruchamia natywny backend sieci ESP-IDF
 w profilu `waveshare-esp32-s3-zero` z fixture'em na komputerze z Linuksem
 w tej samej sieci LAN. Płytka potrzebuje tylko natywnego kabla USB i sieci
-WiFi. Komputer potrzebuje Pythona z `pyserial` (oraz `cryptography` dla
-zestawu SERVICES) i musi przyjmować połączenia przychodzące na portach
-fixture'u.
+WiFi. Komputer uruchamia `scripts/jh` i musi przyjmować połączenia
+przychodzące na portach fixture'u. Próby adresu link-local płytki wymagają
+włączonego IPv6 na interfejsie sieciowym komputera.
 
 Domyślny build uruchamia zestaw podstawowy, a wariant `SERVICES` zestaw
 usług.
@@ -87,7 +87,7 @@ sieci zostają na komputerze:
 #pragma once
 #define JH_NET_TEST_SSID "nazwa-sieci"
 #define JH_NET_TEST_PASSWORD "haslo-sieci"
-#define JH_NET_TEST_HOST "192.168.1.10"  /* komputer z verify_network.py */
+#define JH_NET_TEST_HOST "192.168.1.10"  /* komputer z jh fixture verify */
 /* Tylko zestaw SERVICES: klucz WireGuard płytki i klucz publiczny komputera. */
 #define JH_NET_TEST_WG_PRIVATE_KEY "klucz-prywatny-plytki"
 #define JH_NET_TEST_WG_PEER_PUBLIC_KEY "klucz-publiczny-komputera"
@@ -103,14 +103,15 @@ peerem i `AllowedIPs = 10.77.0.2/32`. Utworzenie interfejsu wymaga roota;
 weryfikator działa potem jako zwykły użytkownik. TLS korzysta z testowego CA:
 
 ```bash
-python3 tests/hardware/esp32s3_network/verify_network.py prepare-tls \
-  --host 192.168.1.10
+scripts/jh fixture prepare esp32s3_network --root . --host 192.168.1.10
 ```
 
-Polecenie zapisuje CA, certyfikat serwera dla publicznej nazwy wildcard-DNS
-`192-168-1-10.sslip.io` (płytka rozwiązuje ją przez swój DNS) i obce CA do
-ignorowanego katalogu `.tls/`, a nagłówek firmware do `net_test_tls.h`. Zbuduj
-firmware po nim; certyfikaty są ważne 30 dni.
+Polecenie tworzy CA i certyfikat serwera dla publicznej nazwy wildcard-DNS
+`192-168-1-10.sslip.io`, którą płytka rozwiązuje przez swój DNS. Pliki
+komputera trafiają do ignorowanego katalogu `.tls/`. Nagłówek firmware
+`net_test_tls.h` zawiera to CA i drugie, obce, dlatego firmware zbuduj po tym
+poleceniu. Certyfikaty są ważne 30 dni albo tyle, ile podasz
+w `--valid-days`.
 
 Firmware ogłasza adres komputera i swoje porty, a weryfikator obsługuje
 dokładnie je. Numery portów istnieją tylko w źródłach zestawów.
@@ -129,18 +130,20 @@ scripts/jh esp flash --root . \
   --name jh_esp32_network_hardware \
   --port /dev/serial/by-id/usb-Espressif_USB_JTAG_serial_debug_unit_SERIAL-if00
 
-python3 tests/hardware/esp32s3_network/verify_network.py run \
+scripts/jh fixture verify esp32s3_network --root . \
   --port /dev/serial/by-id/usb-Espressif_USB_JTAG_serial_debug_unit_SERIAL-if00
 ```
 
 Dla zestawu usług dodaj `--variant SERVICES` do poleceń build i flash.
-Weryfikator uruchamia swoje usługi po linii `ready` i wysyła `GO`. W zestawie
+Firmware wykonuje zestaw raz po starcie, więc weryfikator najpierw resetuje
+płytkę. Potem uruchamia swoje usługi po linii `ready` i wysyła `GO`. W zestawie
 podstawowym sprawdza serwery, gdy firmware zgłosi `check=serve`, a potem
 wysyła `RESTART`, `STOP` i `DONE`. Kończy się sukcesem tylko wtedy, gdy każdy
 test przeszedł, żadnego nie brakuje, płytka się nie zresetowała i każde
-sprawdzenie z komputera się udało; na końcu wypisuje podsumowanie JSON.
-`--raw-log PLIK` zapisuje też każdą linię z portu szeregowego, łącznie
-z wyjściem panic.
+sprawdzenie z komputera się udało; w przeciwnym razie podaje, co zawiodło.
+Każda linia z portu szeregowego, łącznie z wyjściem panic, trafia na bieżąco
+na stderr. Do pliku zapiszesz je przez `2> net.log`. `--json` wypisuje wynik
+jako JSON.
 
 `--soak-seconds N` dodaje po zestawie test wytrzymałościowy: zestaw
 podstawowy wykonuje echo TCP i DNS w `app_task0()` oraz echo UDP

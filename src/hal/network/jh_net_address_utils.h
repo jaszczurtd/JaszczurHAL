@@ -76,9 +76,9 @@ static inline bool jh_net_parse_ipv6_groups(const char *begin, const char *end,
           (size_t)(group_end - cursor) >= 16u) {
         return false;
       }
-      char ipv4_text[16] = {};
+      char ipv4_text[16] = {0};
       memcpy(ipv4_text, cursor, (size_t)(group_end - cursor));
-      uint8_t ipv4[HAL_NET_IPV4_ADDR_LEN] = {};
+      uint8_t ipv4[HAL_NET_IPV4_ADDR_LEN] = {0};
       if (!jh_net_parse_ipv4_literal(ipv4_text, ipv4)) {
         return false;
       }
@@ -160,8 +160,8 @@ jh_net_parse_ipv6_literal(const char *src,
     }
   }
 
-  uint16_t left[8] = {};
-  uint16_t right[8] = {};
+  uint16_t left[8] = {0};
+  uint16_t right[8] = {0};
   size_t left_count = 0u;
   size_t right_count = 0u;
   if (compression) {
@@ -177,7 +177,7 @@ jh_net_parse_ipv6_literal(const char *src,
     }
   }
 
-  uint16_t words[8] = {};
+  uint16_t words[8] = {0};
   memcpy(words, left, left_count * sizeof(left[0]));
   if (right_count > 0u) {
     memcpy(words + (8u - right_count), right, right_count * sizeof(right[0]));
@@ -197,7 +197,7 @@ static inline bool jh_net_format_ipv6(const uint8_t addr[HAL_NET_IPV6_ADDR_LEN],
     return false;
   }
 
-  uint16_t words[8] = {};
+  uint16_t words[8] = {0};
   for (size_t index = 0u; index < 8u; ++index) {
     words[index] = jh_load_be16(&addr[index * 2u]);
   }
@@ -221,7 +221,7 @@ static inline bool jh_net_format_ipv6(const uint8_t addr[HAL_NET_IPV6_ADDR_LEN],
     start = end;
   }
 
-  char text[46] = {};
+  char text[46] = {0};
   size_t used = 0u;
   for (size_t index = 0u; index < 8u;) {
     if (index == best_start) {

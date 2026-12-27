@@ -116,6 +116,7 @@ hal_status_t jh_verify_open(jh_verify_session_t *session, const char *device,
 void jh_verify_attach(jh_verify_session_t *session, const jh_verify_io_t *io) {
   memset(session, 0, sizeof *session);
   session->io = *io;
+  session->read_step_ms = JH_VERIFY_READ_STEP_MS;
 }
 
 void jh_verify_close(jh_verify_session_t *session) {
@@ -313,7 +314,7 @@ static hal_status_t fill(jh_verify_session_t *session, const wait_t *wait) {
     return HAL_ETIMEOUT;
   const uint32_t left = wait->timeout_ms - elapsed;
   return read_ahead(
-      session, left < JH_VERIFY_READ_STEP_MS ? left : JH_VERIFY_READ_STEP_MS);
+      session, left < session->read_step_ms ? left : session->read_step_ms);
 }
 
 /* Append to line, shorter than limit, through the next line feed. */

@@ -165,7 +165,7 @@ void test_provider_initializes_real_br_sslio_without_arduino_wrapper(void) {
   TEST_ASSERT_EQUAL_INT(HAL_OK, jh_bearssl_blocking_io_init(&provider, &engine,
                                                             fd, 10u, cancelled,
                                                             service, nullptr));
-  TEST_ASSERT_EQUAL_STRING("aca13833b6f9ddffaea2041a01facc76829dc03b",
+  TEST_ASSERT_EQUAL_STRING("a3d598f81c1f605ac9e2003657dd1b50d8e3589b",
                            jh_bearssl_provider_source_revision());
   TEST_ASSERT_EQUAL_INT(0, close(fd));
 }

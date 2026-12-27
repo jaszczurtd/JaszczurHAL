@@ -6,7 +6,7 @@
  *        suites of the ESP32-S3 network hardware test.
  *
  * Every suite prints `JH_ESP32_NET check=<name> pass=<0|1> status=<status>`
- * per check; verify_network.py reads those lines from the debug serial port.
+ * per check; jh fixture verify reads those lines from the debug serial port.
  */
 #include <hal/core/hal_status.h>
 #include <hal/network/hal_net.h>

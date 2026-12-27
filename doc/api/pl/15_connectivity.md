@@ -307,7 +307,9 @@ rozgłaszania, funkcja nie wywołuje callbacku.
 przypisany adres IPv4 aktywnego interfejsu i jego maskę podsieci. Lista
 obejmuje też pętlę zwrotną i łącza punkt-punkt. Adres i maska są liczbami
 w kolejności bajtów hosta. Wyrażenie `address & netmask` daje adres podsieci.
-Skopiuj rekord, jeśli chcesz go użyć po powrocie z callbacku.
+Skopiuj rekord, jeśli chcesz go użyć po powrocie z callbacku. Pole `index`
+to numer interfejsu, czyli `scope_id` adresów IPv6 link-local na nim, albo 0,
+gdy system go nie podaje.
 
 Różnice względem urządzenia:
 

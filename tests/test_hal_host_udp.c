@@ -11,6 +11,7 @@ static hal_status_t check_interface(const hal_net_ipv4_interface_t *entry,
   TEST_ASSERT_EQUAL_UINT32(0u, host_bits & (host_bits + 1u));
   if (entry->address == UINT32_C(0x7f000001)) {
     TEST_ASSERT_NOT_EQUAL_UINT32(0u, entry->netmask);
+    TEST_ASSERT_NOT_EQUAL_UINT32(0u, entry->index);
     *found_loopback = true;
   }
   return HAL_OK;

@@ -46,7 +46,9 @@ typedef enum {
    * --expected-gspi-hz and --expected-gspi-program. */
   JH_VERIFY_OPT_RP_OTA = 1u << 24,
   /** --image-a and --image-b, the ESP-IDF builds of an OTA fixture. */
-  JH_VERIFY_OPT_IMAGES = 1u << 25
+  JH_VERIFY_OPT_IMAGES = 1u << 25,
+  /** --soak-seconds, of a fixture whose host side serves the device. */
+  JH_VERIFY_OPT_SOAK = 1u << 26
 } jh_verify_option_t;
 
 /** The options of a fixture with run_pair: both ports or both logs. */
@@ -84,6 +86,7 @@ typedef struct {
 } jh_verify_fact_t;
 
 typedef struct jh_verify_ota_options jh_verify_ota_options_t;
+typedef struct jh_verify_network_options jh_verify_network_options_t;
 
 /** Option values of one run. Absent strings are NULL. */
 typedef struct {
@@ -121,6 +124,8 @@ typedef struct {
   bool resume_stability; /**< --resume-stability. */
   /** What a fixture with secrets reads, jh_verify_ota.h; NULL otherwise. */
   const jh_verify_ota_options_t *ota;
+  /** What the network fixture reads, jh_verify_network.h; NULL otherwise. */
+  const jh_verify_network_options_t *network;
   /** NULL, or shows text, without a line end, to the person at the device: what
    * to do next and how a long run goes. */
   void (*prompt)(const char *text);
@@ -580,6 +585,7 @@ extern const jh_verify_fixture_t jh_verify_esp32s3_adc_scan;
 extern const jh_verify_fixture_t jh_verify_esp32s3_phase1;
 extern const jh_verify_fixture_t jh_verify_esp32s3_phase2;
 extern const jh_verify_fixture_t jh_verify_esp32s3_ota;
+extern const jh_verify_fixture_t jh_verify_esp32s3_network;
 extern const jh_verify_fixture_t jh_verify_freertos_smp;
 extern const jh_verify_fixture_t jh_verify_flash_transaction;
 extern const jh_verify_fixture_t jh_verify_gpio_irq_context;

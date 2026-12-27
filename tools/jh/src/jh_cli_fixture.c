@@ -2,6 +2,7 @@
  * fixture reports over its serial port, or in a captured --report; a fixture
  * with two devices has two ports or two logs. Exit 0 for the expected report,
  * 1 for another report, 3 when no report arrives or a port fails. */
+#include "jh_cli_fixture_network.h"
 #include "jh_cli_fixture_ota.h"
 #include "jh_hardware.h"
 #include "jh_serial.h"
@@ -53,6 +54,7 @@ static const struct {
      false},
     {opt_image_a, JH_VERIFY_OPT_IMAGES, "--image-a", false},
     {opt_image_b, JH_VERIFY_OPT_IMAGES, "--image-b", false},
+    {opt_soak_seconds, JH_VERIFY_OPT_SOAK, "--soak-seconds", false},
 };
 
 /* The options that name what a run read, and their JSON fields. */
@@ -222,6 +224,28 @@ uint32_t jh_cli_fixture_positive(jh_cli_t *ctx, jh_option_id_t option,
   return (uint32_t)value;
 }
 
+const char *jh_cli_fixture_path(jh_cli_t *ctx,
+                                const jh_verify_fixture_t *fixture,
+                                const char *name) {
+  return jh_cli_path(
+      ctx,
+      jh_cli_text(ctx,
+                  JH_PARTS(jh_span("tests/hardware/"), jh_span(fixture->name),
+                           jh_span("/"), jh_span(name))),
+      jh_cli_path(ctx, ctx->args.values[opt_root], ctx->base, true), false);
+}
+
+bool jh_cli_fixture_file(jh_cli_t *ctx, const char *path,
+                         jb_file_data_t *data) {
+  if (ctx->failure.status != HAL_OK)
+    return false;
+  const hal_status_t status = jb_file_read(path, jh_cli_limit(ctx), data);
+  return status == HAL_OK || status == HAL_ENOMEM
+             ? jh_cli_ok(ctx, status)
+             : jh_cli_error(ctx, status, 3,
+                            JH_PARTS(jh_span("cannot read "), jh_span(path)));
+}
+
 static const char *value_of(const jh_cli_t *ctx, jh_option_id_t option) {
   return ctx->args.present[option] ? ctx->args.values[option] : NULL;
 }
@@ -381,12 +405,7 @@ static bool read_hardware(jh_cli_t *ctx, const jh_verify_fixture_t *fixture,
     return true;
   const char *root =
       jh_cli_path(ctx, ctx->args.values[opt_root], ctx->base, true);
-  const char *tree =
-      jh_cli_path(ctx,
-                  jh_cli_text(ctx, JH_PARTS(jh_span("tests/hardware/"),
-                                            jh_span(fixture->name),
-                                            jh_span("/device_tree.json"))),
-                  root, false);
+  const char *tree = jh_cli_fixture_path(ctx, fixture, "device_tree.json");
   if (ctx->failure.status != HAL_OK ||
       !jh_cli_ok(ctx,
                  jh_hardware_registry_load(&hardware->registry, root,
@@ -896,13 +915,16 @@ int jh_cli_fixture_verify(jh_cli_t *ctx) {
   jh_verify_options_t options = {0};
   fixture_hardware_t hardware = {0};
   jh_cli_fixture_ota_t ota = {0};
+  jh_cli_fixture_network_t network = {0};
   jh_hardware_registry_init(&hardware.registry);
   int code = 0;
   if (fixture != NULL && read_options(ctx, fixture, &options) &&
       read_hardware(ctx, fixture, &hardware, &options) &&
       jh_cli_fixture_ota_read(ctx, fixture, &options, &ota) &&
+      jh_cli_fixture_network_read(ctx, fixture, &options, &network) &&
       check_output(ctx))
     code = check_fixture(ctx, fixture, &options);
+  jh_cli_fixture_network_release(&network);
   jh_cli_fixture_ota_release(&ota);
   jb_json_tree_destroy(hardware.reference);
   jh_hardware_destroy(&hardware.hardware);

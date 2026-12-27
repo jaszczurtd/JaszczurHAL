@@ -53,18 +53,21 @@ Prepare the pinned host dependencies explicitly before configuring:
 cmake -P scripts/jh_components.cmake -- component jhbase
 cmake -P scripts/jh_components.cmake -- component utf8proc
 cmake -P scripts/jh_components.cmake -- component pcre2
+cmake -P scripts/jh_components.cmake -- component bearssl
 ```
 
 The build also needs utf8proc, pinned by jhbase and prepared separately in
 `third_party/utf8proc`: the type catalogue checks units as printable NFC text
 through `jb::unicode`.
 
-PCRE2 lives in an ignored checkout selected by `third_party/pcre2_version.conf`.
-Configure and build verify its revision and cleanliness without downloading or
-changing dependencies. The shared jhbase checker verifies origin and actual
+PCRE2 and BearSSL live in ignored checkouts selected by
+`third_party/pcre2_version.conf` and `third_party/bearssl_version.conf`.
+Configure and build verify their revision and cleanliness without downloading
+or changing dependencies. The shared jhbase checker verifies origin and actual
 source bytes, including edits hidden by Git index flags. PCRE2's unused
 `deps/sljit` submodule must remain an empty directory. The executable statically
-links PCRE2-8 without JIT.
+links PCRE2-8 without JIT and BearSSL, which `jh fixture` uses for TLS servers
+and test certificates.
 
 Build from the JaszczurHAL checkout, with CMake 3.22 or later:
 
@@ -309,10 +312,13 @@ the speed and frame of the open port as its checks go.
 
 The port is locked exclusively. DTR and RTS go up as the RP and STM32
 fixtures expect and stay low for the ESP32-S3 ones, whose USB Serial/JTAG
-port would otherwise reset the chip. An ESP32-S3 port that is not there yet,
-as right after an upload, is waited for within the timeout, and one that
-fails during the run is opened again. After a fixture resets its board, the
-port is opened again under the same name once the device is back.
+port would otherwise reset the chip. `esp32s3_network` resets the board that
+way, because its firmware runs the suite once after a start. An ESP32-S3 port
+that is not there yet, as right after an upload, is waited for within the
+timeout, and one that fails during the run is opened again. Only
+`esp32s3_network` ends with 3 then, because the checks that the board reported
+meanwhile would be missing. After a fixture resets its board, the port is
+opened again under the same name once the device is back.
 
 The ESP32-S3 and STM32 fixtures report on their own: the command reads their
 lines until a report passes or the timeout ends. The STM32 ones first drop
@@ -373,6 +379,21 @@ also checks firmware that keeps BLE, WiFi and MQTT running during the update.
 `.build/esp-idf/image-a` and `image-b` of the fixture, and compares each
 application with its `jh_esp_idf_artifacts.json`. Besides the update it sends
 faulty uploads that the board must refuse.
+
+`esp32s3_network` is the other end of the board's network checks. The command
+serves the ports that the firmware announces on the address the firmware was
+built for, probes the servers of the board, and shows every serial line on
+stderr. `--soak-seconds` keeps up traffic that long after the suite, beyond
+the time of `--timeout-ms`. A port in use on the host exits with 3. The TLS
+checks of the services suite need the certificates of `jh fixture prepare`.
+
+`jh fixture prepare esp32s3_network --root <path> --host <IPv4>` creates them
+for the address of the host: a server certificate and its key in `.tls/` of
+the fixture, and the CA certificates for the firmware in `net_test_tls.h`. Git
+ignores these files. They are valid from the day before for `--valid-days`,
+30 by default. The key is readable by its owner only, except on Windows, where
+it gets the permissions of the directory. Build the firmware again after the
+command, since the board trusts only the new CA.
 
 The text output and the `--json` result (`command: "fixture.verify"`) give
 `result` (`pass` or `fail`), the `message` of a failed check and the
@@ -1109,8 +1130,8 @@ root, bindings directory or registry file exits with 3.
 These codes belong to this CLI. Existing `jh-vscode` commands keep their
 current entrypoint and exit codes.
 
-Install the executable and the licenses of PCRE2, jhbase, Ryu, utf8proc and
-JaszczurHAL with `cmake --install <build> --config Release
+Install the executable and the licenses of PCRE2, BearSSL, jhbase, Ryu,
+utf8proc and JaszczurHAL with `cmake --install <build> --config Release
 --component jh --prefix <destination>`. The binary can be moved with its
 installation prefix; it does not require the source tree to run.
 

@@ -339,13 +339,13 @@ ustawia `vcvarsall.bat` tej instalacji; Ninja pochodzi z PATH albo z instalacji.
 To środowisko przejmuje `scripts/jh_msvc_environment.cmake`, zachowując katalogi
 ze znakami spoza ASCII, np. profil użytkownika.
 Niczego nie pobiera; zarządzane checkouty przygotowują
-`scripts/ensure_jhbase.sh`, `scripts/ensure_utf8proc.sh`
-i `scripts/ensure_pcre2.sh`.
+`scripts/ensure_jhbase.sh`, `scripts/ensure_utf8proc.sh`,
+`scripts/ensure_pcre2.sh` i `scripts/ensure_bearssl.sh`.
 
 Klucz buildu obejmuje źródła `tools/jh` oraz pliki spoza `tools/jh`
 wymienione w `scripts/jh_tool_inputs.cmake` (czytane przez nie moduły CMake
-i pliki pinów, skrypty bootstrapu i rdzeń SHA-256 HAL), zweryfikowane rewizje jhbase, utf8proc
-i PCRE2, wariant hosta, kompilator, generator, typ buildu i wersję CMake.
+i pliki pinów, skrypty bootstrapu i rdzeń SHA-256 HAL), zweryfikowane rewizje jhbase, utf8proc,
+PCRE2 i BearSSL, wariant hosta, kompilator, generator, typ buildu i wersję CMake.
 Wynik leży w `.build/host-tools/<wariant>/<klucz>/bin` razem z `manifest.json`
 zapisującym te wejścia i SHA-256 programu; ponowne użycie wymaga tego samego
 klucza w manifeście i zgodnej sumy pliku, nigdy PATH, numeru wersji ani
@@ -621,8 +621,8 @@ zobacz [Kompilacja biblioteki JaszczurHAL](../../pl/lib_compilation.md).
 ## Zarządzanie zależnościami
 
 Skrypty `ensure_*.sh`, aktualizator i instalator Windows przekazują opcje
-do `scripts/jh_components.cmake`. CMake i Git przygotowują jhbase, utf8proc
-i PCRE2 przed zbudowaniem `jh`. Następnie `jh components ensure` weryfikuje
+do `scripts/jh_components.cmake`. CMake i Git przygotowują jhbase, utf8proc,
+PCRE2 i BearSSL przed zbudowaniem `jh`. Następnie `jh components ensure` weryfikuje
 repozytoria Git, wersje, archiwa i sumy SHA-256. Kolejność i nazwy określa
 `config/tooling/managed_components.json`. Przy `JH_WITH_INSTALLER=OFF`
 polecenie `jh components source` nadal przygotowuje źródła z Gita,
@@ -646,7 +646,7 @@ Katalog zarządzany przez Git zawsze odpowiada dokładnie wskazanemu commitowi.
 Skrypt klonuje brakujący lub pusty katalog ze wskazanego ref i zastępuje
 checkout z innym commitem. Katalog z plikami, który nie jest repozytorium Git,
 zastępuje tylko dla komponentów oznaczonych `clean`, z wyjątkiem jhbase,
-utf8proc i PCRE2; przy pozostałych kończy pracę błędem. `--verify-only`
+utf8proc, PCRE2 i BearSSL; przy pozostałych kończy pracę błędem. `--verify-only`
 zgłasza niezgodność bez wprowadzania zmian.
 
 `jh components` ponawia nieudane pobranie przypiętego commita, najwyżej trzy

@@ -296,7 +296,7 @@ foreach(section IN ITEMS gitComponents defaultOrder)
         list(APPEND ${section} "${id}")
     endforeach()
 endforeach()
-set(seeds jhbase utf8proc pcre2)
+set(seeds jhbase utf8proc pcre2 bearssl)
 if(mode MATCHES "^(all|source-components)$")
     if(mode STREQUAL "all")
         set(requested ${defaultOrder})
@@ -319,8 +319,8 @@ else()
     endif()
     if(name IN_LIST seeds)
         if(NOT name STREQUAL "jhbase" AND "$ENV{JH_JHBASE_DIR}" STREQUAL "")
-            # Authenticate the verifier before including it. A direct PCRE2
-            # or Unicode request may be the first call on a fresh checkout.
+            # Authenticate the verifier before including it. A direct request
+            # for one of the others may be the first call on a fresh checkout.
             jh_seed_component(jhbase "")
         endif()
         if(NOT "${dir}" STREQUAL "")

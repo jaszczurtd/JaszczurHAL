@@ -55,18 +55,21 @@ Przed konfiguracją przygotuj zależności hosta w wersjach wskazanych przez rep
 cmake -P scripts/jh_components.cmake -- component jhbase
 cmake -P scripts/jh_components.cmake -- component utf8proc
 cmake -P scripts/jh_components.cmake -- component pcre2
+cmake -P scripts/jh_components.cmake -- component bearssl
 ```
 
 Build wymaga też utf8proc, którego pin dostarcza jhbase, w osobnym checkoutcie
 `third_party/utf8proc`: katalog typów sprawdza jednostki jako drukowalny tekst
 NFC przez `jb::unicode`.
 
-PCRE2 znajduje się w ignorowanym checkoutcie wskazanym przez
-`third_party/pcre2_version.conf`. Konfiguracja i build sprawdzają rewizję oraz
-czystość źródeł bez pobierania i zmieniania zależności. Wspólny helper jhbase
+PCRE2 i BearSSL znajdują się w ignorowanych checkoutach wskazanych przez
+`third_party/pcre2_version.conf` i `third_party/bearssl_version.conf`.
+Konfiguracja i build sprawdzają ich rewizję oraz czystość źródeł bez
+pobierania i zmieniania zależności. Wspólny helper jhbase
 sprawdza origin i rzeczywiste bajty źródeł, także zmiany ukryte flagami indeksu
 Gita. Nieużywany submoduł `deps/sljit` musi pozostać pustym katalogiem.
-Program linkuje statycznie PCRE2-8 bez JIT.
+Program linkuje statycznie PCRE2-8 bez JIT oraz BearSSL, którego `jh fixture`
+używa do serwerów TLS i certyfikatów testowych.
 
 Buduj z katalogu checkoutu JaszczurHAL, na CMake co najmniej 3.22:
 
@@ -323,11 +326,13 @@ zmienia prędkość oraz format ramki otwartego portu.
 
 Port jest blokowany na wyłączność. DTR i RTS idą w górę, jak oczekują
 stanowiska RP i STM32, a dla ESP32-S3 zostają w stanie niskim, bo inaczej
-port USB Serial/JTAG zresetowałby układ. Na port ESP32-S3, którego jeszcze
-nie ma, na przykład zaraz po wgraniu, polecenie czeka w ramach timeoutu,
-a port, który zawiedzie w trakcie przebiegu, otwiera ponownie. Gdy stanowisko
-zresetuje płytkę, port otwiera się ponownie pod tą samą nazwą, kiedy
-urządzenie wróci.
+port USB Serial/JTAG zresetowałby układ. `esp32s3_network` resetuje w ten
+sposób płytkę, bo jej firmware wykonuje zestaw raz po starcie. Na port
+ESP32-S3, którego jeszcze nie ma, na przykład zaraz po wgraniu, polecenie
+czeka w ramach timeoutu, a port, który zawiedzie w trakcie przebiegu, otwiera
+ponownie. Tylko `esp32s3_network` kończy się wtedy kodem 3, bo zabrakłoby
+sprawdzeń, które płytka zgłosiła w tym czasie. Gdy stanowisko zresetuje
+płytkę, port otwiera się ponownie pod tą samą nazwą, kiedy urządzenie wróci.
 
 Stanowiska ESP32-S3 i STM32 raportują same: polecenie czyta ich linie, aż
 raport przejdzie albo minie timeout. Stanowiska STM32 najpierw odrzucają to,
@@ -390,6 +395,21 @@ w trakcie aktualizacji utrzymuje działające BLE, WiFi i MQTT.
 `.build/esp-idf/image-a` i `image-b` stanowiska, i porównuje każdą aplikację
 z jej `jh_esp_idf_artifacts.json`. Oprócz aktualizacji wysyła błędne uploady,
 które płytka musi odrzucić.
+
+`esp32s3_network` jest drugą stroną testów sieciowych płytki. Polecenie
+obsługuje porty ogłoszone przez firmware na adresie, dla którego firmware
+zbudowano, sprawdza serwery płytki i pokazuje każdą linię portu szeregowego na
+stderr. `--soak-seconds` podtrzymuje ruch przez podany czas po zestawie, ponad
+czas z `--timeout-ms`. Port zajęty na komputerze daje kod 3. Testy TLS
+z zestawu usług wymagają certyfikatów z `jh fixture prepare`.
+
+`jh fixture prepare esp32s3_network --root <path> --host <IPv4>` tworzy je dla
+adresu komputera: certyfikat serwera i jego klucz w katalogu `.tls/`
+stanowiska oraz certyfikaty CA dla firmware w `net_test_tls.h`. Git ignoruje
+te pliki. Są ważne od poprzedniego dnia przez `--valid-days`, domyślnie 30.
+Klucz może odczytać tylko jego właściciel; na Windows plik dostaje
+uprawnienia katalogu. Po tym poleceniu zbuduj firmware od nowa, bo płytka ufa
+tylko nowemu CA.
 
 Wynik tekstowy i wynik `--json` (`command: "fixture.verify"`) podają `result`
 (`pass` albo `fail`), `message` nieudanego sprawdzenia i zgłoszone wartości
@@ -1145,7 +1165,7 @@ Brak roota, katalogu typów albo pliku rejestru daje kod 3.
 To kody tego CLI. Dotychczasowe polecenia `jh-vscode` zachowują swój
 entrypoint i kody zakończenia.
 
-Executable oraz licencje PCRE2, jhbase, Ryu, utf8proc i JaszczurHAL instaluje
+Executable oraz licencje PCRE2, BearSSL, jhbase, Ryu, utf8proc i JaszczurHAL instaluje
 `cmake --install <build> --config Release --component jh --prefix <destination>`. Program można przenieść wraz z prefixem
 instalacji; do uruchomienia nie potrzebuje drzewa źródeł.
 

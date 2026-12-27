@@ -13,6 +13,8 @@
 #include <stdlib.h>
 #include <winsock2.h>
 #include <ws2tcpip.h>
+/* After winsock2.h, which it builds on. */
+#include <iphlpapi.h>
 #define JH_IFF_POINT_TO_POINT IFF_POINTTOPOINT
 #else
 #include <errno.h>
@@ -41,7 +43,8 @@ jh_host_ipv4_visit_entry(const jh_host_ipv4_entry_t *entry,
     return HAL_OK;
   }
   if (interfaces != NULL) {
-    const hal_net_ipv4_interface_t item = {entry->address, entry->netmask};
+    const hal_net_ipv4_interface_t item = {entry->address, entry->netmask,
+                                           entry->index};
     return interfaces(&item, context);
   }
   if (!entry->broadcast || entry->loopback || entry->point_to_point ||
@@ -59,11 +62,13 @@ jh_host_ipv4_visit_entry(const jh_host_ipv4_entry_t *entry,
 }
 
 static hal_status_t visit_address(const ipv4_visitor_t *visitor,
-                                  unsigned long flags, uint32_t address,
-                                  uint32_t netmask, uint32_t broadcast) {
+                                  unsigned long flags, uint32_t index,
+                                  uint32_t address, uint32_t netmask,
+                                  uint32_t broadcast) {
   const jh_host_ipv4_entry_t entry = {
       .address = address,
       .netmask = netmask,
+      .index = index,
       .reported_broadcast = broadcast,
       .up = (flags & IFF_UP) != 0u,
       .broadcast = (flags & IFF_BROADCAST) != 0u,
@@ -74,6 +79,25 @@ static hal_status_t visit_address(const ipv4_visitor_t *visitor,
 }
 
 #ifdef _WIN32
+/* The number of the interface with address, in network order, or 0. */
+static uint32_t interface_index(DWORD address) {
+  MIB_IPADDRTABLE *table = NULL;
+  ULONG size = 0;
+  uint32_t index = 0;
+  if (GetIpAddrTable(NULL, &size, FALSE) == ERROR_INSUFFICIENT_BUFFER) {
+    table = malloc(size);
+  }
+  if (table != NULL && GetIpAddrTable(table, &size, FALSE) == NO_ERROR) {
+    for (DWORD i = 0; i < table->dwNumEntries; ++i) {
+      if (table->table[i].dwAddr == address) {
+        index = table->table[i].dwIndex;
+      }
+    }
+  }
+  free(table);
+  return index;
+}
+
 static hal_status_t visit_interfaces(SOCKET socket,
                                      const ipv4_visitor_t *visitor) {
   INTERFACE_INFO *list = NULL;
@@ -110,7 +134,10 @@ static hal_status_t visit_interfaces(SOCKET socket,
         ipv4_host_order(&item->iiNetmask.AddressIn.sin_addr);
     /* iiBroadcastAddress usually holds 255.255.255.255, so the mask gives
      * the directed broadcast. */
-    status = visit_address(visitor, item->iiFlags, address, netmask, 0u);
+    status = visit_address(
+        visitor, item->iiFlags,
+        interface_index(item->iiAddress.AddressIn.sin_addr.s_addr), address,
+        netmask, 0u);
   }
   free(list);
   return status;
@@ -154,9 +181,10 @@ static hal_status_t visit_ipv4(const ipv4_visitor_t *visitor) {
       broadcast = ipv4_host_order(
           &((const struct sockaddr_in *)item->ifa_broadaddr)->sin_addr);
     }
-    status = visit_address(visitor, item->ifa_flags,
-                           ipv4_host_order(&address->sin_addr),
-                           ipv4_host_order(&netmask->sin_addr), broadcast);
+    status =
+        visit_address(visitor, item->ifa_flags, if_nametoindex(item->ifa_name),
+                      ipv4_host_order(&address->sin_addr),
+                      ipv4_host_order(&netmask->sin_addr), broadcast);
   }
   freeifaddrs(list);
   return status;

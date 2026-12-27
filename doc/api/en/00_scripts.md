@@ -315,13 +315,14 @@ on Windows. A CMake older than the generator of the installed Visual Studio
 installation; `scripts/jh_msvc_environment.cmake` takes that environment and
 keeps non-ASCII directories such as a user profile. The bootstrap downloads
 nothing; the managed checkouts come from `scripts/ensure_jhbase.sh`,
-`scripts/ensure_utf8proc.sh` and `scripts/ensure_pcre2.sh`.
+`scripts/ensure_utf8proc.sh`, `scripts/ensure_pcre2.sh` and
+`scripts/ensure_bearssl.sh`.
 
 The key of a build covers the `tools/jh` sources and the files outside
 `tools/jh` that `scripts/jh_tool_inputs.cmake` lists (the CMake modules and
 pin files they read, the bootstrap scripts and the HAL SHA-256 core), the verified revisions of
-jhbase, utf8proc and PCRE2, the host variant, the compiler, the generator,
-the build type and the CMake version. The result lives in
+jhbase, utf8proc, PCRE2 and BearSSL, the host variant, the compiler, the
+generator, the build type and the CMake version. The result lives in
 `.build/host-tools/<variant>/<key>/bin` with a `manifest.json` that records
 those inputs and the SHA-256 of the executable; it is reused only when the
 manifest names the same key and the file still matches, never through PATH,
@@ -588,8 +589,8 @@ see [JaszczurHAL Library Compilation](../../en/lib_compilation.md).
 ## Dependency management
 
 The `ensure_*.sh` launchers, updater and Windows setup pass options to
-`scripts/jh_components.cmake`. CMake and Git prepare jhbase, utf8proc
-and PCRE2 before building `jh`. Then `jh components ensure` checks Git
+`scripts/jh_components.cmake`. CMake and Git prepare jhbase, utf8proc, PCRE2
+and BearSSL before building `jh`. Then `jh components ensure` checks Git
 repositories, versions, archives and SHA-256 digests. The component order
 and names come from `config/tooling/managed_components.json`.
 With `JH_WITH_INSTALLER=OFF`, `jh components source` still prepares Git
@@ -610,7 +611,7 @@ for a focused build or diagnostic.
 Git-backed managed directories are exact-commit installations. The manager
 clones a missing or empty directory at the pinned ref and replaces a checkout
 at another commit. It replaces a non-Git directory that holds files only for
-components marked `clean`, except jhbase, utf8proc and PCRE2; for the others
+components marked `clean`, except jhbase, utf8proc, PCRE2 and BearSSL; for the others
 it stops with an error. `--verify-only` reports a mismatch without modifying it.
 
 `jh components` runs a failed fetch of the pinned commit again, up to three

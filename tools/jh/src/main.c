@@ -23,8 +23,8 @@ static const option_spec_t options[] = {
      "Atomically write command output (fixture verify: the values of a "
      "passing run)"},
     {"root", "<path>",
-     "JaszczurHAL checkout the generator reads (fixture verify: the checkout "
-     "whose tests directory holds the fixture)"},
+     "JaszczurHAL checkout the generator reads (fixture commands: the "
+     "checkout whose tests directory holds the fixture)"},
     {"bindings", "<path>",
      "Directory of HAL types (default: <root>/config/hardware/bindings)"},
     {"output-root", "<path>",
@@ -179,7 +179,8 @@ static const option_spec_t options[] = {
      "Select a BOOTSEL mount, block path or volume GUID"},
     {"host", "<name|IPv4>",
      "Explicit destination for OTA discovery or upload (fixture verify: where "
-     "to look for the device)"},
+     "to look for the device; fixture prepare: IPv4 address of the host that "
+     "the firmware uses)"},
     {"listen-port", "<port>",
      "OTA discovery reply or upload TCP callback port (0 selects a free port)"},
     {"password-env", "<name>",
@@ -327,6 +328,11 @@ static const option_spec_t options[] = {
     {"image-b", "<path>",
      "ESP-IDF build of image B (fixture verify; default: "
      ".build/esp-idf/image-b of the fixture)"},
+    {"soak-seconds", "<count>",
+     "Keep up traffic this long after the suite (fixture verify; default: no "
+     "soak run)"},
+    {"valid-days", "<count>",
+     "How long the certificates are valid (fixture prepare; default: 30)"},
     {"json", NULL, "Write a versioned JSON result on stdout"},
     {"json-version", "<major>",
      "Require a supported JSON result major version (1)"},
@@ -890,7 +896,12 @@ static const jh_command_spec_t commands[] = {
       opt_expected_gspi_program,
       opt_image_a,
       opt_image_b,
+      opt_soak_seconds,
       opt_count}},
+    {"fixture",
+     "prepare",
+     "fixture.prepare",
+     {opt_root, opt_host, opt_valid_days, opt_count}},
 };
 
 static const char usage[] =
@@ -1087,7 +1098,10 @@ static const char device_usage[] =
     "<name>]\n"
     "          [--artifact-dir <path>] [--status-only] [--coexistence]\n"
     "          [--expected-gspi-hz <number>] [--expected-gspi-program <0|1>]\n"
-    "          [--image-a <path>] [--image-b <path>] [--json]\n\n"
+    "          [--image-a <path>] [--image-b <path>]\n"
+    "          [--soak-seconds <count>] [--json]\n"
+    "       jh fixture prepare <fixture> --root <path> --host <IPv4>\n"
+    "          [--valid-days <count>] [--json]\n\n"
     "Read JSON, select a value and optionally compare or write it,\n"
     "generate the C defaults of the HAL component types or the feature\n"
     "registry artifacts, evaluate a project's hal_project_config.h as\n"
@@ -1212,7 +1226,7 @@ static void select_command(jh_cli_t *ctx) {
         count >= 2 ? jb_string_data(jh_list_at(&ctx->args.command, 1)) : "";
     for (size_t i = 0; i < COUNTOF(commands); ++i)
       if ((count < 3 || i == cmd_firmware_write || i == cmd_ide_vscode ||
-           i == cmd_fixture_verify) &&
+           i == cmd_fixture_verify || i == cmd_fixture_prepare) &&
           strcmp(first, commands[i].first) == 0 &&
           strcmp(second, commands[i].second) == 0) {
         ctx->command = &commands[i];
@@ -1586,6 +1600,8 @@ static int dispatch(jh_cli_t *ctx, size_t argc, const char *const *argv) {
     return jh_cli_artifact(ctx, (jh_command_id_t)(ctx->command - commands));
   case cmd_fixture_verify:
     return jh_cli_fixture_verify(ctx);
+  case cmd_fixture_prepare:
+    return jh_cli_fixture_prepare(ctx);
   }
   (void)jh_cli_require(ctx, HAL_EINTERNAL, 3, "unexpected failure");
   return 0;

@@ -454,10 +454,19 @@ static inline uint64_t jh_native_monotonic_ms(void) {
 #endif
 
 /**
+ * A reset may follow bytes that were not read yet. A readable socket is left
+ * to the read, which returns them before the error.
+ */
+static inline bool jh_native_wait_failed(bool error, bool readable) {
+  return error && !readable;
+}
+
+/**
  * Wait until @p fd is readable and/or writable or reports an error.
  * @return >0 when ready (@p out_failed tells whether the socket flagged an
- *         error), 0 on timeout, <0 on failure (see jh_native_last_error()).
- *         HAL_NET_TIMEOUT_FOREVER waits without a limit.
+ *         error and has nothing to read), 0 on timeout, <0 on failure (see
+ *         jh_native_last_error()). HAL_NET_TIMEOUT_FOREVER waits without a
+ *         limit.
  */
 static inline int jh_native_wait(jh_native_fd_t fd, bool read, bool write,
                                  uint32_t timeout_ms, bool *out_failed) {
@@ -480,7 +489,9 @@ static inline int jh_native_wait(jh_native_fd_t fd, bool read, bool write,
       continue;
     }
     if (status > 0) {
-      *out_failed = (entry.revents & (POLLERR | POLLNVAL)) != 0;
+      *out_failed =
+          jh_native_wait_failed((entry.revents & (POLLERR | POLLNVAL)) != 0,
+                                (entry.revents & POLLIN) != 0);
     }
     return status;
   }
@@ -514,7 +525,8 @@ static inline int jh_native_wait(jh_native_fd_t fd, bool read, bool write,
              timeout_pointer);
 #endif
   if (status > 0) {
-    *out_failed = FD_ISSET(fd, &error_set) != 0;
+    *out_failed = jh_native_wait_failed(FD_ISSET(fd, &error_set) != 0,
+                                        FD_ISSET(fd, &read_set) != 0);
   }
   return status;
 #endif

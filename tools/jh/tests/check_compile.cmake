@@ -718,7 +718,7 @@ if(NOT CMAKE_HOST_WIN32)
     "buildDir": "${project}/.build/firmware"
   }]=])
   file(WRITE "${esp_project}/app.c" "void app_main(void) {}\n")
-  file(WRITE "${esp_project}/hal_project_config.h" "#define HAL_ENABLE_TLS\n")
+  file(WRITE "${esp_project}/hal_project_config.h" "#define HAL_ENABLE_CJSON\n")
   set(esp_python "${work}/bin/esp-python")
   set(fallback_python "${work}/bin/python3")
   set(component_stub "${work}/bin/component-installer")
@@ -746,7 +746,7 @@ exit 1
     --verbose --json)
   set(ENV{PATH} "${saved_path}")
   string(JSON message GET "${stdout}" message)
-  contains("${message}" "stage=prepare-feature-dependencies failed: selected interpreter: bearssl"
+  contains("${message}" "stage=prepare-feature-dependencies failed: selected interpreter: cjson"
     "ESP component interpreter")
   contains("${stderr}" "+ " "ESP verbose logs the dependency command")
   contains("${stderr}" "'--repo-root'" "ESP verbose quotes command arguments")
@@ -768,7 +768,7 @@ exit 1
   invoke(5 compile --root "${root}" --project "${esp_project}" --python "${esp_python}"
     --json)
   string(JSON message GET "${stdout}" message)
-  contains("${message}" "stage=prepare-feature-dependencies failed: selected interpreter: bearssl"
+  contains("${message}" "stage=prepare-feature-dependencies failed: selected interpreter: cjson"
     "ESP backend accepts the buildRoot from the Windows host configuration")
   unset(ENV{JH_TEST_ESP_PYTHON})
   foreach(key IN ITEMS JH_WITH_INSTALLER JH_COMPONENT_EXECUTABLE JH_COMPONENT_EXECUTABLE_ROOT)

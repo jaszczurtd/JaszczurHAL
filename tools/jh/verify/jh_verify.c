@@ -24,6 +24,7 @@ static const jh_verify_fixture_t *const fixtures[] = {
     &jh_verify_bluetooth_gamepad,
     &jh_verify_rp_ota,
     &jh_verify_esp32s3_ota,
+    &jh_verify_esp32s3_network,
 };
 
 const jh_verify_fixture_t *jh_verify_find(const char *name) {

@@ -17,28 +17,6 @@ static bool is_esp(const jh_verify_fixture_t *fixture) {
   return (fixture->accepted & JH_VERIFY_OPT_IMAGES) != 0;
 }
 
-/* name below the directory of the fixture. */
-static const char *fixture_path(jh_cli_t *ctx,
-                                const jh_verify_fixture_t *fixture,
-                                const char *name) {
-  return jh_cli_path(
-      ctx,
-      jh_cli_text(ctx,
-                  JH_PARTS(jh_span("tests/hardware/"), jh_span(fixture->name),
-                           jh_span("/"), jh_span(name))),
-      jh_cli_path(ctx, ctx->args.values[opt_root], ctx->base, true), false);
-}
-
-static bool read_file(jh_cli_t *ctx, const char *path, jb_file_data_t *data) {
-  if (ctx->failure.status != HAL_OK)
-    return false;
-  const hal_status_t status = jb_file_read(path, jh_cli_limit(ctx), data);
-  return status == HAL_OK || status == HAL_ENOMEM
-             ? jh_cli_ok(ctx, status)
-             : jh_cli_error(ctx, status, 3,
-                            JH_PARTS(jh_span("cannot read "), jh_span(path)));
-}
-
 static bool refuse(jh_cli_t *ctx, const char *path, const char *reason) {
   return jh_cli_error(ctx, HAL_ECONFIG, 2,
                       JH_PARTS(jh_span(path), jh_span(": "), jh_span(reason)));
@@ -49,7 +27,7 @@ static bool read_header(jh_cli_t *ctx, const char *path,
                         jb_string_t *password) {
   jb_file_data_t header = {0};
   bool found = false;
-  if (!read_file(ctx, path, &header))
+  if (!jh_cli_fixture_file(ctx, path, &header))
     return false;
   const hal_status_t status = jh_verify_ota_password(
       (jb_json_span_t){(const char *)header.data, header.length}, password,
@@ -73,7 +51,7 @@ static bool read_password(jh_cli_t *ctx, const jh_verify_fixture_t *fixture,
                       2, "cannot read the OTA password environment variable"))
     return false;
   return jb_string_size(password) != 0 ||
-         read_header(ctx, fixture_path(ctx, fixture, fixture->secrets),
+         read_header(ctx, jh_cli_fixture_path(ctx, fixture, fixture->secrets),
                      password);
 }
 
@@ -109,8 +87,8 @@ static bool read_rp_build(jh_cli_t *ctx, const jh_verify_fixture_t *fixture,
       jh_cli_path(ctx, "hardware-B.signed.ota", build, false);
   jb_file_data_t application = {0}, packaged = {0};
   hal_status_t status = HAL_OK;
-  if (read_file(ctx, ota->binary, &application) &&
-      read_file(ctx, container, &packaged))
+  if (jh_cli_fixture_file(ctx, ota->binary, &application) &&
+      jh_cli_fixture_file(ctx, container, &packaged))
     status = jh_verify_ota_offset(
         (jb_json_span_t){(const char *)packaged.data, packaged.length},
         ota->target, &ota->program_offset);
@@ -161,7 +139,7 @@ static bool read_application(jh_cli_t *ctx, const char *build,
   image->path =
       jh_cli_path(ctx, jh_cli_text(ctx, JH_PARTS(name)), build, false);
   image->sha256 = jh_cli_text(ctx, JH_PARTS(sha256));
-  if (!read_file(ctx, image->path, data))
+  if (!jh_cli_fixture_file(ctx, image->path, data))
     return false;
   jh_sha256_data_hex(data->data, data->length, digest);
   if (data->length != (uint64_t)size || strcmp(digest, image->sha256) != 0)
@@ -179,7 +157,7 @@ static bool read_esp_build(jh_cli_t *ctx, const jh_verify_fixture_t *fixture,
   const char *build =
       ctx->args.present[option]
           ? jh_cli_path(ctx, ctx->args.values[option], ctx->base, true)
-          : fixture_path(ctx, fixture, name);
+          : jh_cli_fixture_path(ctx, fixture, name);
   const char *manifest = jh_cli_path(ctx, ESP_MANIFEST, build, false);
   jb_json_tree_t *tree = NULL;
   jb_json_tree_view_t root = {0};

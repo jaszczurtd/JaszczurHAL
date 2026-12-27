@@ -1615,9 +1615,9 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:bearssl@2024-09-23",
+      "bom-ref": "pkg:bearssl@2026-12-26",
       "name": "BearSSL",
-      "version": "2024-09-23",
+      "version": "2026-12-26",
       "scope": "optional",
       "licenses": [
         {
@@ -1629,7 +1629,7 @@
       "supplier": {
         "name": "Thomas Pornin and bearssl-esp8266 contributors"
       },
-      "purl": "pkg:github/jaszczurtd/bearssl-esp8266@aca13833b6f9ddffaea2041a01facc76829dc03b",
+      "purl": "pkg:github/jaszczurtd/bearssl-esp8266@a3d598f81c1f605ac9e2003657dd1b50d8e3589b",
       "externalReferences": [
         {
           "type": "website",
@@ -1654,11 +1654,11 @@
       "properties": [
         {
           "name": "jaszczurhal:commit",
-          "value": "aca13833b6f9ddffaea2041a01facc76829dc03b"
+          "value": "a3d598f81c1f605ac9e2003657dd1b50d8e3589b"
         },
         {
           "name": "jaszczurhal:notes",
-          "value": "Git-ignored exact-commit BearSSL checkout plus tracked JaszczurHAL transport/provider adapters. Host, RP and STM32 builds compile the managed upstream sources."
+          "value": "Git-ignored exact-commit BearSSL checkout plus tracked JaszczurHAL transport/provider adapters. Host, RP and STM32 builds compile the managed upstream sources, and the host tool jh links them for the TLS servers and test certificates of jh fixture."
         },
         {
           "name": "jaszczurhal:pin",
@@ -2624,5 +2624,5 @@
       ]
     }
   ],
-  "serialNumber": "urn:uuid:2c52f402-1c26-fdd6-6772-6e3aca72193a"
+  "serialNumber": "urn:uuid:e40f210c-5431-f765-3431-c715b4c090eb"
 }

@@ -2,9 +2,10 @@
 
 `tests/hardware/esp32s3_network` runs the native ESP-IDF network backend on
 the `waveshare-esp32-s3-zero` profile against a fixture on a Linux host in the
-same LAN. The board needs only its native USB cable and a WiFi network; the
-host needs Python with `pyserial` (and `cryptography` for the SERVICES
-suite) and must accept inbound connections on the fixture ports.
+same LAN. The board needs only its native USB cable and a WiFi network. The
+host runs `scripts/jh` and must accept inbound connections on the fixture
+ports; the probes of the board's link-local address need IPv6 enabled on the
+network interface of the host.
 
 The default build runs the basic suite; the `SERVICES` variant runs the
 services suite.
@@ -87,7 +88,7 @@ credentials stay on the machine:
 #pragma once
 #define JH_NET_TEST_SSID "network-name"
 #define JH_NET_TEST_PASSWORD "network-password"
-#define JH_NET_TEST_HOST "192.168.1.10"  /* host running verify_network.py */
+#define JH_NET_TEST_HOST "192.168.1.10"  /* host running jh fixture verify */
 /* SERVICES suite only: the board's WireGuard key and the host's public key. */
 #define JH_NET_TEST_WG_PRIVATE_KEY "board-private-key"
 #define JH_NET_TEST_WG_PEER_PUBLIC_KEY "host-public-key"
@@ -103,14 +104,14 @@ as its peer and `AllowedIPs = 10.77.0.2/32`. Creating the interface needs
 root; the verifier then runs as an ordinary user. TLS uses a test CA:
 
 ```bash
-python3 tests/hardware/esp32s3_network/verify_network.py prepare-tls \
-  --host 192.168.1.10
+scripts/jh fixture prepare esp32s3_network --root . --host 192.168.1.10
 ```
 
-It writes the CA, the server certificate for the public wildcard-DNS name
-`192-168-1-10.sslip.io` (the board resolves it through its DNS) and an
-unrelated CA to the ignored `.tls/` directory, and the firmware header
-`net_test_tls.h`. Build after it; the certificates are valid for 30 days.
+It creates a CA and the server certificate for the public wildcard-DNS name
+`192-168-1-10.sslip.io`, which the board resolves through its DNS. The files
+of the host go to the ignored `.tls/` directory. The firmware header
+`net_test_tls.h` holds that CA and an unrelated one, so build after this
+command. The certificates are valid for 30 days or `--valid-days`.
 
 The firmware announces the host address and its ports; the verifier serves
 exactly those. Port numbers live only in the suite sources.
@@ -129,17 +130,19 @@ scripts/jh esp flash --root . \
   --name jh_esp32_network_hardware \
   --port /dev/serial/by-id/usb-Espressif_USB_JTAG_serial_debug_unit_SERIAL-if00
 
-python3 tests/hardware/esp32s3_network/verify_network.py run \
+scripts/jh fixture verify esp32s3_network --root . \
   --port /dev/serial/by-id/usb-Espressif_USB_JTAG_serial_debug_unit_SERIAL-if00
 ```
 
 For the services suite add `--variant SERVICES` to the build and flash
-commands. The verifier starts its services after the firmware's `ready` line
-and sends `GO`. In the basic suite it probes the servers when the firmware
+commands. The firmware runs its suite once after a start, so the verifier
+resets the board first. It starts its services after the firmware's `ready`
+line and sends `GO`. In the basic suite it probes the servers when the firmware
 reports `check=serve`, then sends `RESTART`, `STOP` and `DONE`. It succeeds
 only when every check passed, none is missing, the board did not reset and
-every host probe succeeded; it prints one JSON summary. `--raw-log FILE` also
-writes every serial line, the panic output included.
+every host probe succeeded; otherwise it names what failed. Every serial line,
+the panic output included, appears on stderr as it comes; add `2> net.log` to
+keep them in a file. `--json` prints the result as JSON.
 
 `--soak-seconds N` adds a soak run after the suite: the basic suite runs TCP
 echo and DNS in `app_task0()` and UDP echo in `app_task1()`, the services

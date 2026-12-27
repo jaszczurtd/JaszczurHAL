@@ -16,7 +16,8 @@ extern "C" {
 
 /** Longest line a verifier accepts by default, newline included. */
 #define JH_VERIFY_LINE_LIMIT 4096u
-/** Each read waits at most this long, so the deadline is checked often. */
+/** Each read waits at most this long, unless a verifier sets less, so the
+ * deadline is checked often. */
 #define JH_VERIFY_READ_STEP_MS 100u
 /** A write that makes no progress for this long fails. */
 #define JH_VERIFY_WRITE_TIMEOUT_MS 5000u
@@ -61,6 +62,9 @@ typedef struct {
   uint32_t baud;
   bool raise; /**< Every open raises DTR and RTS; otherwise both stay low. */
   uint32_t waited_ms; /**< How long jh_verify_open waited for the port. */
+  /** Longest wait of one read: JH_VERIFY_READ_STEP_MS, or less for a verifier
+   * whose idle callback has other work that must not wait. */
+  uint32_t read_step_ms;
   unsigned char buffer[256];
   size_t start, end;
 } jh_verify_session_t;

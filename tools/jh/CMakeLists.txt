@@ -34,6 +34,11 @@ jh_add_jhbase()
 include("${CMAKE_CURRENT_LIST_DIR}/../../cmake/jh_pcre2.cmake")
 jh_add_pcre2()
 get_target_property(_jh_regex_source pcre2-8-static SOURCE_DIR)
+# The TLS peers and test certificates of the network fixtures.
+include("${CMAKE_CURRENT_LIST_DIR}/../../cmake/jh_bearssl.cmake")
+jh_bearssl_directory(_jh_tls_source)
+jh_add_bearssl_source_library(jh_bearssl)
+jh_verify_bearssl_for(jh_bearssl)
 # Language levels and warnings of every jh target: C11 for its C sources, as
 # jhbase builds them, and C++17 without RTTI for its C++ sources.
 function(jh_tool_target target)
@@ -105,6 +110,10 @@ target_link_libraries(jh_host PUBLIC jh_registry jb::host jb::unicode PRIVATE pc
 jh_tool_target(jh_host)
 include("${CMAKE_CURRENT_LIST_DIR}/../../cmake/jh_host_network.cmake")
 jh_add_host_network_library(jh_network)
+# The host side of a network fixture serves and probes a board over more
+# sockets than the firmware defaults hold.
+target_compile_definitions(jh_network PUBLIC
+  HAL_TCP_SOCKET_MAX_INSTANCES=40u HAL_TCP_LISTENER_MAX_INSTANCES=16u)
 # The BOOTSEL backend includes the host's POSIX/Windows file and volume APIs.
 add_library(jh_bootsel_platform STATIC device/jh_bootsel_platform.c)
 if(WIN32)
@@ -133,6 +142,13 @@ target_include_directories(jh_ota_support PRIVATE "${_jh_hal_source_root}")
 target_compile_definitions(jh_ota_support PUBLIC HAL_ENABLE_CRYPTO HAL_ENABLE_CRC)
 target_link_libraries(jh_ota_support PRIVATE jh_network jb::base)
 target_compile_features(jh_ota_support PRIVATE c_std_11 cxx_std_11)
+# HAL's BearSSL record pump over a HAL TCP socket and its calendar.
+list(TRANSFORM JH_TLS_HOST_SOURCES PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/../../")
+add_library(jh_tls_support STATIC ${JH_TLS_HOST_SOURCES})
+target_include_directories(jh_tls_support PUBLIC "${_jh_hal_source_root}")
+target_compile_definitions(jh_tls_support PUBLIC HAL_ENABLE_TLS)
+target_link_libraries(jh_tls_support PUBLIC jh_network jh_bearssl jb::base)
+target_compile_features(jh_tls_support PRIVATE c_std_11 cxx_std_17)
 target_include_directories(jh_device PRIVATE "${_jh_hal_source_root}")
 target_link_libraries(jh_device PUBLIC jh_files PRIVATE jh_host jh_network jh_ota_support jh_bootsel_platform)
 if(WIN32)
@@ -153,11 +169,13 @@ add_library(jh_verify STATIC verify/jh_verify.c verify/jh_verify_session.c
   verify/jh_verify_lora_sx1262_pair.c verify/jh_verify_lora_sx1262_commands.c
   verify/jh_verify_bluetooth_gamepad.c verify/jh_verify_ota.c
   verify/jh_verify_ota_exchange.c verify/jh_verify_rp_ota.c
-  verify/jh_verify_esp32s3_ota.c)
+  verify/jh_verify_esp32s3_ota.c verify/jh_test_certificate.c
+  verify/jh_net_peers.c verify/jh_net_probes.c
+  verify/jh_verify_esp32s3_network.c)
 target_include_directories(jh_verify PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/verify")
 target_include_directories(jh_verify PRIVATE "${_jh_hal_source_root}")
 target_link_libraries(jh_verify PUBLIC jh_core jb::host
-  PRIVATE jh_files jh_device jh_network jh_ota_support pcre2-8-static)
+  PRIVATE jh_files jh_device jh_network jh_ota_support jh_tls_support pcre2-8-static)
 jh_tool_target(jh_verify)
 # The library builds of the targets with a linkable-library provider. C11.
 add_library(jh_build STATIC build/jh_library_build.c build/jh_build_support.c)
@@ -197,7 +215,8 @@ add_executable(jh src/main.c src/jh_cli_result.c src/jh_cli_json.c
   src/jh_cli_ide_library.c
   src/jh_host_tools.c src/jh_cli_extensions.c src/jh_cli_image.c
   src/jh_cli_firewall.c src/jh_firewall_linux.c src/jh_firewall_windows.c
-  src/jh_cli_windows_inventory.c src/jh_cli_fixture.c src/jh_cli_fixture_ota.c)
+  src/jh_cli_windows_inventory.c src/jh_cli_fixture.c src/jh_cli_fixture_ota.c
+  src/jh_cli_fixture_network.c)
 set_source_files_properties(src/jh_cli_image.c PROPERTIES
   COMPILE_DEFINITIONS HAL_ENABLE_CRYPTO
   INCLUDE_DIRECTORIES "${_jh_hal_source_root}")
@@ -278,6 +297,22 @@ if(BUILD_TESTING)
   jh_tool_target(jh_verify_test)
   add_test(NAME jh_verify COMMAND jh_verify_test)
   set_tests_properties(jh_verify PROPERTIES LABELS memcheck TIMEOUT 60)
+  # The servers, certificates and probes of the network fixture over the
+  # sockets of the host, with HAL's own TLS client, servers and net console.
+  add_executable(jh_verify_network_test tests/test_verify_network.c
+    "${_jh_hal_source_root}/hal/network/net_console/hal_net_console.cpp"
+    "${_jh_hal_source_root}/hal/network/tls/hal_tls.cpp"
+    "${_jh_hal_source_root}/hal/network/tls/BearSSL/jh_bearssl_provider.cpp"
+    "${_jh_hal_source_root}/hal/impl/.mock/hal_secure_random.cpp")
+  target_compile_definitions(jh_verify_network_test PRIVATE HAL_ENABLE_NET_CONSOLE)
+  target_link_libraries(jh_verify_network_test PRIVATE jh_verify jh_network
+    jh_tls_support jh_test_support)
+  jh_tool_target(jh_verify_network_test)
+  foreach(_part IN ITEMS peers services pass fail)
+    add_test(NAME jh_verify_network_${_part} COMMAND jh_verify_network_test ${_part})
+    set_tests_properties(jh_verify_network_${_part} PROPERTIES
+      LABELS memcheck TIMEOUT 120)
+  endforeach()
   foreach(_bootsel_test IN ITEMS bootsel bootsel_platform)
     add_executable(jh_${_bootsel_test}_test tests/test_${_bootsel_test}.c)
     target_link_libraries(jh_${_bootsel_test}_test PRIVATE jh_device jh_test_support)
@@ -426,7 +461,7 @@ if(BUILD_TESTING)
     jh_config_test jh_c_layer_test jh_clocks_test jh_cli_failures_test jh_hardware_test
     jh_library_test jh_ota_discovery_test jh_ota_upload_test jh_rp_artifacts_test jh_serial_test
     jh_monitor_test jh_monitor_core_test jh_bootsel_test jh_bootsel_platform_test
-    jh_verify_test)
+    jh_verify_test jh_verify_network_test)
   set_tests_properties(jh_schema jh_schema_compat jh_device_defaults jh_settings
     jh_settings_compat jh_config jh_c_layer jh_cli_failures jh_library_api PROPERTIES TIMEOUT 120)
   # jh_clocks under Valgrind in the gate took 117.7 s of the former 120 s.
@@ -436,7 +471,8 @@ if(BUILD_TESTING)
     # jh_library_api past 120 s under Valgrind in CI; locally it took 63 s.
     # With the upload, cache and editor cases, jh_cli_failures took 494 s
     # locally and ran past 600 s in CI. Leave room for slower CI hosts.
-    set_tests_properties(jh_library_api PROPERTIES TIMEOUT 600)
+    # The simulated gamepad and OTA runs of jh_verify took 125 s locally.
+    set_tests_properties(jh_library_api jh_verify PROPERTIES TIMEOUT 600)
     set_tests_properties(jh_cli_failures PROPERTIES TIMEOUT 1500)
   endif()
   if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
@@ -465,6 +501,7 @@ if(BUILD_TESTING)
     "-DJH_GENERATOR=${CMAKE_GENERATOR}" "-DJH_PLATFORM=${CMAKE_GENERATOR_PLATFORM}"
     "-DJH_TOOLSET=${CMAKE_GENERATOR_TOOLSET}"
     "-DJH_JHBASE=${_jh_cli_jhbase}" "-DJH_PCRE2=${_jh_regex_source}"
+    "-DJH_BEARSSL=${_jh_tls_source}"
     "-DJH_WORK=${CMAKE_CURRENT_BINARY_DIR}/cli-check #% ż" -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_cli.cmake")
   set_tests_properties(jh_cli PROPERTIES TIMEOUT 120)
   foreach(check IN ITEMS generate generate_hook generate_profiles tidy)
@@ -676,6 +713,8 @@ endif()
 install(TARGETS jh RUNTIME DESTINATION bin COMPONENT jh)
 install(FILES "${_jh_regex_source}/LICENCE.md"
   DESTINATION share/jh/licenses/pcre2 COMPONENT jh)
+install(FILES "${_jh_tls_source}/LICENSE.txt"
+  DESTINATION share/jh/licenses/BearSSL COMPONENT jh)
 install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/../../LICENSE"
   DESTINATION share/jh/licenses/JaszczurHAL COMPONENT jh)
 install(FILES "${_jh_cli_jhbase}/LICENSE"

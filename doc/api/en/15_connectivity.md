@@ -293,6 +293,8 @@ an empty list.
 its subnet mask on active interfaces, including loopback and point-to-point
 links. The callback receives host-order integers. Use `address & netmask`
 for the subnet address and copy the record if you need it after the callback.
+Its `index` is the number of the interface, the `scope_id` of link-local IPv6
+endpoints on it, or 0 when the system does not give one.
 
 What differs from a device:
 

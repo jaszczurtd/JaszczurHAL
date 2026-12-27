@@ -7,7 +7,7 @@
  * variant runs services_suite.cpp. The firmware announces the suite and its
  * ports, waits for `GO` on the debug serial port, prints one
  * `JH_ESP32_NET check=...` line per check and a final `check=result` line.
- * verify_network.py serves the host side. The status LED blinks blue while
+ * jh fixture verify serves the host side. The status LED blinks blue while
  * the firmware waits for `GO`, stays blue while the checks run, then turns
  * green on PASS or red on FAIL. After the result the host may start a soak
  * run with `SOAK <seconds>`.

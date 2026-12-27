@@ -232,7 +232,7 @@ printf 'tool path\n'
 ]=])
 file(CHMOD "$ENV{JH_FIXTURE_TOOL}" PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE)
 file(WRITE "${repo}/scripts/jh_bootstrap.cmake" [=[
-foreach(input IN ITEMS jhbase utf8proc pcre2)
+foreach(input IN ITEMS jhbase utf8proc pcre2 bearssl)
     if(NOT EXISTS "${JH_ROOT}/third_party/${input}/required")
         message(FATAL_ERROR "Missing bootstrap input: ${input}")
     endif()
@@ -245,15 +245,16 @@ file(WRITE "${repo}/config/tooling/managed_components.json" [=[{
     {"id":"pcre2","requiredPaths":["required"]},
     {"id":"jhbase","requiredPaths":["required"]},
     {"id":"utf8proc","requiredPaths":["required"]},
+    {"id":"bearssl","requiredPaths":["required"]},
     {"id":"cjson"},{"id":"esp-idf"}],
   "jhbasePins":{"utf8proc":{"config":"unicode.conf","directory":"third_party/utf8proc"}},
   "launchers":{"pico-sdk":"sdk","esp-idf":"esp","cjson":"json","freertos":"kernel","pmd":"pmd","pcre2":"pcre2",
-    "picotool":"tool","jhbase":"jb","cppcheck":"cppcheck","riscv-toolchain":"riscv"},
+    "bearssl":"bearssl","picotool":"tool","jhbase":"jb","cppcheck":"cppcheck","riscv-toolchain":"riscv"},
   "sharedToolsDirectory":".build/component-tools",
-  "defaultOrder":["jhbase","utf8proc","pcre2","cjson","cppcheck"]
+  "defaultOrder":["jhbase","utf8proc","pcre2","bearssl","cjson","cppcheck"]
 }]=])
 file(WRITE "${repo}/third_party/picotool_version.conf" "PICOTOOL_DIR=third_party/picotool\n")
-foreach(input IN ITEMS utf8proc jhbase pcre2)
+foreach(input IN ITEMS utf8proc jhbase pcre2 bearssl)
     set(upstream "${fixture}/upstream/${input}")
     file(WRITE "${upstream}/required" "${input}\n")
     if(input STREQUAL "jhbase")

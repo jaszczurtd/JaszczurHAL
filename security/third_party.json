@@ -277,7 +277,7 @@
       ],
       "upstream": "https://github.com/jaszczurtd/bearssl-esp8266",
       "feature_flags": ["HAL_ENABLE_TLS"],
-      "notes": "Git-ignored exact-commit BearSSL checkout plus tracked JaszczurHAL transport/provider adapters. Host, RP and STM32 builds compile the managed upstream sources."
+      "notes": "Git-ignored exact-commit BearSSL checkout plus tracked JaszczurHAL transport/provider adapters. Host, RP and STM32 builds compile the managed upstream sources, and the host tool jh links them for the TLS servers and test certificates of jh fixture."
     },
     {
       "name": "lwIP",

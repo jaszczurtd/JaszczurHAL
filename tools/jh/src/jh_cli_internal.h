@@ -194,6 +194,8 @@ typedef enum {
   opt_expected_gspi_program,
   opt_image_a,
   opt_image_b,
+  opt_soak_seconds,
+  opt_valid_days,
   opt_machine,
   opt_json_version,
   opt_help,
@@ -313,6 +315,7 @@ typedef enum {
 #endif
   cmd_esp_setup,
   cmd_fixture_verify,
+  cmd_fixture_prepare,
 } jh_command_id_t;
 
 typedef struct {
@@ -443,6 +446,7 @@ int jh_cli_compiler_cache(jh_cli_t *ctx);
 int jh_cli_tidy(jh_cli_t *ctx);
 int jh_cli_ram(jh_cli_t *ctx);
 int jh_cli_fixture_verify(jh_cli_t *ctx);
+int jh_cli_fixture_prepare(jh_cli_t *ctx);
 bool jh_cache_environment(jh_cli_t *ctx, const char *root, const char *name,
                           jb_vector_t *values);
 int jh_cli_project_matrix(jh_cli_t *ctx);

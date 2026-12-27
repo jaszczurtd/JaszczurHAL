@@ -434,6 +434,42 @@ void test_tcp_peer_close_keeps_unread_bytes_connected(void) {
   hal_tcp_listener_close(listener);
 }
 
+#if !defined(_WIN32)
+// A server that refuses a client answers and closes without reading the
+// request, which resets the connection. The answer stays readable; Winsock
+// alone drops it.
+void test_tcp_peer_reset_keeps_the_answer_readable(void) {
+  hal_tcp_listener_t listener = NULL;
+  hal_tcp_socket_t client = NULL;
+  hal_tcp_socket_t server = NULL;
+  connected_pair(&listener, &client, &server);
+
+  send_all(client, "request");
+  const Clock::time_point start = Clock::now();
+  while (!hal_tcp_socket_can_recv(server) && elapsed_ms(start) < kWaitMs) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  send_all(server, "busy");
+  hal_tcp_socket_close(server);
+  std::this_thread::sleep_for(std::chrono::milliseconds(20));
+
+  char buffer[8] = {};
+  size_t received = 0u;
+  TEST_ASSERT_TRUE(hal_tcp_socket_can_recv(client));
+  TEST_ASSERT_EQUAL_INT(HAL_OK,
+                        hal_tcp_socket_recv_ex(client, buffer, sizeof(buffer),
+                                               kWaitMs, &received));
+  TEST_ASSERT_EQUAL_STRING("busy", buffer);
+  TEST_ASSERT_EQUAL_INT(HAL_EIO,
+                        hal_tcp_socket_recv_ex(client, buffer, sizeof(buffer),
+                                               kWaitMs, &received));
+  TEST_ASSERT_FALSE(hal_tcp_socket_is_connected(client));
+
+  hal_tcp_socket_close(client);
+  hal_tcp_listener_close(listener);
+}
+#endif
+
 void test_tcp_send_to_a_peer_that_stops_reading_does_not_block(void) {
   hal_tcp_listener_t listener = NULL;
   hal_tcp_socket_t client = NULL;
@@ -950,6 +986,9 @@ int main(void) {
   RUN_TEST(test_tcp_receive_waits_for_its_timeout);
   RUN_TEST(test_tcp_peer_close_reads_as_end_of_stream);
   RUN_TEST(test_tcp_peer_close_keeps_unread_bytes_connected);
+#if !defined(_WIN32)
+  RUN_TEST(test_tcp_peer_reset_keeps_the_answer_readable);
+#endif
   RUN_TEST(test_tcp_send_to_a_peer_that_stops_reading_does_not_block);
   RUN_TEST(test_tcp_connect_to_closed_port_is_refused);
   RUN_TEST(test_tcp_listener_address_in_use_and_rebind_after_close);

@@ -56,7 +56,7 @@ tests/hardware/*/.vscode/*
 !tests/hardware/*/.vscode/jaszczurhal.project.json
 # Local network credentials of the ESP32-S3 network hardware test.
 tests/hardware/esp32s3_network/net_test_config.h
-# Test CA, server key and the firmware header made by prepare-tls.
+# Test CA, server key and the firmware header made by jh fixture prepare.
 tests/hardware/esp32s3_network/.tls/
 tests/hardware/esp32s3_network/net_test_tls.h
 # Network credentials and OTA password of the ESP32-S3 OTA hardware test.

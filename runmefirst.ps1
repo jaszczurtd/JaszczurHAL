@@ -493,7 +493,7 @@ $UseNativeInstaller = -not $env:JH_WITH_INSTALLER -or $env:JH_WITH_INSTALLER -ma
 $BootstrapCMake = Find-BootstrapCMake
 $env:Path = "$(Split-Path -Parent $BootstrapCMake);$env:Path"
 $componentEntry = @('-P', (Join-Path $RepoRoot 'scripts\jh_components.cmake'), '--')
-foreach ($component in @('jhbase', 'utf8proc', 'pcre2')) {
+foreach ($component in @('jhbase', 'utf8proc', 'pcre2', 'bearssl')) {
     if ($component -eq 'jhbase' -and $env:JH_JHBASE_DIR) { continue }
     $bootstrapSource = $componentEntry + @('component', $component, '--repo-root', $RepoRoot)
     if ($VerifyOnly) { $bootstrapSource += '--verify-only' } else { $bootstrapSource += '--force' }

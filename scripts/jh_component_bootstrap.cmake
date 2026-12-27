@@ -1,4 +1,4 @@
-# Only these three source checkouts must exist before jh can run. Never
+# Only the seed checkouts must exist before jh can run. Never
 # prepare them from a configure step. The regular bootstrap and the compiler
 # still independently verify the inputs, including the bytes of every blob.
 include_guard(GLOBAL)

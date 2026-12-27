@@ -22,6 +22,7 @@ extern "C" {
 typedef struct {
   uint32_t address; /**< Assigned address in host byte order. */
   uint32_t netmask; /**< Subnet mask in host byte order. */
+  uint32_t index;   /**< Interface number of the system, or 0. */
   /** Broadcast address the system reports in host byte order, or 0 when it
    * reports none. */
   uint32_t reported_broadcast;

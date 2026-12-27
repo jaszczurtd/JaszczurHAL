@@ -42,7 +42,7 @@ aktualizujący.
 | libyaml | `libyaml_version.conf` | `libyaml/` | Odczytuje workflow GitHub Actions w testach hosta |
 | tomlc17 | `tomlc17_version.conf` | `tomlc17/` | Odczytuje decyzje o podatnościach dla skanerów i testów hosta |
 | PCRE2 | `pcre2_version.conf` | `pcre2/` | Regex dla hostowego walidatora schematów `jh`; statyczne PCRE2-8 bez JIT |
-| BearSSL | `bearssl_version.conf` | `BearSSL/` | Silnik TLS używany w kompilacjach dla hosta, RP i STM32 |
+| BearSSL | `bearssl_version.conf` | `BearSSL/` | Silnik TLS używany w kompilacjach dla hosta, RP i STM32 oraz w `jh`, w serwerach TLS i certyfikatach testowych `jh fixture` |
 | cJSON | `cjson_version.conf` | `cJSON/` | Parser JSON i pomocnicze API |
 | LodePNG | `lodepng_version.conf` | `lodepng/` | Kodek PNG operujący na pamięci |
 | TJpg_Decoder | `jpeg_version.conf` | `TJpg_Decoder/` | Mały rdzeń dekompresji JPEG dla wyjścia RGB565 |
@@ -87,7 +87,8 @@ zostaje w `third_party/.jh-component-state/`. Instalator wypisuje jej
 ścieżkę, rozmiar i polecenie, które ją usuwa.
 
 Skrypty przygotowania Linuksa i Windows domyślnie używają `jh components ensure`.
-Najpierw przygotowują jhbase, utf8proc i PCRE2, żeby zbudować narzędzie `jh`.
+Najpierw przygotowują jhbase, utf8proc, PCRE2 i BearSSL, żeby zbudować
+narzędzie `jh`.
 ESP-IDF można przygotować przez `jh esp setup --root <JaszczurHAL>`.
 Wspólne receptury instalują cppcheck, PMD, toolchain RISC-V,
 minimalny CMake i ccache w `.build/component-tools/`.
