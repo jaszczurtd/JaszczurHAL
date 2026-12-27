@@ -472,7 +472,10 @@ if(BUILD_TESTING)
     # With the upload, cache and editor cases, jh_cli_failures took 494 s
     # locally and ran past 600 s in CI. Leave room for slower CI hosts.
     # The simulated gamepad and OTA runs of jh_verify took 125 s locally.
-    set_tests_properties(jh_library_api jh_verify PROPERTIES TIMEOUT 600)
+    # The keys and TLS connections of jh_verify_network_services took 109 s
+    # in CI and those of jh_verify_network_peers 63 s; locally 29 s and 32 s.
+    set_tests_properties(jh_library_api jh_verify jh_verify_network_peers
+      jh_verify_network_services PROPERTIES TIMEOUT 600)
     set_tests_properties(jh_cli_failures PROPERTIES TIMEOUT 1500)
   endif()
   if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")

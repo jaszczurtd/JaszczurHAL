@@ -386,13 +386,15 @@ if(NOT net_name STREQUAL "192-0-2-1.sslip.io"
 endif()
 find_program(openssl openssl)
 if(openssl)
+  # Names relative to the directory: a native openssl of Windows reads its
+  # arguments in the ANSI code page, which may lack a letter of JH_WORK.
   foreach(name IN ITEMS ca server)
-    execute_process(COMMAND "${openssl}" x509 -inform DER -in "${net_directory}/.tls/${name}.der"
-      -out "${JH_WORK}/${name}.pem" COMMAND_ERROR_IS_FATAL ANY)
+    execute_process(COMMAND "${openssl}" x509 -inform DER -in ${name}.der -out ${name}.pem
+      WORKING_DIRECTORY "${net_directory}/.tls" COMMAND_ERROR_IS_FATAL ANY)
   endforeach()
-  execute_process(COMMAND "${openssl}" verify -CAfile "${JH_WORK}/ca.pem" -purpose sslserver
-    -verify_hostname ${net_name} -verify_ip 192.0.2.1 "${JH_WORK}/server.pem"
-    OUTPUT_QUIET COMMAND_ERROR_IS_FATAL ANY)
+  execute_process(COMMAND "${openssl}" verify -CAfile ca.pem -purpose sslserver
+    -verify_hostname ${net_name} -verify_ip 192.0.2.1 server.pem
+    WORKING_DIRECTORY "${net_directory}/.tls" OUTPUT_QUIET COMMAND_ERROR_IS_FATAL ANY)
 endif()
 set(net_fixture fixture verify esp32s3_network --port "${JH_WORK}/no port" --timeout-ms 100
   --root "${gpio_root}")
