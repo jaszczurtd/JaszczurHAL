@@ -7,6 +7,7 @@
 
 #include "hal/network/hal_tcp.h"
 #include "hal/network/jh_net_address_utils.h"
+#include "hal/network/jh_net_nonblocking.h"
 #include "hal/network/jh_net_validation.h"
 #include "hal/serial/hal_serial.h"
 #include "hal_mock.h"
@@ -15,10 +16,14 @@
 
 #define MOCK_TCP_PAYLOAD_BUF_SIZE 512u
 #define MOCK_TCP_PENDING_RX_MAX 8u
+#define MOCK_TCP_CONNECT_STATUS_MAX 8u
 
 struct hal_tcp_socket_impl_t {
   bool in_use;
   bool connected;
+  bool connecting;
+  uint32_t connect_polls_left;
+  hal_status_t connect_status;
   hal_net_endpoint_t remote_endpoint;
 
   uint8_t rx_payload[MOCK_TCP_PAYLOAD_BUF_SIZE];
@@ -46,6 +51,10 @@ static hal_tcp_socket_impl_t s_tcp_pool[HAL_TCP_SOCKET_MAX_INSTANCES];
 static hal_tcp_listener_impl_t
     s_tcp_listener_pool[HAL_TCP_LISTENER_MAX_INSTANCES];
 static bool s_connect_result = true;
+static uint32_t s_connect_pending_polls = 0u;
+static hal_status_t s_connect_statuses[MOCK_TCP_CONNECT_STATUS_MAX];
+static uint8_t s_connect_status_head = 0u;
+static uint8_t s_connect_status_count = 0u;
 static hal_tcp_socket_t s_last_accepted_socket = NULL;
 static hal_tcp_socket_t s_last_opened_socket = NULL;
 static uint8_t s_pending_rx_payloads[MOCK_TCP_PENDING_RX_MAX]
@@ -160,6 +169,9 @@ void hal_mock_tcp_reset(void) {
     reset_listener(&s_tcp_listener_pool[i]);
   }
   s_connect_result = true;
+  s_connect_pending_polls = 0u;
+  s_connect_status_head = 0u;
+  s_connect_status_count = 0u;
   s_last_accepted_socket = NULL;
   s_last_opened_socket = NULL;
   s_pending_rx_head = 0u;
@@ -167,6 +179,73 @@ void hal_mock_tcp_reset(void) {
 }
 
 void hal_mock_tcp_set_connect_result(bool result) { s_connect_result = result; }
+
+void hal_mock_tcp_set_connect_pending_polls(uint32_t polls) {
+  s_connect_pending_polls = polls;
+}
+
+bool hal_mock_tcp_queue_connect_status(hal_status_t status) {
+  if (status == HAL_EAGAIN ||
+      s_connect_status_count >= MOCK_TCP_CONNECT_STATUS_MAX) {
+    return false;
+  }
+  const uint8_t tail =
+      (uint8_t)((s_connect_status_head + s_connect_status_count) %
+                MOCK_TCP_CONNECT_STATUS_MAX);
+  s_connect_statuses[tail] = status;
+  ++s_connect_status_count;
+  return true;
+}
+
+static hal_status_t next_connect_status(void) {
+  if (s_connect_status_count == 0u) {
+    return s_connect_result ? HAL_OK : HAL_EIO;
+  }
+  const hal_status_t status = s_connect_statuses[s_connect_status_head];
+  s_connect_status_head =
+      (uint8_t)((s_connect_status_head + 1u) % MOCK_TCP_CONNECT_STATUS_MAX);
+  --s_connect_status_count;
+  return status;
+}
+
+static hal_status_t begin_connect(hal_tcp_socket_t socket,
+                                  const hal_net_endpoint_t *remote) {
+  const hal_status_t endpoint_status =
+      validate_endpoint(remote, false, "hal_tcp_socket_connect", "remote");
+  if (endpoint_status != HAL_OK) {
+    return endpoint_status;
+  }
+  if (!is_valid_socket(socket)) {
+    hal_derr("hal_tcp_socket_connect: socket handle is invalid");
+    return HAL_EINVAL;
+  }
+
+  socket->connected = false;
+  socket->connecting = false;
+  socket->remote_endpoint = *remote;
+  socket->rx_len = 0u;
+  socket->rx_pos = 0u;
+  socket->tx_len = 0u;
+  return HAL_OK;
+}
+
+static hal_status_t finish_connect(hal_tcp_socket_t socket,
+                                   hal_status_t status) {
+  socket->connecting = false;
+  if (status != HAL_OK) {
+    return status;
+  }
+  socket->connected = true;
+  if (s_pending_rx_count > 0u) {
+    memcpy(socket->rx_payload, s_pending_rx_payloads[s_pending_rx_head],
+           s_pending_rx_lengths[s_pending_rx_head]);
+    socket->rx_len = s_pending_rx_lengths[s_pending_rx_head];
+    s_pending_rx_head =
+        (uint8_t)((s_pending_rx_head + 1u) % MOCK_TCP_PENDING_RX_MAX);
+    --s_pending_rx_count;
+  }
+  return HAL_OK;
+}
 
 hal_status_t hal_tcp_socket_open_ex(hal_tcp_socket_t *out_socket) {
   if (!out_socket) {
@@ -192,36 +271,38 @@ hal_status_t hal_tcp_socket_connect_ex(hal_tcp_socket_t socket,
                                        uint32_t timeout_ms) {
   (void)timeout_ms;
 
-  const hal_status_t endpoint_status =
-      validate_endpoint(remote, false, "hal_tcp_socket_connect", "remote");
-  if (endpoint_status != HAL_OK) {
-    return endpoint_status;
+  const hal_status_t status = begin_connect(socket, remote);
+  return status == HAL_OK ? finish_connect(socket, next_connect_status())
+                          : status;
+}
+
+hal_status_t jh_tcp_socket_connect_start(hal_tcp_socket_t socket,
+                                         const hal_net_endpoint_t *remote) {
+  const hal_status_t status = begin_connect(socket, remote);
+  if (status != HAL_OK) {
+    return status;
   }
+  socket->connect_status = next_connect_status();
+  if (s_connect_pending_polls == 0u) {
+    return finish_connect(socket, socket->connect_status);
+  }
+  socket->connecting = true;
+  socket->connect_polls_left = s_connect_pending_polls;
+  return HAL_EAGAIN;
+}
+
+hal_status_t jh_tcp_socket_connect_poll(hal_tcp_socket_t socket) {
   if (!is_valid_socket(socket)) {
-    hal_derr("hal_tcp_socket_connect: socket handle is invalid");
     return HAL_EINVAL;
   }
-
-  socket->connected = false;
-  socket->remote_endpoint = *remote;
-  socket->rx_len = 0u;
-  socket->rx_pos = 0u;
-  socket->tx_len = 0u;
-
-  if (!s_connect_result) {
-    return HAL_EIO;
+  if (!socket->connecting) {
+    return socket->connected ? HAL_OK : HAL_ESTATE;
   }
-
-  socket->connected = true;
-  if (s_pending_rx_count > 0u) {
-    memcpy(socket->rx_payload, s_pending_rx_payloads[s_pending_rx_head],
-           s_pending_rx_lengths[s_pending_rx_head]);
-    socket->rx_len = s_pending_rx_lengths[s_pending_rx_head];
-    s_pending_rx_head =
-        (uint8_t)((s_pending_rx_head + 1u) % MOCK_TCP_PENDING_RX_MAX);
-    --s_pending_rx_count;
+  if (socket->connect_polls_left > 0u) {
+    --socket->connect_polls_left;
+    return HAL_EAGAIN;
   }
-  return HAL_OK;
+  return finish_connect(socket, socket->connect_status);
 }
 
 bool hal_tcp_socket_connect(hal_tcp_socket_t socket,

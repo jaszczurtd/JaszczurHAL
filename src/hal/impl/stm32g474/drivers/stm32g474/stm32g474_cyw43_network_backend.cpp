@@ -545,8 +545,8 @@ hal_status_t tcp_socket_open(void **out_socket) {
   return *out_socket == nullptr ? HAL_ENOMEM : HAL_OK;
 }
 
-hal_status_t tcp_socket_connect(void *token, const hal_net_endpoint_t *remote,
-                                uint32_t timeout_ms) {
+hal_status_t tcp_socket_connect_start(void *token,
+                                      const hal_net_endpoint_t *remote) {
   const hal_status_t endpoint_status = validate_ipv4_endpoint(remote, false);
   if (endpoint_status != HAL_OK) {
     return endpoint_status;
@@ -565,42 +565,61 @@ hal_status_t tcp_socket_connect(void *token, const hal_net_endpoint_t *remote,
     stack_leave();
   }
   hal_mutex_unlock(s_pool_mutex);
+  /* lwIP accepted the request; the SYN is on its way. */
+  return status == HAL_OK ? HAL_EAGAIN : status;
+}
+
+hal_status_t tcp_socket_connect_poll(void *token) {
+  hal_mutex_lock(s_pool_mutex);
+  const bool valid = valid_tcp_socket(token);
+  hal_mutex_unlock(s_pool_mutex);
+  if (!valid) {
+    return HAL_EINVAL;
+  }
+  /* The stack runs before the state is read, so an answer it takes in now is
+   * the result of this poll and not of the next one, which a caller at its
+   * time limit never makes. */
+  hal_status_t status = service_once();
   if (status != HAL_OK) {
     return status;
   }
+  hal_mutex_lock(s_pool_mutex);
+  status = valid_tcp_socket(token) ? stack_enter(false) : HAL_EINVAL;
+  if (status == HAL_OK) {
+    status = jh_lwip_tcp_socket_connection_status(
+        &static_cast<tcp_socket_slot_t *>(token)->socket);
+    stack_leave();
+  }
+  hal_mutex_unlock(s_pool_mutex);
+  return status;
+}
 
+void tcp_socket_connect_abandon(void *token) {
+  hal_mutex_lock(s_pool_mutex);
+  if (valid_tcp_socket(token) && stack_enter(false) == HAL_OK) {
+    jh_lwip_tcp_socket_close(&static_cast<tcp_socket_slot_t *>(token)->socket);
+    stack_leave();
+  }
+  hal_mutex_unlock(s_pool_mutex);
+}
+
+hal_status_t tcp_socket_connect(void *token, const hal_net_endpoint_t *remote,
+                                uint32_t timeout_ms) {
+  hal_status_t status = tcp_socket_connect_start(token, remote);
   const uint32_t started = hal_millis();
-  for (;;) {
-    hal_mutex_lock(s_pool_mutex);
-    if (!valid_tcp_socket(token)) {
-      hal_mutex_unlock(s_pool_mutex);
-      return HAL_EINVAL;
-    }
-    status = stack_enter(false);
-    if (status == HAL_OK) {
-      status = jh_lwip_tcp_socket_connection_status(&slot->socket);
-      stack_leave();
-    }
-    hal_mutex_unlock(s_pool_mutex);
+  while (status == HAL_EAGAIN) {
+    status = tcp_socket_connect_poll(token);
     if (status != HAL_EAGAIN) {
-      return status;
+      break;
     }
     if (deadline_expired(started, timeout_ms)) {
-      hal_mutex_lock(s_pool_mutex);
-      if (valid_tcp_socket(token) && stack_enter(false) == HAL_OK) {
-        jh_lwip_tcp_socket_close(&slot->socket);
-        stack_leave();
-      }
-      hal_mutex_unlock(s_pool_mutex);
+      tcp_socket_connect_abandon(token);
       return HAL_ETIMEOUT;
-    }
-    status = service_once();
-    if (status != HAL_OK) {
-      return status;
     }
     hal_idle();
     hal_delay_ms(1u);
   }
+  return status;
 }
 
 hal_status_t tcp_socket_send(void *token, const void *data, size_t length,
@@ -896,11 +915,12 @@ void close_all_tcp_tokens(void) {
 }
 
 const jh_network_tcp_ops_t s_tcp_ops = {
-    tcp_socket_open,         tcp_socket_connect,      tcp_socket_send,
-    tcp_socket_recv,         tcp_socket_can_recv,     tcp_socket_can_send,
-    tcp_socket_is_connected, tcp_socket_shutdown,     tcp_socket_close,
-    tcp_listener_open,       tcp_listener_bind,       tcp_listener_listen,
-    tcp_listener_accept,     tcp_listener_can_accept, tcp_listener_close,
+    tcp_socket_open,         tcp_socket_connect,  tcp_socket_connect_start,
+    tcp_socket_connect_poll, tcp_socket_send,     tcp_socket_recv,
+    tcp_socket_can_recv,     tcp_socket_can_send, tcp_socket_is_connected,
+    tcp_socket_shutdown,     tcp_socket_close,    tcp_listener_open,
+    tcp_listener_bind,       tcp_listener_listen, tcp_listener_accept,
+    tcp_listener_can_accept, tcp_listener_close,
 };
 #endif
 
@@ -1103,7 +1123,12 @@ const jh_network_wifi_ops_t s_wifi_ops = {
     wifi_get_rssi,  wifi_ping,       wifi_scan,         wifi_get_scan_result,
 };
 
-const jh_network_resolver_ops_t s_resolver_ops = {resolver_resolve};
+const jh_network_resolver_ops_t s_resolver_ops = {
+    resolver_resolve,
+    jh_cyw43_lwip_resolver_start,
+    jh_cyw43_lwip_resolver_poll,
+    jh_cyw43_lwip_resolver_cancel,
+};
 
 } // namespace
 

@@ -7,6 +7,7 @@
 #include "hal/network/hal_tcp.h"
 #include "hal/network/hal_udp.h"
 #include "jh_net_address_utils.h"
+#include "jh_net_nonblocking.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -138,7 +139,12 @@ static hal_status_t resolver_resolve(const char *hostname,
                             out_count);
 }
 
-static const jh_network_resolver_ops_t s_resolver_ops = {resolver_resolve};
+static const jh_network_resolver_ops_t s_resolver_ops = {
+    resolver_resolve,
+    jh_net_resolve_start,
+    jh_net_resolve_poll,
+    jh_net_resolve_cancel,
+};
 
 #if defined(HAL_ENABLE_TCP)
 static hal_status_t tcp_socket_open(void **out_socket) {
@@ -159,6 +165,16 @@ static hal_status_t tcp_socket_connect(void *socket,
                                        uint32_t timeout_ms) {
   return hal_tcp_socket_connect_ex(reinterpret_cast<hal_tcp_socket_t>(socket),
                                    remote, timeout_ms);
+}
+
+static hal_status_t tcp_socket_connect_start(void *socket,
+                                             const hal_net_endpoint_t *remote) {
+  return jh_tcp_socket_connect_start(reinterpret_cast<hal_tcp_socket_t>(socket),
+                                     remote);
+}
+
+static hal_status_t tcp_socket_connect_poll(void *socket) {
+  return jh_tcp_socket_connect_poll(reinterpret_cast<hal_tcp_socket_t>(socket));
 }
 
 static hal_status_t tcp_socket_send(void *socket, const void *data, size_t len,
@@ -246,11 +262,12 @@ static void tcp_listener_close(void *listener) {
 }
 
 static const jh_network_tcp_ops_t s_tcp_ops = {
-    tcp_socket_open,         tcp_socket_connect,      tcp_socket_send,
-    tcp_socket_recv,         tcp_socket_can_recv,     tcp_socket_can_send,
-    tcp_socket_is_connected, tcp_socket_shutdown,     tcp_socket_close,
-    tcp_listener_open,       tcp_listener_bind,       tcp_listener_listen,
-    tcp_listener_accept,     tcp_listener_can_accept, tcp_listener_close,
+    tcp_socket_open,         tcp_socket_connect,  tcp_socket_connect_start,
+    tcp_socket_connect_poll, tcp_socket_send,     tcp_socket_recv,
+    tcp_socket_can_recv,     tcp_socket_can_send, tcp_socket_is_connected,
+    tcp_socket_shutdown,     tcp_socket_close,    tcp_listener_open,
+    tcp_listener_bind,       tcp_listener_listen, tcp_listener_accept,
+    tcp_listener_can_accept, tcp_listener_close,
 };
 #endif
 

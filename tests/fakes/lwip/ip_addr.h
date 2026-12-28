@@ -12,6 +12,7 @@ typedef struct ip_addr {
 
 #define IP_SET_TYPE_VAL(ip, value) ((ip).type = (value))
 #define IP_IS_V4(ip) ((ip) != 0 && (ip)->type == IPADDR_TYPE_V4)
+#define ip_addr_isany(ip) ((ip) == 0 || (ip)->address.addr == 0u)
 #define ip_2_ip4(ip) (&((ip)->address))
 #define ip_addr_copy_from_ip4(destination, source)                             \
   do {                                                                         \

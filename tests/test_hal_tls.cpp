@@ -5,7 +5,10 @@
 #include "support/tls_test_helpers.h"
 #include "utils/unity.h"
 
+#include <atomic>
+#include <stdint.h>
 #include <string.h>
+#include <thread>
 
 #include "fixtures/tls_test_ca_der.inc"
 
@@ -35,10 +38,130 @@ static hal_status_t reentrant_time(void *context, uint64_t *out_unix_seconds) {
   return HAL_OK;
 }
 
-void setUp(void) { hal_mock_time_reset(); }
+typedef struct {
+  hal_tls_client_t client;
+  unsigned time_calls;
+  unsigned entropy_calls;
+  unsigned cancel_checks;
+  /* is_cancelled answers true from this check on; 0 never cancels. */
+  unsigned cancel_at_check;
+  bool cancel_from_time;
+  hal_status_t cancel_status;
+  /* What the sources return; HAL_NONE stands for HAL_OK. */
+  hal_status_t time_status;
+  hal_status_t entropy_status;
+  unsigned service_calls;
+  /* The service callback cancels the client in this call; 0 never does. */
+  unsigned cancel_at_service;
+  /* The service callback takes stall_ms of the clock in this call. */
+  unsigned stall_at_service;
+  uint32_t stall_ms;
+  /* Leave is_cancelled and service out of the security configuration. */
+  bool no_step_callbacks;
+} setup_context_t;
+
+static hal_status_t setup_time(void *context, uint64_t *out_unix_seconds) {
+  setup_context_t *setup = static_cast<setup_context_t *>(context);
+  ++setup->time_calls;
+  if (setup->cancel_from_time) {
+    setup->cancel_status = hal_tls_client_cancel_ex(setup->client);
+  }
+  *out_unix_seconds = HAL_TLS_MIN_VALID_UNIX_TIME;
+  return setup->time_status != HAL_NONE ? setup->time_status : HAL_OK;
+}
+
+static hal_status_t setup_entropy(void *context, void *buffer, size_t length) {
+  setup_context_t *setup = static_cast<setup_context_t *>(context);
+  ++setup->entropy_calls;
+  memset(buffer, 0x5a, length);
+  return setup->entropy_status != HAL_NONE ? setup->entropy_status : HAL_OK;
+}
+
+static void setup_service(void *context) {
+  setup_context_t *setup = static_cast<setup_context_t *>(context);
+  ++setup->service_calls;
+  if (setup->service_calls == setup->cancel_at_service) {
+    setup->cancel_status = hal_tls_client_cancel_ex(setup->client);
+  }
+  if (setup->service_calls == setup->stall_at_service) {
+    hal_mock_advance_millis(setup->stall_ms);
+  }
+}
+
+static bool setup_is_cancelled(void *context) {
+  setup_context_t *setup = static_cast<setup_context_t *>(context);
+  ++setup->cancel_checks;
+  return setup->cancel_at_check != 0u &&
+         setup->cancel_checks >= setup->cancel_at_check;
+}
+
+/* A client ready to connect to tls.test:443 with the given limits. */
+static hal_tls_client_t open_setup_client(setup_context_t *setup,
+                                          hal_tls_execution_model_t model,
+                                          uint32_t transport_timeout_ms,
+                                          uint32_t operation_timeout_ms) {
+  static hal_tls_trust_anchor_t anchor;
+  anchor = jh_test_tls_rsa_anchor();
+  hal_tls_client_config_t config = {};
+  TEST_ASSERT_EQUAL_INT(HAL_OK, hal_tls_client_config_init(&config));
+  config.execution_model = model;
+  config.transport_timeout_ms = transport_timeout_ms;
+  config.operation_timeout_ms = operation_timeout_ms;
+  hal_tls_client_t client = nullptr;
+  TEST_ASSERT_EQUAL_INT(HAL_OK, hal_tls_client_create_ex(&config, &client));
+  setup->client = client;
+  hal_tls_security_config_t security =
+      jh_test_tls_security_config(&anchor, setup_time, setup_entropy, setup);
+  if (!setup->no_step_callbacks) {
+    security.is_cancelled = setup_is_cancelled;
+    security.service = setup_service;
+  }
+  TEST_ASSERT_EQUAL_INT(
+      HAL_OK, hal_tls_client_configure_security_ex(client, &security));
+  TEST_ASSERT_EQUAL_INT(
+      HAL_OK, hal_tls_client_configure_server_ex(client, "tls.test", 443u));
+  return client;
+}
+
+static void assert_tls_state(hal_tls_client_t client,
+                             hal_tls_state_t expected) {
+  hal_tls_state_t state = HAL_TLS_STATE_CREATED;
+  TEST_ASSERT_EQUAL_INT(HAL_OK, hal_tls_client_get_state_ex(client, &state));
+  TEST_ASSERT_EQUAL_INT(expected, state);
+}
+
+static void assert_last_remote(uint8_t last_octet) {
+  hal_net_endpoint_t remote = {};
+  TEST_ASSERT_TRUE(hal_mock_tcp_get_remote_endpoint(
+      hal_mock_tcp_get_last_opened_socket(), &remote));
+  TEST_ASSERT_EQUAL_INT(HAL_NET_AF_INET, remote.family);
+  TEST_ASSERT_EQUAL_UINT8(last_octet, remote.addr[3]);
+  TEST_ASSERT_EQUAL_UINT16(443u, remote.port);
+}
+
+/* Every socket of the pool can be opened: the client left none behind. */
+static void assert_no_socket_is_held(void) {
+  hal_tcp_socket_t sockets[HAL_TCP_SOCKET_MAX_INSTANCES] = {};
+  for (size_t index = 0u; index < HAL_TCP_SOCKET_MAX_INSTANCES; ++index) {
+    TEST_ASSERT_EQUAL_INT(HAL_OK, hal_tcp_socket_open_ex(&sockets[index]));
+  }
+  for (size_t index = 0u; index < HAL_TCP_SOCKET_MAX_INSTANCES; ++index) {
+    hal_tcp_socket_close(sockets[index]);
+  }
+}
+
+void setUp(void) {
+  hal_mock_time_reset();
+  hal_mock_net_reset();
+  hal_mock_tcp_reset();
+  hal_mock_set_millis(0u);
+  TEST_ASSERT_TRUE(hal_mock_net_add_dns_entry("tls.test", "203.0.113.10"));
+}
 void tearDown(void) {
   hal_mock_tls_full_reset();
   hal_mock_time_reset();
+  hal_mock_net_reset();
+  hal_mock_tcp_reset();
 }
 
 void test_default_config_is_finite_and_poll_driven(void) {
@@ -173,10 +296,23 @@ void test_security_configuration_requires_ca_time_and_entropy(void) {
       HAL_OK, hal_tls_client_configure_security_ex(client, &security));
   TEST_ASSERT_EQUAL_INT(
       HAL_OK, hal_tls_client_configure_server_ex(client, "example.com", 443u));
-  TEST_ASSERT_EQUAL_INT(HAL_EHW, hal_tls_client_connect_ex(client));
+  TEST_ASSERT_EQUAL_INT(HAL_EAGAIN, hal_tls_client_connect_ex(client));
+  TEST_ASSERT_EQUAL_INT(HAL_EHW, hal_tls_client_poll_ex(client));
   hal_tls_state_t state = HAL_TLS_STATE_CREATED;
   TEST_ASSERT_EQUAL_INT(HAL_OK, hal_tls_client_get_state_ex(client, &state));
   TEST_ASSERT_EQUAL_INT(HAL_TLS_STATE_FAILED, state);
+  TEST_ASSERT_EQUAL_INT(HAL_OK, hal_tls_client_close_ex(client));
+
+  /* A clock that reports success with a time before any certificate could
+   * be valid is a configuration error too. */
+  unix_seconds = HAL_TLS_MIN_VALID_UNIX_TIME - 1u;
+  TEST_ASSERT_EQUAL_INT(HAL_OK, hal_tls_client_create_ex(&config, &client));
+  TEST_ASSERT_EQUAL_INT(
+      HAL_OK, hal_tls_client_configure_security_ex(client, &security));
+  TEST_ASSERT_EQUAL_INT(
+      HAL_OK, hal_tls_client_configure_server_ex(client, "example.com", 443u));
+  TEST_ASSERT_EQUAL_INT(HAL_EAGAIN, hal_tls_client_connect_ex(client));
+  TEST_ASSERT_EQUAL_INT(HAL_ECONFIG, hal_tls_client_poll_ex(client));
   TEST_ASSERT_EQUAL_INT(HAL_OK, hal_tls_client_close_ex(client));
 }
 
@@ -228,7 +364,9 @@ void test_security_callback_reentry_returns_busy_without_deadlock(void) {
   TEST_ASSERT_EQUAL_INT(
       HAL_OK, hal_tls_client_configure_server_ex(client, "example.com", 443u));
 
-  TEST_ASSERT_EQUAL_INT(HAL_EHW, hal_tls_client_connect_ex(client));
+  TEST_ASSERT_EQUAL_INT(HAL_EAGAIN, hal_tls_client_connect_ex(client));
+  TEST_ASSERT_EQUAL_INT(HAL_NONE, context.reentrant_status);
+  TEST_ASSERT_EQUAL_INT(HAL_EHW, hal_tls_client_poll_ex(client));
   TEST_ASSERT_EQUAL_INT(HAL_EBUSY, context.reentrant_status);
   TEST_ASSERT_EQUAL_INT(HAL_OK, hal_tls_client_close_ex(client));
 }
@@ -251,7 +389,8 @@ void test_security_callback_may_close_client_with_deferred_cleanup(void) {
   TEST_ASSERT_EQUAL_INT(
       HAL_OK, hal_tls_client_configure_server_ex(client, "example.com", 443u));
 
-  TEST_ASSERT_EQUAL_INT(HAL_ECANCELED, hal_tls_client_connect_ex(client));
+  TEST_ASSERT_EQUAL_INT(HAL_EAGAIN, hal_tls_client_connect_ex(client));
+  TEST_ASSERT_EQUAL_INT(HAL_ECANCELED, hal_tls_client_poll_ex(client));
   TEST_ASSERT_EQUAL_INT(HAL_EBUSY, context.reentrant_status);
   TEST_ASSERT_EQUAL_INT(HAL_OK, context.close_status);
   hal_tls_state_t state = HAL_TLS_STATE_FAILED;
@@ -284,6 +423,439 @@ void test_zero_length_io_accepts_null_buffers_without_provider_access(void) {
   TEST_ASSERT_EQUAL_INT(HAL_OK, hal_tls_client_close_ex(client));
 }
 
+void test_poll_connect_only_starts_and_polls_walk_the_setup(void) {
+  setup_context_t setup = {};
+  hal_tls_client_t client =
+      open_setup_client(&setup, HAL_TLS_EXECUTION_POLL, 5000u, 10000u);
+  hal_mock_net_set_resolve_pending_polls(2u);
+  hal_mock_tcp_set_connect_pending_polls(2u);
+
+  TEST_ASSERT_EQUAL_INT(HAL_EAGAIN, hal_tls_client_connect_ex(client));
+  TEST_ASSERT_EQUAL_UINT(0u, setup.time_calls);
+  TEST_ASSERT_EQUAL_UINT(0u, hal_mock_net_get_pending_resolve_count());
+  TEST_ASSERT_NULL(hal_mock_tcp_get_last_opened_socket());
+  assert_tls_state(client, HAL_TLS_STATE_CONNECTING);
+
+  TEST_ASSERT_EQUAL_INT(HAL_EAGAIN, hal_tls_client_poll_ex(client));
+  TEST_ASSERT_EQUAL_UINT(1u, setup.time_calls);
+  TEST_ASSERT_EQUAL_UINT(1u, setup.entropy_calls);
+  TEST_ASSERT_EQUAL_UINT(0u, hal_mock_net_get_pending_resolve_count());
+
+  /* The lookup starts and stays pending for two polls. */
+  for (unsigned poll = 0u; poll < 3u; ++poll) {
+    TEST_ASSERT_EQUAL_INT(HAL_EAGAIN, hal_tls_client_poll_ex(client));
+    TEST_ASSERT_EQUAL_UINT(1u, hal_mock_net_get_pending_resolve_count());
+    TEST_ASSERT_NULL(hal_mock_tcp_get_last_opened_socket());
+  }
+  TEST_ASSERT_EQUAL_INT(HAL_EAGAIN, hal_tls_client_poll_ex(client));
+  TEST_ASSERT_EQUAL_UINT(0u, hal_mock_net_get_pending_resolve_count());
+
+  /* The connection starts and stays in progress for two polls. */
+  for (unsigned poll = 0u; poll < 3u; ++poll) {
+    TEST_ASSERT_EQUAL_INT(HAL_EAGAIN, hal_tls_client_poll_ex(client));
+    TEST_ASSERT_FALSE(
+        hal_tcp_socket_is_connected(hal_mock_tcp_get_last_opened_socket()));
+  }
+  assert_last_remote(10u);
+  TEST_ASSERT_EQUAL_INT(HAL_EAGAIN, hal_tls_client_poll_ex(client));
+  TEST_ASSERT_TRUE(
+      hal_tcp_socket_is_connected(hal_mock_tcp_get_last_opened_socket()));
+  TEST_ASSERT_EQUAL_UINT16(
+      0u, hal_mock_tcp_get_last_tx_len(hal_mock_tcp_get_last_opened_socket()));
+
+  /* The next poll belongs to the handshake: the ClientHello leaves. */
+  TEST_ASSERT_EQUAL_INT(HAL_EAGAIN, hal_tls_client_poll_ex(client));
+  TEST_ASSERT_GREATER_THAN_UINT16(
+      0u, hal_mock_tcp_get_last_tx_len(hal_mock_tcp_get_last_opened_socket()));
+  TEST_ASSERT_EQUAL_UINT(1u, setup.time_calls);
+  assert_tls_state(client, HAL_TLS_STATE_CONNECTING);
+  TEST_ASSERT_EQUAL_INT(HAL_OK, hal_tls_client_close_ex(client));
+  assert_no_socket_is_held();
+}
+
+void test_cancel_gives_up_a_pending_lookup(void) {
+  setup_context_t setup = {};
+  hal_tls_client_t client =
+      open_setup_client(&setup, HAL_TLS_EXECUTION_POLL, 5000u, 10000u);
+  hal_mock_net_set_resolve_pending_polls(1000u);
+  TEST_ASSERT_EQUAL_INT(HAL_EAGAIN, hal_tls_client_connect_ex(client));
+  TEST_ASSERT_EQUAL_INT(HAL_EAGAIN, hal_tls_client_poll_ex(client));
+  TEST_ASSERT_EQUAL_INT(HAL_EAGAIN, hal_tls_client_poll_ex(client));
+  TEST_ASSERT_EQUAL_UINT(1u, hal_mock_net_get_pending_resolve_count());
+
+  TEST_ASSERT_EQUAL_INT(HAL_ECANCELED, hal_tls_client_cancel_ex(client));
+  TEST_ASSERT_EQUAL_UINT(0u, hal_mock_net_get_pending_resolve_count());
+  TEST_ASSERT_EQUAL_UINT(1u, hal_mock_net_get_cancelled_resolve_count());
+  TEST_ASSERT_NULL(hal_mock_tcp_get_last_opened_socket());
+  assert_tls_state(client, HAL_TLS_STATE_FAILED);
+  hal_status_t last_status = HAL_NONE;
+  TEST_ASSERT_EQUAL_INT(
+      HAL_OK, hal_tls_client_get_last_error_ex(client, &last_status, NULL));
+  TEST_ASSERT_EQUAL_INT(HAL_ECANCELED, last_status);
+  TEST_ASSERT_EQUAL_INT(HAL_ESTATE, hal_tls_client_poll_ex(client));
+  TEST_ASSERT_EQUAL_INT(HAL_OK, hal_tls_client_close_ex(client));
+}
+
+void test_cancel_closes_a_connection_in_progress(void) {
+  setup_context_t setup = {};
+  hal_tls_client_t client =
+      open_setup_client(&setup, HAL_TLS_EXECUTION_POLL, 5000u, 10000u);
+  hal_mock_tcp_set_connect_pending_polls(1000u);
+  TEST_ASSERT_EQUAL_INT(HAL_EAGAIN, hal_tls_client_connect_ex(client));
+  for (unsigned poll = 0u; poll < 4u; ++poll) {
+    TEST_ASSERT_EQUAL_INT(HAL_EAGAIN, hal_tls_client_poll_ex(client));
+  }
+  assert_last_remote(10u);
+
+  TEST_ASSERT_EQUAL_INT(HAL_ECANCELED, hal_tls_client_cancel_ex(client));
+  assert_tls_state(client, HAL_TLS_STATE_FAILED);
+  assert_no_socket_is_held();
+  TEST_ASSERT_EQUAL_INT(HAL_OK, hal_tls_client_close_ex(client));
+}
+
+void test_one_deadline_covers_lookup_and_connection(void) {
+  setup_context_t setup = {};
+  hal_tls_client_t client =
+      open_setup_client(&setup, HAL_TLS_EXECUTION_POLL, 5000u, 1000u);
+  hal_mock_net_set_resolve_pending_polls(1000u);
+  TEST_ASSERT_EQUAL_INT(HAL_EAGAIN, hal_tls_client_connect_ex(client));
+  hal_mock_advance_millis(400u);
+  TEST_ASSERT_EQUAL_INT(HAL_EAGAIN, hal_tls_client_poll_ex(client));
+  TEST_ASSERT_EQUAL_INT(HAL_EAGAIN, hal_tls_client_poll_ex(client));
+  hal_mock_advance_millis(599u);
+  TEST_ASSERT_EQUAL_INT(HAL_EAGAIN, hal_tls_client_poll_ex(client));
+  hal_mock_advance_millis(1u);
+  TEST_ASSERT_EQUAL_INT(HAL_ETIMEOUT, hal_tls_client_poll_ex(client));
+  TEST_ASSERT_EQUAL_UINT(0u, hal_mock_net_get_pending_resolve_count());
+  assert_tls_state(client, HAL_TLS_STATE_FAILED);
+  TEST_ASSERT_EQUAL_INT(HAL_OK, hal_tls_client_close_ex(client));
+
+  /* The time before the connection attempt counts against it too: the
+   * attempt lasts 100 ms of its 5000 ms when the deadline ends it. */
+  hal_mock_net_set_resolve_pending_polls(0u);
+  hal_mock_tcp_set_connect_pending_polls(1000u);
+  client = open_setup_client(&setup, HAL_TLS_EXECUTION_POLL, 5000u, 1000u);
+  TEST_ASSERT_EQUAL_INT(HAL_EAGAIN, hal_tls_client_connect_ex(client));
+  hal_mock_advance_millis(900u);
+  for (unsigned poll = 0u; poll < 3u; ++poll) {
+    TEST_ASSERT_EQUAL_INT(HAL_EAGAIN, hal_tls_client_poll_ex(client));
+  }
+  assert_last_remote(10u);
+  hal_mock_advance_millis(100u);
+  TEST_ASSERT_EQUAL_INT(HAL_ETIMEOUT, hal_tls_client_poll_ex(client));
+  assert_no_socket_is_held();
+  TEST_ASSERT_EQUAL_INT(HAL_OK, hal_tls_client_close_ex(client));
+}
+
+void test_slow_endpoint_gives_way_to_the_next_address(void) {
+  TEST_ASSERT_TRUE(hal_mock_net_add_dns_entry("tls.test", "203.0.113.11"));
+  setup_context_t setup = {};
+  hal_tls_client_t client =
+      open_setup_client(&setup, HAL_TLS_EXECUTION_POLL, 100u, 10000u);
+  hal_mock_tcp_set_connect_pending_polls(1000u);
+  TEST_ASSERT_EQUAL_INT(HAL_EAGAIN, hal_tls_client_connect_ex(client));
+  for (unsigned poll = 0u; poll < 3u; ++poll) {
+    TEST_ASSERT_EQUAL_INT(HAL_EAGAIN, hal_tls_client_poll_ex(client));
+  }
+  assert_last_remote(10u);
+  hal_mock_advance_millis(99u);
+  TEST_ASSERT_EQUAL_INT(HAL_EAGAIN, hal_tls_client_poll_ex(client));
+  assert_last_remote(10u);
+
+  /* The limit of the first attempt passes: its socket closes. */
+  hal_mock_advance_millis(1u);
+  TEST_ASSERT_EQUAL_INT(HAL_EAGAIN, hal_tls_client_poll_ex(client));
+  hal_net_endpoint_t closed = {};
+  TEST_ASSERT_FALSE(hal_mock_tcp_get_remote_endpoint(
+      hal_mock_tcp_get_last_opened_socket(), &closed));
+
+  /* The second attempt gets its own limit: it is still in progress two polls
+   * later, although the first one used up 100 ms. */
+  hal_mock_tcp_set_connect_pending_polls(2u);
+  for (unsigned poll = 0u; poll < 3u; ++poll) {
+    TEST_ASSERT_EQUAL_INT(HAL_EAGAIN, hal_tls_client_poll_ex(client));
+    assert_last_remote(11u);
+    TEST_ASSERT_FALSE(
+        hal_tcp_socket_is_connected(hal_mock_tcp_get_last_opened_socket()));
+  }
+  TEST_ASSERT_EQUAL_INT(HAL_EAGAIN, hal_tls_client_poll_ex(client));
+  assert_last_remote(11u);
+  TEST_ASSERT_TRUE(
+      hal_tcp_socket_is_connected(hal_mock_tcp_get_last_opened_socket()));
+  TEST_ASSERT_EQUAL_INT(HAL_OK, hal_tls_client_close_ex(client));
+  assert_no_socket_is_held();
+}
+
+void test_all_endpoints_failing_reports_the_last_failure(void) {
+  /* An attempt in progress is no result to queue. */
+  TEST_ASSERT_FALSE(hal_mock_tcp_queue_connect_status(HAL_EAGAIN));
+  TEST_ASSERT_TRUE(hal_mock_net_add_dns_entry("tls.test", "203.0.113.11"));
+  TEST_ASSERT_TRUE(hal_mock_tcp_queue_connect_status(HAL_EIO));
+  TEST_ASSERT_TRUE(hal_mock_tcp_queue_connect_status(HAL_EPERM));
+  setup_context_t setup = {};
+  hal_tls_client_t client =
+      open_setup_client(&setup, HAL_TLS_EXECUTION_POLL, 5000u, 10000u);
+  TEST_ASSERT_EQUAL_INT(HAL_EAGAIN, hal_tls_client_connect_ex(client));
+  /* The third poll meets the first failure and moves on; the fourth takes
+   * the second queued result, so both addresses were tried. */
+  for (unsigned poll = 0u; poll < 3u; ++poll) {
+    TEST_ASSERT_EQUAL_INT(HAL_EAGAIN, hal_tls_client_poll_ex(client));
+  }
+  TEST_ASSERT_EQUAL_INT(HAL_EPERM, hal_tls_client_poll_ex(client));
+  assert_tls_state(client, HAL_TLS_STATE_FAILED);
+  assert_no_socket_is_held();
+  TEST_ASSERT_EQUAL_INT(HAL_OK, hal_tls_client_close_ex(client));
+}
+
+void test_unknown_host_fails_the_poll_without_a_socket(void) {
+  hal_mock_net_reset();
+  hal_mock_net_set_resolve_pending_polls(1u);
+  setup_context_t setup = {};
+  hal_tls_client_t client =
+      open_setup_client(&setup, HAL_TLS_EXECUTION_POLL, 5000u, 10000u);
+  TEST_ASSERT_EQUAL_INT(HAL_EAGAIN, hal_tls_client_connect_ex(client));
+  for (unsigned poll = 0u; poll < 3u; ++poll) {
+    TEST_ASSERT_EQUAL_INT(HAL_EAGAIN, hal_tls_client_poll_ex(client));
+  }
+  TEST_ASSERT_EQUAL_INT(HAL_ENOENT, hal_tls_client_poll_ex(client));
+  TEST_ASSERT_NULL(hal_mock_tcp_get_last_opened_socket());
+  assert_tls_state(client, HAL_TLS_STATE_FAILED);
+  TEST_ASSERT_EQUAL_INT(HAL_OK, hal_tls_client_close_ex(client));
+}
+
+void test_worker_connect_runs_the_setup_to_the_handshake(void) {
+  setup_context_t setup = {};
+  hal_tls_client_t client = open_setup_client(
+      &setup, HAL_TLS_EXECUTION_BOUNDED_WORKER, 5000u, 10000u);
+  hal_mock_net_set_resolve_pending_polls(3u);
+  hal_mock_tcp_set_connect_pending_polls(2u);
+
+  TEST_ASSERT_EQUAL_INT(HAL_EAGAIN, hal_tls_client_connect_ex(client));
+  TEST_ASSERT_EQUAL_UINT(1u, setup.time_calls);
+  TEST_ASSERT_EQUAL_UINT(1u, setup.entropy_calls);
+  assert_last_remote(10u);
+  TEST_ASSERT_GREATER_THAN_UINT16(
+      0u, hal_mock_tcp_get_last_tx_len(hal_mock_tcp_get_last_opened_socket()));
+  assert_tls_state(client, HAL_TLS_STATE_CONNECTING);
+  TEST_ASSERT_EQUAL_INT(HAL_OK, hal_tls_client_close_ex(client));
+}
+
+void test_worker_connect_ends_at_the_deadline_and_on_cancel(void) {
+  setup_context_t setup = {};
+  hal_tls_client_t client =
+      open_setup_client(&setup, HAL_TLS_EXECUTION_BOUNDED_WORKER, 5000u, 50u);
+  hal_mock_net_set_resolve_pending_polls(100000u);
+  TEST_ASSERT_EQUAL_INT(HAL_ETIMEOUT, hal_tls_client_connect_ex(client));
+  TEST_ASSERT_EQUAL_UINT(0u, hal_mock_net_get_pending_resolve_count());
+  TEST_ASSERT_UINT32_WITHIN(5u, 51u, hal_millis());
+  assert_tls_state(client, HAL_TLS_STATE_FAILED);
+  TEST_ASSERT_EQUAL_INT(HAL_OK, hal_tls_client_close_ex(client));
+
+  setup = {};
+  setup.cancel_at_check = 10u;
+  client = open_setup_client(&setup, HAL_TLS_EXECUTION_BOUNDED_WORKER, 5000u,
+                             10000u);
+  TEST_ASSERT_EQUAL_INT(HAL_ECANCELED, hal_tls_client_connect_ex(client));
+  TEST_ASSERT_EQUAL_UINT(10u, setup.cancel_checks);
+  TEST_ASSERT_EQUAL_UINT(0u, hal_mock_net_get_pending_resolve_count());
+  TEST_ASSERT_NULL(hal_mock_tcp_get_last_opened_socket());
+  TEST_ASSERT_EQUAL_INT(HAL_OK, hal_tls_client_close_ex(client));
+}
+
+void test_cancel_during_a_security_callback_ends_the_setup_when_it_returns(
+    void) {
+  setup_context_t setup = {};
+  setup.cancel_from_time = true;
+  setup.cancel_status = HAL_NONE;
+  /* The cancel outranks the failure of a source that is asked no more. */
+  setup.entropy_status = HAL_EHW;
+  hal_tls_client_t client =
+      open_setup_client(&setup, HAL_TLS_EXECUTION_POLL, 5000u, 10000u);
+  TEST_ASSERT_EQUAL_INT(HAL_EAGAIN, hal_tls_client_connect_ex(client));
+  TEST_ASSERT_EQUAL_INT(HAL_ECANCELED, hal_tls_client_poll_ex(client));
+  TEST_ASSERT_EQUAL_INT(HAL_OK, setup.cancel_status);
+  TEST_ASSERT_EQUAL_UINT(0u, setup.entropy_calls);
+  TEST_ASSERT_EQUAL_UINT(0u, hal_mock_net_get_pending_resolve_count());
+  TEST_ASSERT_NULL(hal_mock_tcp_get_last_opened_socket());
+  assert_tls_state(client, HAL_TLS_STATE_FAILED);
+  TEST_ASSERT_EQUAL_INT(HAL_OK, hal_tls_client_close_ex(client));
+}
+
+/* The second poll calls the service callback before it starts the lookup. */
+void test_cancel_or_deadline_in_the_service_callback_starts_no_lookup(void) {
+  setup_context_t setup = {};
+  setup.cancel_at_service = 2u;
+  hal_tls_client_t client =
+      open_setup_client(&setup, HAL_TLS_EXECUTION_POLL, 5000u, 10000u);
+  hal_mock_net_set_resolve_pending_polls(1000u);
+  TEST_ASSERT_EQUAL_INT(HAL_EAGAIN, hal_tls_client_connect_ex(client));
+  TEST_ASSERT_EQUAL_INT(HAL_EAGAIN, hal_tls_client_poll_ex(client));
+  TEST_ASSERT_EQUAL_INT(HAL_ECANCELED, hal_tls_client_poll_ex(client));
+  TEST_ASSERT_EQUAL_INT(HAL_OK, setup.cancel_status);
+  TEST_ASSERT_EQUAL_UINT(0u, hal_mock_net_get_cancelled_resolve_count());
+  assert_tls_state(client, HAL_TLS_STATE_FAILED);
+  TEST_ASSERT_EQUAL_INT(HAL_OK, hal_tls_client_close_ex(client));
+
+  setup = {};
+  setup.stall_at_service = 2u;
+  setup.stall_ms = 1001u;
+  client = open_setup_client(&setup, HAL_TLS_EXECUTION_POLL, 5000u, 1000u);
+  TEST_ASSERT_EQUAL_INT(HAL_EAGAIN, hal_tls_client_connect_ex(client));
+  TEST_ASSERT_EQUAL_INT(HAL_EAGAIN, hal_tls_client_poll_ex(client));
+  TEST_ASSERT_EQUAL_INT(HAL_ETIMEOUT, hal_tls_client_poll_ex(client));
+  TEST_ASSERT_EQUAL_UINT(0u, hal_mock_net_get_cancelled_resolve_count());
+  TEST_ASSERT_EQUAL_UINT(0u, hal_mock_net_get_pending_resolve_count());
+  assert_tls_state(client, HAL_TLS_STATE_FAILED);
+  TEST_ASSERT_EQUAL_INT(HAL_OK, hal_tls_client_close_ex(client));
+}
+
+/* HAL_EAGAIN from a source must not read as a setup in progress: the client
+ * would be failed and still be advanced. */
+static void expect_failed_source(hal_tls_execution_model_t model,
+                                 hal_status_t time_status,
+                                 hal_status_t entropy_status,
+                                 hal_status_t expected) {
+  setup_context_t setup = {};
+  setup.time_status = time_status;
+  setup.entropy_status = entropy_status;
+  hal_tls_client_t client = open_setup_client(&setup, model, 5000u, 10000u);
+  hal_status_t status = hal_tls_client_connect_ex(client);
+  if (model == HAL_TLS_EXECUTION_POLL) {
+    TEST_ASSERT_EQUAL_INT(HAL_EAGAIN, status);
+    status = hal_tls_client_poll_ex(client);
+  }
+  TEST_ASSERT_EQUAL_INT(expected, status);
+  assert_tls_state(client, HAL_TLS_STATE_FAILED);
+  hal_status_t last_status = HAL_NONE;
+  TEST_ASSERT_EQUAL_INT(
+      HAL_OK, hal_tls_client_get_last_error_ex(client, &last_status, NULL));
+  TEST_ASSERT_EQUAL_INT(expected, last_status);
+  TEST_ASSERT_EQUAL_INT(HAL_ESTATE, hal_tls_client_poll_ex(client));
+  TEST_ASSERT_EQUAL_UINT(0u, hal_mock_net_get_pending_resolve_count());
+  TEST_ASSERT_NULL(hal_mock_tcp_get_last_opened_socket());
+  TEST_ASSERT_EQUAL_INT(HAL_OK, hal_tls_client_close_ex(client));
+}
+
+void test_a_failing_time_or_entropy_source_ends_the_setup(void) {
+  const hal_tls_execution_model_t models[] = {HAL_TLS_EXECUTION_POLL,
+                                              HAL_TLS_EXECUTION_BOUNDED_WORKER};
+  for (const hal_tls_execution_model_t model : models) {
+    expect_failed_source(model, HAL_EAGAIN, HAL_NONE, HAL_EIO);
+    expect_failed_source(model, HAL_NONE, HAL_EAGAIN, HAL_EIO);
+    expect_failed_source(model, HAL_EHW, HAL_NONE, HAL_EHW);
+    expect_failed_source(model, HAL_NONE, HAL_EHW, HAL_EHW);
+  }
+}
+
+void test_tcp_answer_after_the_attempt_limit_is_dropped(void) {
+  TEST_ASSERT_TRUE(hal_mock_net_add_dns_entry("tls.test", "203.0.113.11"));
+  setup_context_t setup = {};
+  hal_tls_client_t client =
+      open_setup_client(&setup, HAL_TLS_EXECUTION_POLL, 100u, 1000u);
+  hal_mock_tcp_set_connect_pending_polls(1u);
+  TEST_ASSERT_EQUAL_INT(HAL_EAGAIN, hal_tls_client_connect_ex(client));
+  /* Sources, lookup, start of the attempt, one poll of it. */
+  for (unsigned poll = 0u; poll < 4u; ++poll) {
+    TEST_ASSERT_EQUAL_INT(HAL_EAGAIN, hal_tls_client_poll_ex(client));
+  }
+  assert_last_remote(10u);
+
+  /* The connection would complete now, 50 ms after its limit. */
+  hal_mock_advance_millis(150u);
+  TEST_ASSERT_EQUAL_INT(HAL_EAGAIN, hal_tls_client_poll_ex(client));
+  hal_net_endpoint_t closed = {};
+  TEST_ASSERT_FALSE(hal_mock_tcp_get_remote_endpoint(
+      hal_mock_tcp_get_last_opened_socket(), &closed));
+  TEST_ASSERT_EQUAL_INT(HAL_EAGAIN, hal_tls_client_poll_ex(client));
+  assert_last_remote(11u);
+  assert_tls_state(client, HAL_TLS_STATE_CONNECTING);
+  TEST_ASSERT_EQUAL_INT(HAL_OK, hal_tls_client_close_ex(client));
+  assert_no_socket_is_held();
+}
+
+/* The mock clock gains a millisecond in every wait of a connecting task. With
+ * this limit the task waits for as long as another thread needs, however
+ * the two are scheduled. */
+static const uint32_t kNeverReachedMs = HAL_NET_TIMEOUT_FOREVER - 1u;
+
+/* While a task sets the connection up, a poll from another task would run
+ * the setup a second time, and its callbacks at the same time. The client has
+ * no step callbacks, so the other task always finds the client mutex free
+ * between two steps of the worker. */
+void test_worker_connect_is_the_only_task_that_advances_the_client(void) {
+  setup_context_t setup = {};
+  setup.no_step_callbacks = true;
+  hal_tls_client_t client = open_setup_client(
+      &setup, HAL_TLS_EXECUTION_BOUNDED_WORKER, 5000u, kNeverReachedMs);
+  hal_mock_net_set_resolve_pending_polls(UINT32_MAX);
+  std::atomic<int> connect_status{HAL_NONE};
+  std::thread worker(
+      [&] { connect_status = hal_tls_client_connect_ex(client); });
+
+  /* HAL_ESTATE: the worker has not started; HAL_EBUSY: it is connecting. */
+  hal_status_t first = HAL_ESTATE;
+  while (first == HAL_ESTATE) {
+    first = hal_tls_client_poll_ex(client);
+  }
+  unsigned advanced = first == HAL_EBUSY ? 0u : 1u;
+  for (unsigned poll = 0u; poll < 2000u; ++poll) {
+    advanced += hal_tls_client_poll_ex(client) == HAL_EBUSY ? 0u : 1u;
+  }
+  /* The lookup is pending by now, so no callback hides the client. */
+  const hal_status_t cancel_status = hal_tls_client_cancel_ex(client);
+  worker.join();
+
+  TEST_ASSERT_EQUAL_UINT(0u, advanced);
+  /* Recorded for the worker, which ends the connection itself. */
+  TEST_ASSERT_EQUAL_INT(HAL_OK, cancel_status);
+  TEST_ASSERT_EQUAL_INT(HAL_ECANCELED, connect_status.load());
+  TEST_ASSERT_EQUAL_UINT(0u, hal_mock_net_get_pending_resolve_count());
+  assert_tls_state(client, HAL_TLS_STATE_FAILED);
+  TEST_ASSERT_EQUAL_INT(HAL_ESTATE, hal_tls_client_poll_ex(client));
+  TEST_ASSERT_EQUAL_INT(HAL_OK, hal_tls_client_close_ex(client));
+}
+
+void test_close_from_another_task_ends_a_worker_connect(void) {
+  setup_context_t setup = {};
+  setup.no_step_callbacks = true;
+  hal_tls_client_t client = open_setup_client(
+      &setup, HAL_TLS_EXECUTION_BOUNDED_WORKER, 5000u, kNeverReachedMs);
+  hal_mock_net_set_resolve_pending_polls(UINT32_MAX);
+  std::atomic<int> connect_status{HAL_NONE};
+  std::thread worker(
+      [&] { connect_status = hal_tls_client_connect_ex(client); });
+  while (hal_tls_client_poll_ex(client) == HAL_ESTATE) {
+  }
+  const hal_status_t close_status = hal_tls_client_close_ex(client);
+  worker.join();
+
+  TEST_ASSERT_EQUAL_INT(HAL_OK, close_status);
+  TEST_ASSERT_EQUAL_INT(HAL_ECANCELED, connect_status.load());
+  TEST_ASSERT_EQUAL_UINT(0u, hal_mock_net_get_pending_resolve_count());
+  hal_tls_state_t state = HAL_TLS_STATE_CREATED;
+  TEST_ASSERT_EQUAL_INT(HAL_EINVAL,
+                        hal_tls_client_get_state_ex(client, &state));
+}
+
+/* Without step callbacks nothing but the step itself checks the deadline. */
+void test_setup_deadline_ends_a_client_without_step_callbacks(void) {
+  setup_context_t setup = {};
+  setup.no_step_callbacks = true;
+  hal_tls_client_t client =
+      open_setup_client(&setup, HAL_TLS_EXECUTION_POLL, 5000u, 1000u);
+  hal_mock_net_set_resolve_pending_polls(1000u);
+  TEST_ASSERT_EQUAL_INT(HAL_EAGAIN, hal_tls_client_connect_ex(client));
+  TEST_ASSERT_EQUAL_INT(HAL_EAGAIN, hal_tls_client_poll_ex(client));
+  TEST_ASSERT_EQUAL_INT(HAL_EAGAIN, hal_tls_client_poll_ex(client));
+  hal_mock_advance_millis(999u);
+  TEST_ASSERT_EQUAL_INT(HAL_EAGAIN, hal_tls_client_poll_ex(client));
+  hal_mock_advance_millis(1u);
+  TEST_ASSERT_EQUAL_INT(HAL_ETIMEOUT, hal_tls_client_poll_ex(client));
+  TEST_ASSERT_EQUAL_UINT(0u, hal_mock_net_get_pending_resolve_count());
+  assert_tls_state(client, HAL_TLS_STATE_FAILED);
+  TEST_ASSERT_EQUAL_INT(HAL_OK, hal_tls_client_close_ex(client));
+}
+
 int main(void) {
   UNITY_BEGIN();
   RUN_TEST(test_default_config_is_finite_and_poll_driven);
@@ -299,5 +871,22 @@ int main(void) {
   RUN_TEST(test_security_callback_reentry_returns_busy_without_deadlock);
   RUN_TEST(test_security_callback_may_close_client_with_deferred_cleanup);
   RUN_TEST(test_zero_length_io_accepts_null_buffers_without_provider_access);
+  RUN_TEST(test_poll_connect_only_starts_and_polls_walk_the_setup);
+  RUN_TEST(test_cancel_gives_up_a_pending_lookup);
+  RUN_TEST(test_cancel_closes_a_connection_in_progress);
+  RUN_TEST(test_one_deadline_covers_lookup_and_connection);
+  RUN_TEST(test_slow_endpoint_gives_way_to_the_next_address);
+  RUN_TEST(test_all_endpoints_failing_reports_the_last_failure);
+  RUN_TEST(test_unknown_host_fails_the_poll_without_a_socket);
+  RUN_TEST(test_worker_connect_runs_the_setup_to_the_handshake);
+  RUN_TEST(test_worker_connect_ends_at_the_deadline_and_on_cancel);
+  RUN_TEST(
+      test_cancel_during_a_security_callback_ends_the_setup_when_it_returns);
+  RUN_TEST(test_cancel_or_deadline_in_the_service_callback_starts_no_lookup);
+  RUN_TEST(test_a_failing_time_or_entropy_source_ends_the_setup);
+  RUN_TEST(test_tcp_answer_after_the_attempt_limit_is_dropped);
+  RUN_TEST(test_worker_connect_is_the_only_task_that_advances_the_client);
+  RUN_TEST(test_close_from_another_task_ends_a_worker_connect);
+  RUN_TEST(test_setup_deadline_ends_a_client_without_step_callbacks);
   return UNITY_END();
 }

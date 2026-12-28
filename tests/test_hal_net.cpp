@@ -1,6 +1,7 @@
 #include "hal/core/hal_config.h"
 #include "hal/impl/.mock/hal_mock.h"
 #include "hal/network/hal_net.h"
+#include "hal/network/jh_net_nonblocking.h"
 #include "utils/unity.h"
 
 #include <stdint.h>
@@ -194,6 +195,51 @@ void test_family_neutral_resolver_filters_and_rejects_unsupported_ipv6(void) {
   TEST_ASSERT_EQUAL_INT(HAL_NET_AF_INET, results[0].family);
 }
 
+void test_lookup_in_steps_holds_long_names_and_ends_on_bad_arguments(void) {
+  /* 66 characters: a valid DNS name. */
+  char name[67];
+  memset(name, 'a', 62u);
+  memcpy(name + 62u, ".tst", 5u);
+  TEST_ASSERT_TRUE(hal_mock_net_set_dns_entry(name, "203.0.113.7"));
+  hal_mock_net_set_resolve_pending_polls(1u);
+  hal_net_endpoint_t results[2] = {};
+  size_t count = 0u;
+  void *request = NULL;
+  TEST_ASSERT_EQUAL_INT(HAL_EAGAIN,
+                        jh_net_resolve_start(name, HAL_NET_AF_INET, results, 2u,
+                                             &count, &request));
+  TEST_ASSERT_EQUAL_INT(HAL_EAGAIN,
+                        jh_net_resolve_poll(request, results, 2u, &count));
+  TEST_ASSERT_EQUAL_INT(HAL_OK,
+                        jh_net_resolve_poll(request, results, 2u, &count));
+  TEST_ASSERT_EQUAL_UINT(1u, count);
+  TEST_ASSERT_EQUAL_UINT8(7u, results[0].addr[3]);
+
+  /* A poll with bad arguments ends the lookup like every status but
+   * HAL_EAGAIN, so none stays behind to fill the pool. */
+  for (unsigned attempt = 0u; attempt < 8u; ++attempt) {
+    TEST_ASSERT_EQUAL_INT(HAL_EAGAIN,
+                          jh_net_resolve_start(name, HAL_NET_AF_INET, results,
+                                               2u, &count, &request));
+    TEST_ASSERT_EQUAL_INT(HAL_EINVAL,
+                          jh_net_resolve_poll(request, NULL, 2u, &count));
+    TEST_ASSERT_EQUAL_UINT(0u, hal_mock_net_get_pending_resolve_count());
+  }
+
+  /* A name too long for the DNS is unknown; the pool is not full. */
+  char too_long[300];
+  memset(too_long, 'a', sizeof(too_long) - 1u);
+  too_long[sizeof(too_long) - 1u] = '\0';
+  request = &count;
+  const hal_status_t waited =
+      hal_net_resolve_ex(too_long, HAL_NET_AF_INET, results, 2u, &count);
+  TEST_ASSERT_NOT_EQUAL(HAL_OK, waited);
+  TEST_ASSERT_EQUAL_INT(waited,
+                        jh_net_resolve_start(too_long, HAL_NET_AF_INET, results,
+                                             2u, &count, &request));
+  TEST_ASSERT_NULL(request);
+}
+
 int main(void) {
   UNITY_BEGIN();
   RUN_TEST(test_endpoint_shape_and_family_values);
@@ -204,5 +250,6 @@ int main(void) {
   RUN_TEST(test_resolve_ipv4_rejects_unknown_or_invalid_names);
   RUN_TEST(test_family_neutral_resolver_reports_capacity_and_preserves_results);
   RUN_TEST(test_family_neutral_resolver_filters_and_rejects_unsupported_ipv6);
+  RUN_TEST(test_lookup_in_steps_holds_long_names_and_ends_on_bad_arguments);
   return UNITY_END();
 }

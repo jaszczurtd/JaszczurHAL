@@ -5,6 +5,7 @@
 
 #if defined(HAL_ENABLE_NETWORK_CORE) && defined(HAL_NETWORK_BACKEND_CYW43)
 
+#include "hal/network/cyw43/jh_cyw43_lwip.h"
 #include "hal/network/jh_cyw43_provider.h"
 #include "hal/network/jh_net_address_utils.h"
 #include "hal/network/jh_network_backend.h"
@@ -202,7 +203,12 @@ static const jh_network_wifi_ops_t s_wifi_ops = {
     jh_cyw43_provider_get_scan_result,
 };
 
-static const jh_network_resolver_ops_t s_resolver_ops = {resolver_resolve};
+static const jh_network_resolver_ops_t s_resolver_ops = {
+    resolver_resolve,
+    jh_cyw43_lwip_resolver_start,
+    jh_cyw43_lwip_resolver_poll,
+    jh_cyw43_lwip_resolver_cancel,
+};
 
 extern "C" const jh_network_backend_descriptor_t *
 jh_network_backend_selected(void) {

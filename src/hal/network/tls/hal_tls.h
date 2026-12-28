@@ -19,12 +19,13 @@ typedef struct hal_tls_client_impl_t *hal_tls_client_t;
 
 /** @brief Describe how the application schedules TLS engine progress. */
 typedef enum {
-  /** The caller advances the TLS engine with hal_tls_client_poll_ex().
-   * Initial DNS and TCP setup in hal_tls_client_connect_ex() remains
-   * partially blocking. */
+  /** The caller advances the whole connection with hal_tls_client_poll_ex():
+   * security callbacks, hostname lookup, TCP connection and handshake, one
+   * bounded step per call. hal_tls_client_connect_ex() only starts it. */
   HAL_TLS_EXECUTION_POLL = 0,
-  /** The caller runs finite blocking operations in an application-owned task.
-   * JaszczurHAL does not create or schedule that task. */
+  /** hal_tls_client_connect_ex() runs the same steps up to the handshake in
+   * the calling application-owned task and waits between them. JaszczurHAL
+   * does not create or schedule that task. */
   HAL_TLS_EXECUTION_BOUNDED_WORKER = 1
 } hal_tls_execution_model_t;
 
@@ -41,11 +42,13 @@ typedef enum {
 
 typedef struct {
   hal_tls_execution_model_t execution_model;
-  /** Timeout for each TCP endpoint connection attempt. DNS uses the timeout
-   * of the selected network implementation. */
+  /** Limit of one TCP endpoint connection attempt. The time left to
+   * operation_timeout_ms cuts it shorter. */
   uint32_t transport_timeout_ms;
-  /** Timeout for TLS handshake and close-notify progress after the TCP
-   * transport is open. It does not bound the complete connect call. */
+  /** Limit of the whole connection setup, counted from
+   * hal_tls_client_connect_ex() to the connected state: security callbacks,
+   * hostname lookup, every TCP attempt and the handshake. Counted anew for
+   * close-notify progress. */
   uint32_t operation_timeout_ms;
   /** Maximum BearSSL transport steps performed by one polling call. */
   uint16_t poll_step_budget;
@@ -95,6 +98,15 @@ hal_tls_trust_anchor_from_der_ex(const void *certificate_der,
                                  size_t certificate_der_length,
                                  hal_tls_trust_anchor_storage_t *out_storage);
 
+/**
+ * Time and entropy sources of a connection. They run synchronously inside one
+ * step of the setup, so with HAL_TLS_EXECUTION_POLL they must return quickly;
+ * a source that may wait belongs to HAL_TLS_EXECUTION_BOUNDED_WORKER. A cancel
+ * request and the setup deadline are checked again when a callback returns,
+ * before the next step. A status other than HAL_OK ends the setup with that
+ * status; HAL_EAGAIN would read as a setup in progress, so it ends the setup
+ * with HAL_EIO.
+ */
 typedef hal_status_t (*hal_tls_time_fn)(void *context,
                                         uint64_t *out_unix_seconds);
 typedef hal_status_t (*hal_tls_entropy_fn)(void *context, void *buffer,
@@ -133,24 +145,31 @@ hal_tls_client_configure_security_ex(hal_tls_client_t client,
                                      const hal_tls_security_config_t *security);
 
 /**
- * @brief Open the transport and start the TLS handshake.
+ * @brief Start connecting to the configured server.
  *
- * In both execution modes this function calls the configured time and entropy
- * callbacks, resolves the hostname synchronously, and tries resolved TCP
- * endpoints in sequence. Each TCP attempt may block for
- * @ref hal_tls_client_config_t::transport_timeout_ms. DNS follows the timeout
- * of the selected network implementation. These steps are not covered by
- * @ref hal_tls_client_config_t::operation_timeout_ms, which starts after the
- * TCP transport opens.
+ * With `HAL_TLS_EXECUTION_POLL` the function records the deadline and returns
+ * HAL_EAGAIN at once. Every later @ref hal_tls_client_poll_ex performs one
+ * bounded step: the time and entropy callbacks, the hostname lookup, the TCP
+ * connection to the resolved endpoints in sequence, then the handshake. A
+ * failure of any step is the result of that poll.
  *
- * `HAL_TLS_EXECUTION_POLL` limits only subsequent BearSSL progress through
- * @ref hal_tls_client_poll_ex. Call this function from an application-owned
- * task when the calling loop cannot tolerate DNS or TCP setup delays.
- * `HAL_TLS_EXECUTION_BOUNDED_WORKER` does not create that task. Cancellation
- * is observed after synchronous transport setup completes.
+ * With `HAL_TLS_EXECUTION_BOUNDED_WORKER` the function performs the same steps
+ * up to the first step of the handshake before it returns, and sleeps between
+ * them while the network owes an answer. Call it from an application-owned
+ * task, which is then the only one to advance the client: meanwhile
+ * @ref hal_tls_client_poll_ex from another task returns HAL_EBUSY, a cancel is
+ * recorded for the connecting task and a close ends the connection.
  *
- * @return HAL_OK if the handshake completes immediately, HAL_EAGAIN when
- *         polling must continue, or a HAL error from setup or BearSSL.
+ * In both modes @ref hal_tls_client_config_t::operation_timeout_ms covers the
+ * whole setup, each TCP attempt is limited by
+ * @ref hal_tls_client_config_t::transport_timeout_ms, and the client stays in
+ * HAL_TLS_STATE_CONNECTING until the handshake completes. A TCP connection
+ * that completes after its limit is dropped like one that never answered.
+ *
+ * @return HAL_EAGAIN when polling must continue, HAL_OK if the handshake
+ *         completed, HAL_ESTATE for a client that is not configured,
+ *         HAL_ECONFIG without a security configuration, or the error of a
+ *         setup step in the worker mode.
  */
 hal_status_t hal_tls_client_connect_ex(hal_tls_client_t client);
 hal_status_t hal_tls_client_poll_ex(hal_tls_client_t client);
@@ -159,6 +178,17 @@ hal_status_t hal_tls_client_read_ex(hal_tls_client_t client, void *buffer,
 hal_status_t hal_tls_client_write_ex(hal_tls_client_t client, const void *data,
                                      size_t length, size_t *out_written);
 hal_status_t hal_tls_client_shutdown_ex(hal_tls_client_t client);
+/**
+ * @brief Give up the connection, at any point of its setup or later.
+ *
+ * A pending hostname lookup, a TCP attempt in progress and the BearSSL state
+ * are released and the client enters HAL_TLS_STATE_FAILED. While a security
+ * callback of the client runs, the request is recorded and the operation that
+ * called it ends with HAL_ECANCELED once the callback returns.
+ *
+ * @return HAL_ECANCELED when an active connection was given up, HAL_OK when
+ *         there was none or the request was recorded.
+ */
 hal_status_t hal_tls_client_cancel_ex(hal_tls_client_t client);
 hal_status_t hal_tls_client_get_state_ex(hal_tls_client_t client,
                                          hal_tls_state_t *out_state);
@@ -167,7 +197,8 @@ hal_status_t hal_tls_client_get_state_ex(hal_tls_client_t client,
  *
  * Operations on one client are serialized. Security callbacks execute without
  * the client mutex; a callback that re-enters the same client receives
- * HAL_EBUSY. Closing that client from a callback is supported and invalidates
+ * HAL_EBUSY, except for hal_tls_client_cancel_ex(), which records the request.
+ * Closing that client from a callback is supported and invalidates
  * the handle immediately while resource destruction is safely deferred.
  * @p out_provider_error may be NULL when only the portable HAL status is
  * required.

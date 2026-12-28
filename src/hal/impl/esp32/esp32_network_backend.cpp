@@ -33,12 +33,22 @@
 #include <lwip/tcpip.h>
 #include <ping/ping_sock.h>
 
+#if LWIP_TCPIP_CORE_LOCKING
+#include "hal/network/jh_lwip_dns.h"
+#endif
+
 #include <limits.h>
 #include <new>
 #include <string.h>
 
 #if defined(HAL_ENABLE_WIREGUARD) && !LWIP_TCPIP_CORE_LOCKING
 #error "HAL_ENABLE_WIREGUARD requires CONFIG_LWIP_TCPIP_CORE_LOCKING"
+#endif
+
+/* A TLS connection looks its host up in steps that do not wait, and only a
+ * caller holding the lwIP core lock may start such a lookup. */
+#if defined(HAL_ENABLE_TLS) && !LWIP_TCPIP_CORE_LOCKING
+#error "HAL_ENABLE_TLS requires CONFIG_LWIP_TCPIP_CORE_LOCKING"
 #endif
 
 namespace {
@@ -1054,30 +1064,109 @@ hal_status_t wifi_get_scan_result(size_t index,
   return status;
 }
 
-hal_status_t resolver_resolve(const char *hostname,
-                              hal_net_family_t family_hint,
-                              hal_net_endpoint_t *results, size_t capacity,
-                              size_t *out_count) {
+/* Arguments and state a lookup needs before it reaches lwIP. */
+hal_status_t resolver_ready(const char *hostname, hal_net_family_t family_hint,
+                            const hal_net_endpoint_t *results, size_t capacity,
+                            size_t *out_count) {
   const hal_status_t argument_status = jh_native_sockets_resolve_validate(
       hostname, family_hint, results, capacity, out_count);
   if (argument_status != HAL_OK) {
     return argument_status;
   }
-  LifecycleGuard guard;
-  if (guard.status() != HAL_OK) {
-    return guard.status();
+  const hal_status_t primitive_status = ensure_primitives();
+  if (primitive_status != HAL_OK) {
+    return primitive_status;
   }
-
   bool ipv4_ready = false;
   portENTER_CRITICAL(&s_state_mux);
   ipv4_ready = s_got_ipv4;
   portEXIT_CRITICAL(&s_state_mux);
-  if (!ipv4_ready) {
-    return HAL_EUNINIT;
-  }
-  return jh_native_sockets_resolve_lookup(hostname, family_hint, results,
-                                          capacity, out_count);
+  return ipv4_ready ? HAL_OK : HAL_EUNINIT;
 }
+
+#if LWIP_TCPIP_CORE_LOCKING
+/* Longer than the retries of the lwIP DNS client, which end a lookup of an
+ * unreachable server on their own. */
+constexpr uint32_t kResolveTimeoutMs = 30000u;
+
+hal_status_t resolver_resolve(const char *hostname,
+                              hal_net_family_t family_hint,
+                              hal_net_endpoint_t *results, size_t capacity,
+                              size_t *out_count) {
+  const hal_status_t ready =
+      resolver_ready(hostname, family_hint, results, capacity, out_count);
+  return ready == HAL_OK
+             ? jh_lwip_resolver_resolve(hostname, family_hint, results,
+                                        capacity, out_count, nullptr,
+                                        kResolveTimeoutMs)
+             : ready;
+}
+
+hal_status_t resolver_resolve_start(const char *hostname,
+                                    hal_net_family_t family_hint,
+                                    hal_net_endpoint_t *results,
+                                    size_t capacity, size_t *out_count,
+                                    void **out_request) {
+  if (out_request == nullptr) {
+    return HAL_EINVAL;
+  }
+  *out_request = nullptr;
+  const hal_status_t ready =
+      resolver_ready(hostname, family_hint, results, capacity, out_count);
+  return ready == HAL_OK
+             ? jh_lwip_resolver_start(hostname, family_hint, results, capacity,
+                                      out_count, out_request)
+             : ready;
+}
+
+/* lwIP answers in its own task, so a poll only reads the request. */
+hal_status_t resolver_resolve_poll(void *request, hal_net_endpoint_t *results,
+                                   size_t capacity, size_t *out_count) {
+  return jh_lwip_resolver_poll(request, results, capacity, out_count, nullptr);
+}
+
+const jh_network_resolver_ops_t s_resolver_ops = {
+    resolver_resolve,
+    resolver_resolve_start,
+    resolver_resolve_poll,
+    jh_lwip_resolver_cancel,
+};
+#else
+/* Without core locking nothing outside the lwIP task may call its DNS client,
+ * so a lookup goes through the socket API and waits for the answer. A lookup
+ * in steps is not available. */
+hal_status_t resolver_resolve(const char *hostname,
+                              hal_net_family_t family_hint,
+                              hal_net_endpoint_t *results, size_t capacity,
+                              size_t *out_count) {
+  const hal_status_t ready =
+      resolver_ready(hostname, family_hint, results, capacity, out_count);
+  return ready == HAL_OK
+             ? jh_native_sockets_resolve_lookup(hostname, family_hint, results,
+                                                capacity, out_count)
+             : ready;
+}
+
+hal_status_t resolver_resolve_start(const char *, hal_net_family_t,
+                                    hal_net_endpoint_t *, size_t,
+                                    size_t *out_count, void **out_request) {
+  if (out_count != nullptr) {
+    *out_count = 0u;
+  }
+  if (out_request == nullptr) {
+    return HAL_EINVAL;
+  }
+  *out_request = nullptr;
+  return HAL_EUNSUPPORTED;
+}
+
+const jh_network_resolver_ops_t s_resolver_ops = {
+    resolver_resolve,
+    resolver_resolve_start,
+    jh_native_sockets_resolve_poll_none,
+    jh_native_sockets_resolve_cancel_none,
+};
+#endif
 
 const jh_network_service_ops_t s_service_ops = {
     service_initialize,  service_deinitialize, service_service,
@@ -1098,8 +1187,6 @@ const jh_network_wifi_ops_t s_wifi_ops = {
     wifi_scan,
     wifi_get_scan_result,
 };
-
-const jh_network_resolver_ops_t s_resolver_ops = {resolver_resolve};
 
 } // namespace
 

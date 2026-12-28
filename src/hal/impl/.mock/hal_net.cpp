@@ -7,6 +7,7 @@
 
 #include "hal/network/hal_net.h"
 #include "hal/network/jh_net_address_utils.h"
+#include "hal/network/jh_net_nonblocking.h"
 #include "hal_mock.h"
 
 #include <string.h>
@@ -15,8 +16,9 @@
 #define HAL_MOCK_NET_DNS_MAX_ENTRIES 8u
 #endif
 
+/* A DNS name has at most 253 characters. */
 #ifndef HAL_MOCK_NET_DNS_HOST_MAX_LEN
-#define HAL_MOCK_NET_DNS_HOST_MAX_LEN 64u
+#define HAL_MOCK_NET_DNS_HOST_MAX_LEN 254u
 #endif
 
 typedef struct {
@@ -25,7 +27,20 @@ typedef struct {
   hal_net_endpoint_t endpoint;
 } hal_mock_dns_entry_t;
 
+#define HAL_MOCK_NET_RESOLVE_MAX_REQUESTS 4u
+
+typedef struct {
+  bool active;
+  uint32_t polls_left;
+  hal_net_family_t family_hint;
+  char host[HAL_MOCK_NET_DNS_HOST_MAX_LEN];
+} hal_mock_resolve_request_t;
+
 static hal_mock_dns_entry_t s_dns_entries[HAL_MOCK_NET_DNS_MAX_ENTRIES];
+static hal_mock_resolve_request_t
+    s_resolve_requests[HAL_MOCK_NET_RESOLVE_MAX_REQUESTS];
+static uint32_t s_resolve_pending_polls = 0u;
+static size_t s_resolve_cancelled = 0u;
 static hal_net_capabilities_t s_capabilities = HAL_NET_CAP_IPV4;
 static hal_mock_net_service_callback_t s_service_callback = NULL;
 static void *s_service_callback_ctx = NULL;
@@ -46,6 +61,9 @@ static bool copy_host(char *dst, size_t dst_size, const char *src) {
 
 void hal_mock_net_reset(void) {
   memset(s_dns_entries, 0, sizeof(s_dns_entries));
+  memset(s_resolve_requests, 0, sizeof(s_resolve_requests));
+  s_resolve_pending_polls = 0u;
+  s_resolve_cancelled = 0u;
   s_capabilities = HAL_NET_CAP_IPV4;
   s_service_callback = NULL;
   s_service_callback_ctx = NULL;
@@ -241,6 +259,95 @@ hal_status_t hal_net_resolve_ex(const char *host_or_ip,
   }
   return copy_bounded_results(candidates, candidate_count, results, capacity,
                               out_count);
+}
+
+void hal_mock_net_set_resolve_pending_polls(uint32_t polls) {
+  s_resolve_pending_polls = polls;
+}
+
+size_t hal_mock_net_get_pending_resolve_count(void) {
+  size_t count = 0u;
+  for (size_t i = 0u; i < HAL_MOCK_NET_RESOLVE_MAX_REQUESTS; ++i) {
+    count += s_resolve_requests[i].active ? 1u : 0u;
+  }
+  return count;
+}
+
+size_t hal_mock_net_get_cancelled_resolve_count(void) {
+  return s_resolve_cancelled;
+}
+
+static hal_mock_resolve_request_t *resolve_request(void *request) {
+  for (size_t i = 0u; i < HAL_MOCK_NET_RESOLVE_MAX_REQUESTS; ++i) {
+    if (request == &s_resolve_requests[i] && s_resolve_requests[i].active) {
+      return &s_resolve_requests[i];
+    }
+  }
+  return NULL;
+}
+
+hal_status_t jh_net_resolve_start(const char *host_or_ip,
+                                  hal_net_family_t family_hint,
+                                  hal_net_endpoint_t *results, size_t capacity,
+                                  size_t *out_count, void **out_request) {
+  if (!out_request) {
+    return HAL_EINVAL;
+  }
+  *out_request = NULL;
+  const hal_status_t status =
+      hal_net_resolve_ex(host_or_ip, family_hint, results, capacity, out_count);
+  hal_net_endpoint_t literal = {};
+  if (s_resolve_pending_polls == 0u || status == HAL_EINVAL ||
+      status == HAL_EUNSUPPORTED ||
+      parse_endpoint_literal(host_or_ip, &literal)) {
+    return status;
+  }
+
+  if (strlen(host_or_ip) >= HAL_MOCK_NET_DNS_HOST_MAX_LEN) {
+    /* No table entry is that long, so the lookup above did not know it. */
+    return status;
+  }
+  *out_count = 0u;
+  for (size_t i = 0u; i < HAL_MOCK_NET_RESOLVE_MAX_REQUESTS; ++i) {
+    hal_mock_resolve_request_t *slot = &s_resolve_requests[i];
+    if (!slot->active) {
+      (void)copy_host(slot->host, sizeof(slot->host), host_or_ip);
+      slot->active = true;
+      slot->polls_left = s_resolve_pending_polls;
+      slot->family_hint = family_hint;
+      *out_request = slot;
+      return HAL_EAGAIN;
+    }
+  }
+  return HAL_EBUSY;
+}
+
+hal_status_t jh_net_resolve_poll(void *request, hal_net_endpoint_t *results,
+                                 size_t capacity, size_t *out_count) {
+  if (out_count) {
+    *out_count = 0u;
+  }
+  hal_mock_resolve_request_t *slot = resolve_request(request);
+  if (!slot || !out_count || (capacity > 0u && !results)) {
+    /* Every status but HAL_EAGAIN ends the lookup. */
+    jh_net_resolve_cancel(request);
+    return HAL_EINVAL;
+  }
+  if (slot->polls_left > 0u) {
+    --slot->polls_left;
+    return HAL_EAGAIN;
+  }
+  slot->active = false;
+  return hal_net_resolve_ex(slot->host, slot->family_hint, results, capacity,
+                            out_count);
+}
+
+void jh_net_resolve_cancel(void *request) {
+  hal_mock_resolve_request_t *slot = resolve_request(request);
+  if (slot) {
+    slot->active = false;
+    ++s_resolve_cancelled;
+  }
 }
 
 hal_status_t hal_net_resolve_ipv4_ex(const char *host_or_ip,

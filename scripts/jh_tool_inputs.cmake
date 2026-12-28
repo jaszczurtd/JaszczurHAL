@@ -82,6 +82,7 @@ set(JH_TOOL_INPUTS
   src/hal/network/http/jh_http_text.h
   src/hal/network/jh_net_address_utils.h
   src/hal/network/jh_net_listener.h
+  src/hal/network/jh_net_nonblocking.h
   src/hal/network/jh_net_validation.h
   src/hal/network/jh_network_architecture.h
   src/hal/network/jh_network_backend.h

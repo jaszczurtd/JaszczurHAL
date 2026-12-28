@@ -3,6 +3,7 @@
 #include "hal/core/hal_layout_check.h"
 
 #include "hal/core/hal_status.h"
+#include "hal/network/hal_net.h"
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -44,6 +45,21 @@ hal_status_t jh_cyw43_lwip_join_start(const char *ssid, const char *password,
 /** Join a station and wait for a DHCP lease while servicing CYW43/lwIP. */
 hal_status_t jh_cyw43_lwip_join(const char *ssid, const char *password,
                                 uint32_t auth_type, uint32_t timeout_ms);
+
+/**
+ * Resolver operations of the CYW43 network backends for lookups that do not
+ * wait: they enter the stack through the selected backend and the poll runs
+ * the stack once. Arguments and statuses follow jh_network_resolver_ops_t.
+ */
+hal_status_t jh_cyw43_lwip_resolver_start(const char *hostname,
+                                          hal_net_family_t family_hint,
+                                          hal_net_endpoint_t *results,
+                                          size_t capacity, size_t *out_count,
+                                          void **out_request);
+hal_status_t jh_cyw43_lwip_resolver_poll(void *request,
+                                         hal_net_endpoint_t *results,
+                                         size_t capacity, size_t *out_count);
+void jh_cyw43_lwip_resolver_cancel(void *request);
 
 /** Resolve one IPv4 address with a bounded asynchronous DNS request. */
 hal_status_t jh_cyw43_lwip_resolve_ipv4(const char *hostname,

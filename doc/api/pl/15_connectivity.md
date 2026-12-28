@@ -202,8 +202,11 @@ granicy API.
 - Backendy CYW43 rozpoznają dosłowne adresy numeryczne lokalnie, natomiast
   nazwy hostów rozwiązują przez własny resolver lwIP. Rozwiązywanie nazw
   wymaga zainicjalizowanego sprzętu; analiza adresu dosłownego go nie wymaga.
-- ESP32-S3 rozwiązuje nazwy przez natywną ścieżkę `getaddrinfo()` ESP-IDF
-  lwIP, gdy WiFi/`esp_netif` osiągnie stan gotowości.
+- ESP32-S3 pyta klienta DNS z lwIP ESP-IDF, gdy WiFi/`esp_netif` osiągnie stan
+  gotowości, i zwraca wszystkie adresy, które stos przechowuje dla nazwy
+  (`CONFIG_LWIP_DNS_MAX_HOST_IP`). Bez `CONFIG_LWIP_TCPIP_CORE_LOCKING`
+  zapytanie idzie przez `getaddrinfo()` i czeka na odpowiedź, a
+  `HAL_ENABLE_TLS` nie kompiluje się w takim profilu.
 - Backend hostowy sam rozpoznaje dosłowne adresy IPv4 i IPv6, a nazwy hostów
   rozwiązuje przez `getaddrinfo()` systemu operacyjnego.
 
@@ -279,6 +282,7 @@ bibliotekę:
 ```cmake
 include(${JASZCZURHAL_ROOT}/cmake/jh_jhbase.cmake)
 include(${JASZCZURHAL_ROOT}/cmake/jh_host_network.cmake)
+set(JHBASE_HOST ON)
 jh_add_jhbase()
 jh_add_host_network_library(my_tool_hal)
 target_link_libraries(my_tool PRIVATE my_tool_hal)
@@ -286,8 +290,10 @@ target_link_libraries(my_tool PRIVATE my_tool_hal)
 
 Biblioteka włącza `HAL_ENABLE_TCP`, `HAL_ENABLE_UDP`,
 `HAL_ENABLE_HTTP_SERVER`, `HAL_ENABLE_HTTP_FILES` i `HAL_ENABLE_WEBSOCKET`,
-wybiera `HAL_HOST_REAL_TIME`, a w Windows linkuje `ws2_32`. Narzędzie podnosi
-statyczne limity na swoim targecie biblioteki, na przykład
+wybiera `HAL_HOST_REAL_TIME`, a w Windows linkuje `ws2_32`. `JHBASE_HOST` dodaje
+`jb::host`: biblioteka uruchamia jego wątkami rozwiązywanie nazw, które nie
+może czekać. Narzędzie podnosi statyczne limity na swoim targecie biblioteki,
+na przykład
 `target_compile_definitions(my_tool_hal PUBLIC HAL_WEBSOCKET_MAX_PAYLOAD_SIZE=8192u)`.
 
 Host może ustawić `local.port = 0` przy przypisywaniu gniazda nasłuchującego
@@ -1938,25 +1944,44 @@ hal_tls_client_close_ex(client);
 `hal_tls_client_config_init()` wybiera tryb pracy oparty na odpytywaniu,
 5-sekundowy timeout transportu, 15-sekundowy timeout operacji oraz cztery
 kroki backendu na każde wywołanie funkcji odpytywania. Aplikacja może wybrać
-`HAL_TLS_EXECUTION_BOUNDED_WORKER`, jeśli wszystkie wywołania, które mogą
-czekać przez ograniczony czas, wykonuje osobne zadanie aplikacji. JaszczurHAL
-nie tworzy ani nie uruchamia tego zadania. Oba timeouty muszą mieć niezerową,
+`HAL_TLS_EXECUTION_BOUNDED_WORKER`, jeśli wywołanie connect wykonuje osobne
+zadanie aplikacji, które może w nim czekać. JaszczurHAL nie tworzy ani nie
+uruchamia tego zadania. Oba timeouty muszą mieć niezerową,
 skończoną wartość.
 
-Pole `execution_model` nie zmienia sposobu, w jaki
-`hal_tls_client_connect_ex()` rozpoczyna połączenie. W obu trybach funkcja
-wywołuje callbacki czasu i entropii, synchronicznie rozwiązuje nazwę hosta,
-a następnie próbuje połączyć się kolejno ze zwróconymi adresami TCP. Każda
-próba TCP może wstrzymać wywołujące zadanie na czas `transport_timeout_ms`;
-DNS korzysta z timeoutu wybranej implementacji sieci. Pomiar
-`operation_timeout_ms` zaczyna się dopiero po otwarciu transportu TCP, więc
-nie ogranicza czasu całego wywołania. Tryb `POLL` wraz z
-`poll_step_budget` ogranicza wyłącznie późniejszą pracę BearSSL wykonywaną
-przez `hal_tls_client_poll_ex()`.
+W trybie odpytywania `hal_tls_client_connect_ex()` tylko rozpoczyna
+połączenie: zapisuje termin i zwraca `HAL_EAGAIN`. Każde wywołanie
+`hal_tls_client_poll_ex()` wykonuje potem jeden krótki krok. Kolejne kroki to
+callbacki czasu i entropii, rozwiązanie nazwy hosta, połączenie TCP z kolejnymi
+zwróconymi adresami oraz handshake. Błąd kroku jest wynikiem tego wywołania,
+dlatego sprawdzaj status każdego odpytania, a nie tylko wywołania connect.
 
-Jeżeli pętla wywołująca nie może czekać na DNS lub połączenie TCP, wywołuj
-`hal_tls_client_connect_ex()` w osobnym zadaniu aplikacji. Biblioteka sprawdza
-żądanie anulowania dopiero po zakończeniu synchronicznego otwierania transportu.
+W trybie `HAL_TLS_EXECUTION_BOUNDED_WORKER` wywołanie connect samo wykonuje te
+same kroki aż do pierwszego kroku handshake i usypia zadanie między nimi, gdy
+czeka na odpowiedź sieci. Tylko to zadanie prowadzi wtedy klienta dalej:
+`hal_tls_client_poll_ex()` z innego zadania zwraca `HAL_EBUSY`, dopóki
+wywołanie trwa. Inne zadania nadal mogą zamknąć klienta albo anulować
+połączenie, a zadanie łączące kończy je wtedy z `HAL_ECANCELED`.
+
+`operation_timeout_ms` obejmuje całe zestawianie połączenia, od wywołania
+connect do stanu połączenia. `transport_timeout_ms` ogranicza jedną próbę TCP;
+po jego upływie klient próbuje następnego adresu, także wtedy, gdy połączenie
+zestawi się tuż po limicie.
+`hal_tls_client_cancel_ex()` przerywa zestawianie na dowolnym kroku i zwalnia
+trwające rozwiązywanie nazwy, gniazdo oraz stan BearSSL.
+
+Callbacki czasu i entropii działają wewnątrz jednego kroku, więc w trybie
+odpytywania muszą wracać szybko. Błąd callbacku kończy zestawianie z jego
+statusem; `HAL_EAGAIN` wyglądałoby jak trwające zestawianie, więc klient
+zgłasza wtedy `HAL_EIO`. Żądanie anulowania albo termin, który minie podczas
+callbacku bezpieczeństwa, kończy operację zaraz po jego powrocie.
+
+W backendzie hosta zapytanie do resolvera
+systemu wykonuje wątek roboczy, więc rozwiązanie nazwy trwa nie dłużej niż
+pozostałe kroki. Resolvera systemu nie da się przerwać: anulowane lub
+przeterminowane zapytanie zajmuje swój wątek, dopóki resolver nie wróci.
+Backend prowadzi cztery zapytania naraz, a połączenie, które potrzebuje
+piątego, kończy się błędem `HAL_EBUSY`.
 
 Konfiguracja bezpieczeństwa wymaga co najmniej jednej kotwicy zaufania RSA
 lub EC oraz callbacków czasu i entropii. `hal_tls_trust_anchor_from_der_ex()`

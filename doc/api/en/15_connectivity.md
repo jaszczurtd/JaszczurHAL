@@ -193,8 +193,11 @@ field is in host byte order; POSIX adapters perform their own `htons()` /
 - CYW43 backends resolve numeric literals locally and use their owned lwIP
   resolver for hostnames. Hostname resolution requires initialized hardware;
   literal parsing does not.
-- ESP32-S3 resolves through the native ESP-IDF lwIP `getaddrinfo()` path after
-  the WiFi/`esp_netif` lifecycle reaches a usable state.
+- ESP32-S3 asks the DNS client of ESP-IDF lwIP once the WiFi/`esp_netif`
+  lifecycle reaches a usable state, and returns every address the stack holds
+  for the name (`CONFIG_LWIP_DNS_MAX_HOST_IP`). Without
+  `CONFIG_LWIP_TCPIP_CORE_LOCKING` the lookup goes through `getaddrinfo()` and
+  waits for the answer; `HAL_ENABLE_TLS` does not build in that profile.
 - The host backend parses IPv4 and IPv6 literals itself and resolves hostnames
   through the operating system's `getaddrinfo()`.
 
@@ -266,6 +269,7 @@ library:
 ```cmake
 include(${JASZCZURHAL_ROOT}/cmake/jh_jhbase.cmake)
 include(${JASZCZURHAL_ROOT}/cmake/jh_host_network.cmake)
+set(JHBASE_HOST ON)
 jh_add_jhbase()
 jh_add_host_network_library(my_tool_hal)
 target_link_libraries(my_tool PRIVATE my_tool_hal)
@@ -273,8 +277,9 @@ target_link_libraries(my_tool PRIVATE my_tool_hal)
 
 The library enables `HAL_ENABLE_TCP`, `HAL_ENABLE_UDP`,
 `HAL_ENABLE_HTTP_SERVER`, `HAL_ENABLE_HTTP_FILES` and `HAL_ENABLE_WEBSOCKET`,
-selects `HAL_HOST_REAL_TIME` and links `ws2_32` on Windows. A tool raises the
-static limits on its library target, for example
+selects `HAL_HOST_REAL_TIME` and links `ws2_32` on Windows. `JHBASE_HOST` adds
+`jb::host`, whose threads the library uses for hostname lookups that must not
+wait. A tool raises the static limits on its library target, for example
 `target_compile_definitions(my_tool_hal PUBLIC HAL_WEBSOCKET_MAX_PAYLOAD_SIZE=8192u)`.
 
 A host TCP listener can bind with `local.port = 0` to let the system choose
@@ -1850,23 +1855,42 @@ hal_tls_client_close_ex(client);
 `hal_tls_client_config_init()` selects poll execution, a 5-second finite
 transport timeout, a 15-second operation timeout, and four provider steps per
 poll. Applications may select `HAL_TLS_EXECUTION_BOUNDED_WORKER` when a
-task created by the application makes all finite blocking calls. JaszczurHAL
-does not create or schedule that task. Both timeout fields must remain finite
-and non-zero.
+task created by the application makes the connect call and may wait in it.
+JaszczurHAL does not create or schedule that task. Both timeout fields must
+remain finite and non-zero.
 
-The execution model does not change transport setup in
-`hal_tls_client_connect_ex()`. In both modes this function calls the configured
-time and entropy callbacks, resolves the hostname synchronously, and tries the
-resolved TCP endpoints in sequence. Each TCP attempt may block for
-`transport_timeout_ms`; DNS uses the timeout of the selected network
-implementation. `operation_timeout_ms` starts only after the TCP transport
-opens, so it does not limit the complete call. The `POLL` setting and
-`poll_step_budget` limit only later BearSSL progress through
-`hal_tls_client_poll_ex()`.
+With poll execution `hal_tls_client_connect_ex()` only starts the connection:
+it records the deadline and returns `HAL_EAGAIN`. Each
+`hal_tls_client_poll_ex()` then performs one short step. The steps are the time
+and entropy callbacks, the hostname lookup, the TCP connection to the resolved
+addresses in sequence, and the handshake. A step that fails is the result of
+that poll, so check the status of every poll and not only of the connect call.
 
-Call `hal_tls_client_connect_ex()` from an application-owned task when the
-calling loop cannot tolerate DNS or TCP setup delays. Cancellation is observed
-after synchronous transport setup completes.
+With `HAL_TLS_EXECUTION_BOUNDED_WORKER` the connect call performs the same
+steps itself, up to the first step of the handshake, and sleeps between them
+while the network owes an answer. The connecting task is then the only one
+that advances the client: `hal_tls_client_poll_ex()` from another task returns
+`HAL_EBUSY` until the call ends. Other tasks may still close the client or
+cancel the connection, which the connecting task ends with `HAL_ECANCELED`.
+
+`operation_timeout_ms` covers the whole setup, from the connect call to the
+connected state. `transport_timeout_ms` limits one TCP attempt; when it passes,
+the client tries the next resolved address, also when the connection completes
+just after the limit. `hal_tls_client_cancel_ex()` ends
+the setup at any step and releases the pending lookup, the socket and the
+BearSSL state.
+
+The time and entropy callbacks run inside one step, so with poll execution they
+must return quickly. A callback that fails ends the setup with its status;
+`HAL_EAGAIN` would read as a setup in progress, so the client reports `HAL_EIO`
+instead. A cancel request or the deadline that passes while a security callback
+runs ends the operation as soon as the callback returns.
+
+On the host backend a worker thread asks the system
+resolver, so the lookup takes no longer than the other steps. The system
+resolver cannot be interrupted: a lookup that was cancelled or timed out keeps
+its thread until the resolver returns. The backend runs four lookups at a
+time, and a connection that needs a fifth fails with `HAL_EBUSY`.
 
 Security configuration requires at least one RSA or EC trust anchor plus time
 and entropy callbacks. `hal_tls_trust_anchor_from_der_ex()` decodes a DER CA

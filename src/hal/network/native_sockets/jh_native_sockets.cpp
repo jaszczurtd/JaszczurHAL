@@ -23,6 +23,11 @@ struct NativeSocket {
   SocketKind kind;
   uint32_t generation;
   bool in_use;
+  /* Outcome of the connection attempt of a TCP client: HAL_NONE without an
+   * attempt, HAL_EAGAIN while it is in progress, HAL_OK once connected, or
+   * the reason it failed. The system reports a failed attempt once, so the
+   * outcome is read once and kept here. */
+  hal_status_t connect_status;
 };
 
 constexpr size_t kNativeSocketCapacity = HAL_TCP_SOCKET_MAX_INSTANCES +
@@ -89,6 +94,7 @@ NativeSocket *allocate_token(SocketKind kind) {
       token->kind = kind;
       token->generation = s_socket_generation;
       token->in_use = true;
+      token->connect_status = HAL_NONE;
       break;
     }
   }
@@ -429,38 +435,68 @@ hal_status_t bind_token(NativeSocket *token, SocketKind kind,
 }
 
 #if defined(HAL_ENABLE_TCP)
-hal_status_t connect_with_timeout(const NativeSocket *token,
-                                  const sockaddr *address,
-                                  jh_native_socklen_t address_length,
-                                  uint32_t timeout_ms) {
-  const jh_native_fd_t descriptor = token->descriptor;
-  const int status = jh_native_connect(descriptor, address, address_length);
-  const int connect_error = status == 0 ? 0 : jh_native_last_error();
-  const jh_native_error_t connect_class = jh_native_classify(connect_error);
-  hal_status_t result = HAL_OK;
-  if (status != 0 && connect_class != JH_NATIVE_ERR_IN_PROGRESS &&
-      connect_class != JH_NATIVE_ERR_WOULD_BLOCK) {
-    result = status_from_class(connect_class, false, timeout_ms);
-  } else if (status != 0) {
-    result = wait_for_token(token, SocketKind::kTcp, false, true, timeout_ms);
-    if (result == HAL_OK) {
-      int socket_error = 0;
-      if (jh_native_socket_error(descriptor, &socket_error) != 0) {
-        result = status_from_last_error(false, 0u);
-      } else if (socket_error != 0) {
-        result = status_from_native(socket_error, false, timeout_ms);
-      }
+// First step of a connection: HAL_OK when the system finished it at once,
+// HAL_EAGAIN while it is in progress.
+hal_status_t connect_begin(const NativeSocket *token, const sockaddr *address,
+                           jh_native_socklen_t address_length) {
+  if (jh_native_connect(token->descriptor, address, address_length) == 0) {
+    return HAL_OK;
+  }
+  const jh_native_error_t connect_class =
+      jh_native_classify(jh_native_last_error());
+  return connect_class == JH_NATIVE_ERR_IN_PROGRESS ||
+                 connect_class == JH_NATIVE_ERR_WOULD_BLOCK
+             ? HAL_EAGAIN
+             : status_from_class(connect_class, false, 0u);
+}
+
+// Outcome of a connection attempt the system has finished. @p failed: the
+// wait flagged the descriptor. HAL_EAGAIN stays reserved for an attempt in
+// progress.
+hal_status_t connect_outcome(jh_native_fd_t descriptor, bool failed) {
+  int socket_error = 0;
+  if (jh_native_socket_error(descriptor, &socket_error) != 0) {
+    return status_from_last_error(false, 0u);
+  }
+  if (socket_error == 0) {
+    return failed ? HAL_EIO : HAL_OK;
+  }
+  const hal_status_t status = status_from_native(socket_error, false, 0u);
+  return status == HAL_EAGAIN || status == HAL_OK ? HAL_EIO : status;
+}
+
+// Where the connection attempt of @p token stands, without waiting. Reads the
+// outcome of an attempt in progress once the system has it and keeps it.
+hal_status_t connect_settle(NativeSocket *token) {
+  hal_mutex_lock(s_socket_pool_mutex);
+  hal_status_t status = token->connect_status;
+  if (status == HAL_EAGAIN && has_descriptor(token)) {
+    bool failed = false;
+    const int ready =
+        jh_native_wait(token->descriptor, false, true, 0u, &failed);
+    if (ready != 0) {
+      status = ready > 0 ? connect_outcome(token->descriptor, failed)
+                         : status_from_last_error(false, 0u);
+      token->connect_status = status;
     }
   }
-  return result;
+  hal_mutex_unlock(s_socket_pool_mutex);
+  return status;
+}
+
+// HAL_OK when @p token may carry data: connected, or never connected through
+// this module, as an accepted socket. Otherwise the state of its attempt.
+hal_status_t connection_status(NativeSocket *token) {
+  const hal_status_t status = connect_settle(token);
+  return status == HAL_NONE ? HAL_OK : status;
 }
 
 hal_status_t tcp_socket_open(void **out_socket) {
   return open_token(SocketKind::kTcp, out_socket);
 }
 
-hal_status_t tcp_socket_connect(void *socket, const hal_net_endpoint_t *remote,
-                                uint32_t timeout_ms) {
+hal_status_t tcp_socket_connect_start(void *socket,
+                                      const hal_net_endpoint_t *remote) {
   auto *token = static_cast<NativeSocket *>(socket);
   if (!token_is_valid(token, SocketKind::kTcp) || remote == nullptr) {
     return HAL_EINVAL;
@@ -479,10 +515,59 @@ hal_status_t tcp_socket_connect(void *socket, const hal_net_endpoint_t *remote,
   const int family = native_family(remote->family);
   status = create_descriptor(token, SocketKind::kTcp, family, SOCK_STREAM,
                              IPPROTO_TCP);
-  return status == HAL_OK
-             ? connect_with_timeout(token,
-                                    reinterpret_cast<sockaddr *>(&address),
-                                    address_length, timeout_ms)
+  if (status == HAL_OK) {
+    status = connect_begin(token, reinterpret_cast<sockaddr *>(&address),
+                           address_length);
+    hal_mutex_lock(s_socket_pool_mutex);
+    token->connect_status = status;
+    hal_mutex_unlock(s_socket_pool_mutex);
+  }
+  return status;
+}
+
+// Wait at most @p timeout_ms for the outcome of a connection in progress.
+// HAL_ETIMEOUT: the wait ended first, the attempt goes on. A failure the
+// system reports, also its own timeout, ends the attempt and stays its
+// outcome.
+hal_status_t connect_wait(NativeSocket *token, uint32_t timeout_ms) {
+  const bool forever = timeout_ms == HAL_NET_TIMEOUT_FOREVER;
+  const uint32_t started = hal_millis();
+  for (;;) {
+    const uint32_t waited = hal_millis() - started;
+    const uint32_t left = waited < timeout_ms ? timeout_ms - waited : 0u;
+    bool failed = false;
+    /* Only a pause: the outcome is read where it is kept. */
+    (void)jh_native_wait(token->descriptor, false, true,
+                         forever || left > kWaitSliceMs ? kWaitSliceMs : left,
+                         &failed);
+    if (!token_is_valid(token, SocketKind::kTcp)) {
+      return HAL_ECANCELED;
+    }
+    const hal_status_t status = connect_settle(token);
+    if (status != HAL_EAGAIN) {
+      return status;
+    }
+    if (!forever && hal_millis_deadline_expired(started, timeout_ms)) {
+      return timeout_ms == 0u ? HAL_EAGAIN : HAL_ETIMEOUT;
+    }
+  }
+}
+
+hal_status_t tcp_socket_connect_poll(void *socket) {
+  auto *token = static_cast<NativeSocket *>(socket);
+  if (!token_is_valid(token, SocketKind::kTcp) || !has_descriptor(token)) {
+    return HAL_EINVAL;
+  }
+  const hal_status_t status = connect_settle(token);
+  /* Without an attempt there is nothing to poll. */
+  return status == HAL_NONE ? HAL_EINVAL : status;
+}
+
+hal_status_t tcp_socket_connect(void *socket, const hal_net_endpoint_t *remote,
+                                uint32_t timeout_ms) {
+  const hal_status_t status = tcp_socket_connect_start(socket, remote);
+  return status == HAL_EAGAIN
+             ? connect_wait(static_cast<NativeSocket *>(socket), timeout_ms)
              : status;
 }
 
@@ -498,6 +583,10 @@ hal_status_t tcp_socket_send(void *socket, const void *data, size_t length,
   }
   if (length == 0u) {
     return HAL_OK;
+  }
+  const hal_status_t connection = connection_status(token);
+  if (connection != HAL_OK) {
+    return connection;
   }
   const intptr_t sent = jh_native_send(token->descriptor, data, length);
   if (sent < 0) {
@@ -520,6 +609,12 @@ hal_status_t tcp_socket_recv(void *socket, void *buffer, size_t max_length,
   if (max_length == 0u) {
     return HAL_OK;
   }
+  /* A wait for data would read, and so use up, the failure of an attempt
+   * that is still in progress. */
+  const hal_status_t connection = connection_status(token);
+  if (connection != HAL_OK) {
+    return connection;
+  }
   const hal_status_t ready =
       wait_for_token(token, SocketKind::kTcp, true, false, timeout_ms);
   if (ready != HAL_OK) {
@@ -537,12 +632,14 @@ hal_status_t tcp_socket_recv(void *socket, void *buffer, size_t max_length,
 bool tcp_socket_can_recv(void *socket) {
   auto *token = static_cast<NativeSocket *>(socket);
   return token_is_valid(token, SocketKind::kTcp) &&
+         connection_status(token) == HAL_OK &&
          descriptor_ready(token->descriptor, true, false);
 }
 
 bool tcp_socket_can_send(void *socket) {
   auto *token = static_cast<NativeSocket *>(socket);
   return token_is_valid(token, SocketKind::kTcp) &&
+         connection_status(token) == HAL_OK &&
          descriptor_ready(token->descriptor, false, true);
 }
 
@@ -785,11 +882,12 @@ void udp_socket_close(void *socket) {
 
 #if defined(HAL_ENABLE_TCP)
 const jh_network_tcp_ops_t s_tcp_ops = {
-    tcp_socket_open,         tcp_socket_connect,      tcp_socket_send,
-    tcp_socket_recv,         tcp_socket_can_recv,     tcp_socket_can_send,
-    tcp_socket_is_connected, tcp_socket_shutdown,     tcp_socket_close,
-    tcp_listener_open,       tcp_listener_bind,       tcp_listener_listen,
-    tcp_listener_accept,     tcp_listener_can_accept, tcp_listener_close,
+    tcp_socket_open,         tcp_socket_connect,  tcp_socket_connect_start,
+    tcp_socket_connect_poll, tcp_socket_send,     tcp_socket_recv,
+    tcp_socket_can_recv,     tcp_socket_can_send, tcp_socket_is_connected,
+    tcp_socket_shutdown,     tcp_socket_close,    tcp_listener_open,
+    tcp_listener_bind,       tcp_listener_listen, tcp_listener_accept,
+    tcp_listener_can_accept, tcp_listener_close,
 };
 #endif
 
@@ -986,6 +1084,17 @@ extern "C" hal_status_t jh_native_sockets_resolve_validate(
 #endif
   return HAL_OK;
 }
+
+extern "C" hal_status_t
+jh_native_sockets_resolve_poll_none(void *, hal_net_endpoint_t *, size_t,
+                                    size_t *out_count) {
+  if (out_count != nullptr) {
+    *out_count = 0u;
+  }
+  return HAL_EINVAL;
+}
+
+extern "C" void jh_native_sockets_resolve_cancel_none(void *) {}
 
 extern "C" hal_status_t jh_native_sockets_resolve_lookup(
     const char *hostname, hal_net_family_t family_hint,

@@ -3069,6 +3069,15 @@ target_compile_definitions(test_hal_host_network PRIVATE
     UNITY_INCLUDE_CONFIG_H
 )
 target_link_libraries(test_hal_host_network PRIVATE hal_host_network)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    # The resolver tests hold getaddrinfo() back, answer test names and refuse
+    # a worker thread; a TCP test makes the system report a socket error.
+    target_compile_definitions(test_hal_host_network PRIVATE
+        JH_TEST_WRAPPED_SYSTEM_CALLS)
+    target_link_options(test_hal_host_network PRIVATE
+        "-Wl,--wrap=getaddrinfo" "-Wl,--wrap=freeaddrinfo"
+        "-Wl,--wrap=jb_thread_start" "-Wl,--wrap=poll" "-Wl,--wrap=getsockopt")
+endif()
 jh_enable_host_warnings(test_hal_host_network ERRORS)
 add_test(NAME test_hal_host_network COMMAND test_hal_host_network)
 set_tests_properties(test_hal_host_network PROPERTIES TIMEOUT 60)

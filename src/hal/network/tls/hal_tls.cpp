@@ -5,6 +5,7 @@
 #include "hal/core/hal_mutex_once.h"
 #include "hal/network/hal_net.h"
 #include "hal/network/hal_tcp.h"
+#include "hal/network/jh_net_nonblocking.h"
 #include "hal/network/jh_network_handle_pool.h"
 #include "hal/network/tls/BearSSL/jh_bearssl_engine.h"
 #include "hal/network/tls/BearSSL/jh_bearssl_hal_tcp_io.h"
@@ -21,11 +22,29 @@
 #define JH_TLS_HANDLE_KIND 7u
 #define JH_TLS_RESOLVE_MAX_RESULTS 8u
 
+/* What a connecting client does next. Everything before the session is one
+ * bounded step per call. */
+typedef enum {
+  JH_TLS_PHASE_IDLE = 0,
+  JH_TLS_PHASE_PREPARE, /* time and entropy callbacks */
+  JH_TLS_PHASE_RESOLVE, /* hostname lookup */
+  JH_TLS_PHASE_CONNECT, /* TCP, one resolved endpoint after another */
+  JH_TLS_PHASE_SESSION  /* BearSSL owns the progress */
+} jh_tls_phase_t;
+
 typedef struct {
   hal_tls_client_config_t config;
   char hostname[HAL_TLS_HOSTNAME_MAX_LENGTH + 1u];
   uint16_t port;
   hal_tls_state_t state;
+  jh_tls_phase_t phase;
+  uint64_t unix_seconds;
+  unsigned char entropy[JH_BEARSSL_ENTROPY_SIZE];
+  void *resolve_request;
+  hal_net_endpoint_t endpoints[JH_TLS_RESOLVE_MAX_RESULTS];
+  size_t endpoint_count;
+  size_t endpoint_index;
+  uint32_t endpoint_started_ms;
   hal_status_t last_status;
   int32_t provider_error;
   hal_tls_security_config_t security;
@@ -36,9 +55,14 @@ typedef struct {
   bool security_configured;
   bool has_server_key_pin;
   uint8_t server_key_pin[32];
+  /* Guarded by the pool mutex: a cancel may arrive while a security callback
+   * runs without the client mutex. */
   bool cancelled;
   bool allocated;
   bool callback_active;
+  /* Guarded by the client mutex: a task sets the connection up in
+   * hal_tls_client_connect_ex() and is the only one to advance the client. */
+  bool worker_active;
 } jh_tls_client_context_t;
 
 typedef struct {
@@ -106,6 +130,10 @@ static hal_status_t record_error(jh_tls_client_context_t *client,
 }
 
 static void release_transport(jh_tls_client_context_t *client) {
+  jh_net_resolve_cancel(client->resolve_request);
+  client->resolve_request = NULL;
+  memset(client->entropy, 0, sizeof(client->entropy));
+  client->phase = JH_TLS_PHASE_IDLE;
   if (client->socket != nullptr) {
     hal_tcp_socket_close(client->socket);
     client->socket = nullptr;
@@ -222,22 +250,57 @@ static bool end_callback(jh_tls_operation_t *operation) {
   return open;
 }
 
-static hal_status_t call_time(jh_tls_operation_t *operation,
-                              uint64_t *out_unix_seconds) {
-  hal_tls_time_fn callback = operation->client->security.get_time;
-  void *context = operation->client->security.callback_context;
-  begin_callback(operation);
-  const hal_status_t status = callback(context, out_unix_seconds);
-  return end_callback(operation) ? status : HAL_ECANCELED;
+static void set_cancelled(jh_tls_client_context_t *client, bool cancelled) {
+  if (pool_lock() == HAL_OK) {
+    client->cancelled = cancelled;
+    pool_unlock();
+  }
 }
 
-static hal_status_t call_entropy(jh_tls_operation_t *operation, void *buffer,
-                                 size_t length) {
-  hal_tls_entropy_fn callback = operation->client->security.get_entropy;
-  void *context = operation->client->security.callback_context;
-  begin_callback(operation);
-  const hal_status_t status = callback(context, buffer, length);
-  return end_callback(operation) ? status : HAL_ECANCELED;
+static bool cancel_requested(const jh_tls_client_context_t *client) {
+  bool cancelled = false;
+  if (pool_lock() == HAL_OK) {
+    cancelled = client->cancelled;
+    pool_unlock();
+  }
+  return cancelled;
+}
+
+/* Record a cancel for a client whose security callback is running. The
+ * operation that called it sees the request once the callback returns. */
+static hal_status_t request_cancel(hal_tls_client_t handle) {
+  hal_status_t status = pool_lock();
+  if (status != HAL_OK) {
+    return status;
+  }
+  jh_network_handle_lease_t lease = {};
+  void *deferred = NULL;
+  if (jh_network_handle_acquire(&s_handle_pool, handle, &lease) == HAL_OK) {
+    static_cast<jh_tls_client_context_t *>(lease.backend_token)->cancelled =
+        true;
+    (void)jh_network_handle_end_operation(&s_handle_pool, &lease, &deferred);
+  } else {
+    status = HAL_EINVAL;
+  }
+  pool_unlock();
+  finalize_client(deferred);
+  return status;
+}
+
+/* Let other tasks reach the client while a worker waits for the network.
+ * False: the handle was closed meanwhile. */
+static bool yield_operation(jh_tls_operation_t *operation) {
+  hal_mutex_unlock(operation->mutex);
+  hal_idle();
+  hal_delay_ms(1u);
+  hal_mutex_lock(operation->mutex);
+  if (pool_lock() != HAL_OK) {
+    return false;
+  }
+  const bool open =
+      jh_network_handle_lease_is_open(&s_handle_pool, &operation->lease);
+  pool_unlock();
+  return open;
 }
 
 static bool operation_timed_out(const jh_tls_client_context_t *client) {
@@ -250,6 +313,71 @@ static hal_status_t fail_client(jh_tls_client_context_t *client,
   release_transport(client);
   client->state = HAL_TLS_STATE_FAILED;
   return record_error(client, status, provider_error);
+}
+
+/* Why the operation has to end now; HAL_OK when it may go on.
+ * operation_timeout_ms bounds the whole connection setup and close_notify,
+ * not the lifetime of an established TLS session. Applying the original
+ * connect deadline to application reads/writes forced sustained MQTTS
+ * sessions to reconnect. */
+static hal_status_t
+operation_interrupted(const jh_tls_client_context_t *client) {
+  if (cancel_requested(client)) {
+    return HAL_ECANCELED;
+  }
+  return jh_tls_operation_timeout_applies(client->state) &&
+                 operation_timed_out(client)
+             ? HAL_ETIMEOUT
+             : HAL_OK;
+}
+
+/* Take the client back after a security callback. A close, a cancel or the
+ * deadline that passed meanwhile outranks what the callback returned.
+ * HAL_EAGAIN from a callback would read as an operation in progress, so it
+ * counts as a source that failed. */
+static hal_status_t finish_callback(jh_tls_operation_t *operation,
+                                    hal_status_t callback_status) {
+  if (!end_callback(operation)) {
+    return HAL_ECANCELED;
+  }
+  const hal_status_t interrupted = operation_interrupted(operation->client);
+  if (interrupted != HAL_OK) {
+    return interrupted;
+  }
+  return callback_status == HAL_EAGAIN ? HAL_EIO : callback_status;
+}
+
+static hal_status_t call_time(jh_tls_operation_t *operation,
+                              uint64_t *out_unix_seconds) {
+  hal_tls_time_fn callback = operation->client->security.get_time;
+  void *context = operation->client->security.callback_context;
+  begin_callback(operation);
+  return finish_callback(operation, callback(context, out_unix_seconds));
+}
+
+static hal_status_t call_entropy(jh_tls_operation_t *operation, void *buffer,
+                                 size_t length) {
+  hal_tls_entropy_fn callback = operation->client->security.get_entropy;
+  void *context = operation->client->security.callback_context;
+  begin_callback(operation);
+  return finish_callback(operation, callback(context, buffer, length));
+}
+
+static hal_status_t call_is_cancelled(jh_tls_operation_t *operation) {
+  hal_tls_cancel_fn callback = operation->client->security.is_cancelled;
+  void *context = operation->client->security.callback_context;
+  begin_callback(operation);
+  const bool cancelled = callback(context);
+  const hal_status_t status = finish_callback(operation, HAL_OK);
+  return cancelled ? HAL_ECANCELED : status;
+}
+
+static hal_status_t call_service(jh_tls_operation_t *operation) {
+  hal_tls_service_fn callback = operation->client->security.service;
+  void *context = operation->client->security.callback_context;
+  begin_callback(operation);
+  callback(context);
+  return finish_callback(operation, HAL_OK);
 }
 
 static hal_status_t advance_engine(jh_tls_client_context_t *client,
@@ -296,41 +424,167 @@ static hal_status_t advance_engine(jh_tls_client_context_t *client,
   return HAL_EAGAIN;
 }
 
+/* The setup steps return HAL_OK while the connection goes on, whether a step
+ * finished or the network still owes an answer. Any other status ends it. */
+
+static hal_status_t setup_prepare(jh_tls_operation_t *operation) {
+  jh_tls_client_context_t *client = operation->client;
+  hal_status_t status = call_time(operation, &client->unix_seconds);
+  if (status == HAL_OK && client->unix_seconds < HAL_TLS_MIN_VALID_UNIX_TIME) {
+    status = HAL_ECONFIG;
+  }
+  if (status == HAL_OK) {
+    status = call_entropy(operation, client->entropy, sizeof(client->entropy));
+  }
+  if (status == HAL_OK) {
+    client->phase = JH_TLS_PHASE_RESOLVE;
+  }
+  return status;
+}
+
+static hal_status_t setup_resolve(jh_tls_client_context_t *client) {
+  size_t count = 0u;
+  hal_status_t status =
+      client->resolve_request == NULL
+          ? jh_net_resolve_start(client->hostname, HAL_NET_AF_UNSPEC,
+                                 client->endpoints, JH_TLS_RESOLVE_MAX_RESULTS,
+                                 &count, &client->resolve_request)
+          : jh_net_resolve_poll(client->resolve_request, client->endpoints,
+                                JH_TLS_RESOLVE_MAX_RESULTS, &count);
+  if (status == HAL_EAGAIN) {
+    return HAL_OK;
+  }
+  client->resolve_request = NULL;
+  if (status == HAL_OK && count == 0u) {
+    status = HAL_ENOENT;
+  }
+  if (status == HAL_OK) {
+    client->endpoint_count = count;
+    client->endpoint_index = 0u;
+    client->phase = JH_TLS_PHASE_CONNECT;
+  }
+  return status;
+}
+
+static hal_status_t setup_session(jh_tls_client_context_t *client) {
+  hal_status_t status =
+      jh_bearssl_hal_tcp_transport_init(&client->transport, client->socket);
+  if (status == HAL_OK) {
+    client->provider = jh_bearssl_client_allocate();
+    if (client->provider == NULL) {
+      status = HAL_ENOMEM;
+    }
+  }
+  if (status == HAL_OK) {
+    status = jh_bearssl_client_init(
+        client->provider, client->security.trust_anchors,
+        client->security.trust_anchor_count, client->hostname,
+        client->unix_seconds, client->entropy, sizeof(client->entropy));
+  }
+  memset(client->entropy, 0, sizeof(client->entropy));
+  if (status == HAL_OK) {
+    client->phase = JH_TLS_PHASE_SESSION;
+  }
+  return status;
+}
+
+/* One step of the attempt at the current endpoint: HAL_EAGAIN while it is in
+ * progress. */
+static hal_status_t connect_endpoint(jh_tls_client_context_t *client) {
+  if (client->socket != nullptr) {
+    /* The limit of the attempt comes first: an answer after it is late. */
+    return hal_millis_deadline_expired(client->endpoint_started_ms,
+                                       client->config.transport_timeout_ms)
+               ? HAL_ETIMEOUT
+               : jh_tcp_socket_connect_poll(client->socket);
+  }
+  hal_net_endpoint_t *endpoint = &client->endpoints[client->endpoint_index];
+  endpoint->port = client->port;
+  client->endpoint_started_ms = hal_millis();
+  const hal_status_t status = hal_tcp_socket_open_ex(&client->socket);
+  return status == HAL_OK
+             ? jh_tcp_socket_connect_start(client->socket, endpoint)
+             : status;
+}
+
+static hal_status_t setup_connect(jh_tls_client_context_t *client) {
+  const bool had_socket = client->socket != nullptr;
+  const hal_status_t status = connect_endpoint(client);
+  if (status == HAL_EAGAIN) {
+    return HAL_OK;
+  }
+  if (status == HAL_OK) {
+    return setup_session(client);
+  }
+  if (client->socket == nullptr && !had_socket) {
+    /* No socket to connect with: the next endpoint would fare no better. */
+    return status;
+  }
+  hal_tcp_socket_close(client->socket);
+  client->socket = nullptr;
+  ++client->endpoint_index;
+  return client->endpoint_index < client->endpoint_count ? HAL_OK : status;
+}
+
+static hal_status_t advance_setup(jh_tls_operation_t *operation) {
+  jh_tls_client_context_t *client = operation->client;
+  hal_status_t status = HAL_OK;
+  if (client->phase == JH_TLS_PHASE_PREPARE) {
+    status = setup_prepare(operation);
+  } else if (client->phase == JH_TLS_PHASE_RESOLVE) {
+    status = setup_resolve(client);
+  } else {
+    status = setup_connect(client);
+  }
+  return status == HAL_OK ? HAL_EAGAIN : fail_client(client, status, 0);
+}
+
 static hal_status_t advance_operation(jh_tls_operation_t *operation,
                                       bool pending_read = false) {
   jh_tls_client_context_t *client = operation->client;
-  if (client->cancelled) {
-    return fail_client(client, HAL_ECANCELED, 0);
+  hal_status_t status = cancel_requested(client) ? HAL_ECANCELED : HAL_OK;
+  if (status == HAL_OK && client->security.is_cancelled != NULL) {
+    status = call_is_cancelled(operation);
   }
-  if (client->security.is_cancelled != NULL) {
-    hal_tls_cancel_fn callback = client->security.is_cancelled;
-    void *context = client->security.callback_context;
-    begin_callback(operation);
-    const bool cancelled = callback(context);
-    if (!end_callback(operation)) {
-      return HAL_ECANCELED;
+  if (status == HAL_OK) {
+    status = operation_interrupted(client);
+  }
+  if (status == HAL_OK && client->security.service != NULL) {
+    status = call_service(operation);
+  }
+  if (status != HAL_OK) {
+    return fail_client(client, status, 0);
+  }
+  return client->state == HAL_TLS_STATE_CONNECTING &&
+                 client->phase != JH_TLS_PHASE_SESSION
+             ? advance_setup(operation)
+             : advance_engine(client, pending_read);
+}
+
+/* Drive the setup of a connection to the session from an application task.
+ * Ends with the first step of the handshake, as a polling caller would see
+ * it. Meanwhile the task is the only one that advances the client: a poll
+ * from another task is refused and a cancel is left for this task to act
+ * on. */
+static hal_status_t run_setup(jh_tls_operation_t *operation) {
+  jh_tls_client_context_t *client = operation->client;
+  client->worker_active = true;
+  hal_status_t status = HAL_EAGAIN;
+  while (status == HAL_EAGAIN && client->state == HAL_TLS_STATE_CONNECTING &&
+         client->phase != JH_TLS_PHASE_SESSION) {
+    const jh_tls_phase_t phase = client->phase;
+    status = advance_operation(operation);
+    /* In the same phase the network owes an answer. */
+    if (status == HAL_EAGAIN && client->phase == phase &&
+        !yield_operation(operation)) {
+      status = fail_client(client, HAL_ECANCELED, 0);
     }
-    if (cancelled) {
-      return fail_client(client, HAL_ECANCELED, 0);
-    }
   }
-  /* operation_timeout_ms bounds handshakes and close_notify, not the lifetime
-   * of an established TLS session. Applying the original connect deadline to
-   * application reads/writes forced sustained MQTTS sessions to reconnect. */
-  if (jh_tls_operation_timeout_applies(client->state) &&
-      operation_timed_out(client)) {
-    return fail_client(client, HAL_ETIMEOUT, 0);
+  if (status == HAL_EAGAIN && client->state == HAL_TLS_STATE_CONNECTING) {
+    status = advance_operation(operation);
   }
-  if (client->security.service != NULL) {
-    hal_tls_service_fn callback = client->security.service;
-    void *context = client->security.callback_context;
-    begin_callback(operation);
-    callback(context);
-    if (!end_callback(operation)) {
-      return HAL_ECANCELED;
-    }
-  }
-  return advance_engine(client, pending_read);
+  client->worker_active = false;
+  return status;
 }
 
 static bool config_is_valid(const hal_tls_client_config_t *config) {
@@ -342,46 +596,6 @@ static bool config_is_valid(const hal_tls_client_config_t *config) {
          config->operation_timeout_ms > 0u &&
          config->operation_timeout_ms != HAL_NET_TIMEOUT_FOREVER &&
          config->poll_step_budget > 0u;
-}
-
-static hal_status_t open_transport(jh_tls_client_context_t *client) {
-  hal_net_endpoint_t endpoints[JH_TLS_RESOLVE_MAX_RESULTS] = {};
-  size_t endpoint_count = 0u;
-  hal_status_t status =
-      hal_net_resolve_ex(client->hostname, HAL_NET_AF_UNSPEC, endpoints,
-                         JH_TLS_RESOLVE_MAX_RESULTS, &endpoint_count);
-  if (status != HAL_OK) {
-    return status;
-  }
-  if (endpoint_count == 0u) {
-    return HAL_ENOENT;
-  }
-
-  hal_status_t last_status = HAL_EIO;
-  for (size_t index = 0u; index < endpoint_count; ++index) {
-    endpoints[index].port = client->port;
-    hal_tcp_socket_t socket = nullptr;
-    status = hal_tcp_socket_open_ex(&socket);
-    if (status != HAL_OK) {
-      return status;
-    }
-    status = hal_tcp_socket_connect_ex(socket, &endpoints[index],
-                                       client->config.transport_timeout_ms);
-    if (status == HAL_OK) {
-      client->socket = socket;
-      status =
-          jh_bearssl_hal_tcp_transport_init(&client->transport, client->socket);
-      if (status == HAL_OK) {
-        return HAL_OK;
-      }
-      hal_tcp_socket_close(client->socket);
-      client->socket = nullptr;
-      return status;
-    }
-    last_status = status;
-    hal_tcp_socket_close(socket);
-  }
-  return last_status;
 }
 
 typedef struct {
@@ -578,44 +792,17 @@ hal_status_t hal_tls_client_connect_ex(hal_tls_client_t handle) {
   if (status == HAL_OK && client->state != HAL_TLS_STATE_CONFIGURED) {
     status = HAL_ESTATE;
   }
+  if (status == HAL_OK && !client->security_configured) {
+    status = record_error(client, HAL_ECONFIG, 0);
+  }
   if (status == HAL_OK) {
-    if (!client->security_configured) {
-      status = record_error(client, HAL_ECONFIG, 0);
-    } else {
-      uint64_t unix_seconds = 0u;
-      unsigned char entropy[JH_BEARSSL_ENTROPY_SIZE] = {};
-      status = call_time(&operation, &unix_seconds);
-      if (status == HAL_OK && unix_seconds < HAL_TLS_MIN_VALID_UNIX_TIME) {
-        status = HAL_ECONFIG;
-      }
-      if (status == HAL_OK) {
-        status = call_entropy(&operation, entropy, sizeof(entropy));
-      }
-      if (status == HAL_OK) {
-        status = open_transport(client);
-      }
-      if (status == HAL_OK) {
-        client->provider = jh_bearssl_client_allocate();
-        if (client->provider == NULL) {
-          status = HAL_ENOMEM;
-        }
-      }
-      if (status == HAL_OK) {
-        status = jh_bearssl_client_init(
-            client->provider, client->security.trust_anchors,
-            client->security.trust_anchor_count, client->hostname, unix_seconds,
-            entropy, sizeof(entropy));
-      }
-      memset(entropy, 0, sizeof(entropy));
-      if (status == HAL_OK) {
-        client->cancelled = false;
-        client->state = HAL_TLS_STATE_CONNECTING;
-        client->operation_started_ms = hal_millis();
-        status = advance_operation(&operation);
-      } else {
-        status = fail_client(client, status, 0);
-      }
-    }
+    set_cancelled(client, false);
+    client->state = HAL_TLS_STATE_CONNECTING;
+    client->phase = JH_TLS_PHASE_PREPARE;
+    client->operation_started_ms = hal_millis();
+    status = client->config.execution_model == HAL_TLS_EXECUTION_POLL
+                 ? HAL_EAGAIN
+                 : run_setup(&operation);
   }
   if (operation.lease.active) {
     end_operation(&operation);
@@ -627,7 +814,9 @@ hal_status_t hal_tls_client_poll_ex(hal_tls_client_t handle) {
   jh_tls_operation_t operation = {};
   hal_status_t status = begin_operation(handle, &operation);
   jh_tls_client_context_t *client = operation.client;
-  if (status == HAL_OK) {
+  if (status == HAL_OK && client->worker_active) {
+    status = HAL_EBUSY;
+  } else if (status == HAL_OK) {
     status = client->state == HAL_TLS_STATE_CONNECTING ||
                      client->state == HAL_TLS_STATE_CLOSING
                  ? advance_operation(&operation)
@@ -744,12 +933,16 @@ hal_status_t hal_tls_client_shutdown_ex(hal_tls_client_t handle) {
 hal_status_t hal_tls_client_cancel_ex(hal_tls_client_t handle) {
   jh_tls_operation_t operation = {};
   hal_status_t status = begin_operation(handle, &operation);
+  if (status == HAL_EBUSY) {
+    return request_cancel(handle);
+  }
   jh_tls_client_context_t *client = operation.client;
   if (status == HAL_OK) {
-    client->cancelled = true;
-    if (client->state == HAL_TLS_STATE_CONNECTING ||
-        client->state == HAL_TLS_STATE_CONNECTED ||
-        client->state == HAL_TLS_STATE_CLOSING) {
+    set_cancelled(client, true);
+    /* A task that sets the connection up acts on the request itself. */
+    if (!client->worker_active && (client->state == HAL_TLS_STATE_CONNECTING ||
+                                   client->state == HAL_TLS_STATE_CONNECTED ||
+                                   client->state == HAL_TLS_STATE_CLOSING)) {
       status = fail_client(client, HAL_ECANCELED, 0);
     }
   }

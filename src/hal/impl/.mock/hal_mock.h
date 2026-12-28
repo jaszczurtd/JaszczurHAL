@@ -774,6 +774,23 @@ bool hal_mock_net_set_capabilities(hal_net_capabilities_t capabilities);
 bool hal_mock_net_set_dns_entry(const char *host, const char *ip);
 /** @brief Append an A or AAAA result for a mock hostname. */
 bool hal_mock_net_add_dns_entry(const char *host, const char *ip);
+#ifdef __cplusplus
+extern "C" {
+#endif
+/**
+ * @brief Keep a started hostname lookup pending for a number of polls.
+ * @param polls Polls of jh_net_resolve_poll() answered with HAL_EAGAIN before
+ *              the result arrives; 0 (the default) answers when the lookup
+ *              starts. Address literals and hal_net_resolve_ex() ignore it.
+ */
+void hal_mock_net_set_resolve_pending_polls(uint32_t polls);
+/** @brief Number of started lookups neither finished nor cancelled. */
+size_t hal_mock_net_get_pending_resolve_count(void);
+/** @brief Number of lookups cancelled since hal_mock_net_reset(). */
+size_t hal_mock_net_get_cancelled_resolve_count(void);
+#ifdef __cplusplus
+}
+#endif
 
 // ── SD logger ───────────────────────────────────────────────────────────────
 #ifdef HAL_ENABLE_SDLOGGER
@@ -875,6 +892,30 @@ void hal_mock_tcp_reset(void);
 /** @brief Control result returned by hal_tcp_socket_connect() (default: true).
  */
 void hal_mock_tcp_set_connect_result(bool result);
+#ifdef __cplusplus
+extern "C" {
+#endif
+/**
+ * @brief Keep a started connection in progress for a number of polls.
+ * @param polls Polls of jh_tcp_socket_connect_poll() answered with HAL_EAGAIN
+ *              before the result arrives; 0 (the default) completes the
+ *              connection when it starts. hal_tcp_socket_connect_ex() ignores
+ *              it.
+ */
+void hal_mock_tcp_set_connect_pending_polls(uint32_t polls);
+/**
+ * @brief Queue the result of one of the next connection attempts.
+ *
+ * Attempts take queued results in order; an empty queue falls back to
+ * hal_mock_tcp_set_connect_result().
+ * @return false when the queue of eight results is full or @p status is
+ *         HAL_EAGAIN, which names an attempt in progress and not its result;
+ *         hal_mock_tcp_set_connect_pending_polls() keeps an attempt pending.
+ */
+bool hal_mock_tcp_queue_connect_status(hal_status_t status);
+#ifdef __cplusplus
+}
+#endif
 /**
  * @brief Set the remaining mock TCP send capacity in bytes.
  * @param socket Live mock socket; NULL or closed sockets are rejected.

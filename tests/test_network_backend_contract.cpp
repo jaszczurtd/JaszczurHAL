@@ -156,6 +156,72 @@ static void test_dns_contract_and_unsupported_address_family(void) {
   }
 }
 
+/* Run a started lookup to its end: a start answers or leaves a request,
+ * never both. */
+static hal_status_t finish_lookup(const jh_network_resolver_ops_t *resolver,
+                                  hal_status_t status, void *request,
+                                  hal_net_endpoint_t *results, size_t capacity,
+                                  size_t *count) {
+  TEST_ASSERT_TRUE((status == HAL_EAGAIN) == (request != nullptr));
+  for (unsigned poll = 0u; status == HAL_EAGAIN && poll < 8u; ++poll) {
+    status = resolver->resolve_poll(request, results, capacity, count);
+  }
+  return status;
+}
+
+static void test_lookup_and_connection_advance_in_steps(void) {
+  const jh_network_backend_descriptor_t *selected = backend();
+  const jh_network_resolver_ops_t *resolver = selected->resolver;
+  hal_net_endpoint_t results[2] = {};
+  size_t count = 0u;
+  void *request = nullptr;
+  hal_status_t status = resolver->resolve_start(
+      "contract.test", HAL_NET_AF_UNSPEC, results, 2u, &count, &request);
+  TEST_ASSERT_EQUAL_INT(
+      HAL_OK, finish_lookup(resolver, status, request, results, 2u, &count));
+  TEST_ASSERT_EQUAL_UINT(1u, count);
+  assert_ipv4(results[0], 203u, 0u, 113u,
+              jh_contract_backend_is_socket_offload() ? 30u : 20u);
+  if (request != nullptr) {
+    TEST_ASSERT_EQUAL_INT(HAL_EINVAL,
+                          resolver->resolve_poll(request, results, 2u, &count));
+  }
+
+  status = resolver->resolve_start("unknown.test", HAL_NET_AF_UNSPEC, results,
+                                   2u, &count, &request);
+  TEST_ASSERT_EQUAL_INT(HAL_ENOENT, finish_lookup(resolver, status, request,
+                                                  results, 2u, &count));
+  TEST_ASSERT_EQUAL_UINT(0u, count);
+
+  /* A lookup given up leaves room for the next one. */
+  status = resolver->resolve_start("contract.test", HAL_NET_AF_UNSPEC, results,
+                                   2u, &count, &request);
+  if (status == HAL_EAGAIN) {
+    resolver->resolve_cancel(request);
+    TEST_ASSERT_EQUAL_INT(HAL_EINVAL,
+                          resolver->resolve_poll(request, results, 2u, &count));
+    status = resolver->resolve_start("contract.test", HAL_NET_AF_UNSPEC,
+                                     results, 2u, &count, &request);
+    TEST_ASSERT_EQUAL_INT(
+        HAL_OK, finish_lookup(resolver, status, request, results, 2u, &count));
+  }
+  resolver->resolve_cancel(nullptr);
+
+  const jh_network_tcp_ops_t *tcp = selected->tcp;
+  const hal_net_endpoint_t remote = ipv4(203u, 0u, 113u, 5u, 80u);
+  void *socket = nullptr;
+  TEST_ASSERT_EQUAL_INT(HAL_OK, tcp->socket_open(&socket));
+  status = tcp->socket_connect_start(socket, &remote);
+  for (unsigned poll = 0u; status == HAL_EAGAIN && poll < 8u; ++poll) {
+    TEST_ASSERT_FALSE(tcp->socket_is_connected(socket));
+    status = tcp->socket_connect_poll(socket);
+  }
+  TEST_ASSERT_EQUAL_INT(HAL_OK, status);
+  TEST_ASSERT_TRUE(tcp->socket_is_connected(socket));
+  TEST_ASSERT_EQUAL_INT(HAL_OK, tcp->socket_connect_poll(socket));
+  tcp->socket_close(socket);
+}
+
 static void test_tcp_partial_io_listener_and_stale_handles(void) {
   const jh_network_backend_descriptor_t *selected = backend();
   TEST_ASSERT_NOT_NULL(selected->tcp);
@@ -281,6 +347,7 @@ int main(void) {
   RUN_TEST(test_descriptor_reports_topology_and_optional_capabilities);
   RUN_TEST(test_service_and_wifi_contract);
   RUN_TEST(test_dns_contract_and_unsupported_address_family);
+  RUN_TEST(test_lookup_and_connection_advance_in_steps);
   RUN_TEST(test_tcp_partial_io_listener_and_stale_handles);
   RUN_TEST(test_udp_partial_io_and_endpoint_preservation);
   RUN_TEST(test_socket_offload_rejects_ipv6_without_fallback);

@@ -11,6 +11,7 @@ constexpr size_t kPayloadCapacity = 512u;
 struct Socket {
   bool in_use;
   bool connected;
+  bool connecting;
   bool bound;
   hal_net_endpoint_t endpoint;
   uint8_t rx[kPayloadCapacity];
@@ -30,6 +31,11 @@ struct Listener {
 Socket s_tcp[2] = {};
 Socket s_udp[2] = {};
 Listener s_listener = {};
+/* One lookup at a time stays pending until its first poll. */
+struct {
+  bool active;
+  hal_net_family_t family_hint;
+} s_pending_resolve = {};
 hal_wifi_state_t s_wifi_state = HAL_WIFI_STATE_OFF;
 
 hal_net_endpoint_t ipv4(uint8_t a, uint8_t b, uint8_t c, uint8_t d,
@@ -174,6 +180,43 @@ hal_status_t resolve(const char *hostname, hal_net_family_t family_hint,
   return HAL_OK;
 }
 
+hal_status_t resolve_start(const char *hostname, hal_net_family_t family_hint,
+                           hal_net_endpoint_t *results, size_t capacity,
+                           size_t *out_count, void **out_request) {
+  if (out_request == nullptr) {
+    return HAL_EINVAL;
+  }
+  *out_request = nullptr;
+  const hal_status_t status =
+      resolve(hostname, family_hint, results, capacity, out_count);
+  if (status != HAL_OK) {
+    return status;
+  }
+  if (s_pending_resolve.active) {
+    return HAL_EBUSY;
+  }
+  *out_count = 0u;
+  s_pending_resolve = {true, family_hint};
+  *out_request = &s_pending_resolve;
+  return HAL_EAGAIN;
+}
+
+hal_status_t resolve_poll(void *request, hal_net_endpoint_t *results,
+                          size_t capacity, size_t *out_count) {
+  if (request != &s_pending_resolve || !s_pending_resolve.active) {
+    return HAL_EINVAL;
+  }
+  s_pending_resolve.active = false;
+  return resolve("contract.test", s_pending_resolve.family_hint, results,
+                 capacity, out_count);
+}
+
+void resolve_cancel(void *request) {
+  if (request == &s_pending_resolve) {
+    s_pending_resolve.active = false;
+  }
+}
+
 hal_status_t tcp_open(void **out_socket) {
   if (out_socket == nullptr) {
     return HAL_EINVAL;
@@ -182,9 +225,8 @@ hal_status_t tcp_open(void **out_socket) {
   return *out_socket != nullptr ? HAL_OK : HAL_ENOMEM;
 }
 
-hal_status_t tcp_connect(void *token, const hal_net_endpoint_t *remote,
-                         uint32_t timeout_ms) {
-  (void)timeout_ms;
+/* A started connection stays in progress until its first poll. */
+hal_status_t tcp_connect_start(void *token, const hal_net_endpoint_t *remote) {
   Socket *socket = static_cast<Socket *>(token);
   if (!valid(socket) || remote == nullptr || remote->port == 0u) {
     return HAL_EINVAL;
@@ -194,8 +236,28 @@ hal_status_t tcp_connect(void *token, const hal_net_endpoint_t *remote,
     return HAL_EUNSUPPORTED;
   }
   socket->endpoint = *remote;
-  socket->connected = true;
-  return HAL_OK;
+  socket->connected = false;
+  socket->connecting = true;
+  return HAL_EAGAIN;
+}
+
+hal_status_t tcp_connect_poll(void *token) {
+  Socket *socket = static_cast<Socket *>(token);
+  if (!valid(socket)) {
+    return HAL_EINVAL;
+  }
+  if (socket->connecting) {
+    socket->connecting = false;
+    socket->connected = true;
+  }
+  return socket->connected ? HAL_OK : HAL_ESTATE;
+}
+
+hal_status_t tcp_connect(void *token, const hal_net_endpoint_t *remote,
+                         uint32_t timeout_ms) {
+  (void)timeout_ms;
+  const hal_status_t status = tcp_connect_start(token, remote);
+  return status == HAL_EAGAIN ? tcp_connect_poll(token) : status;
 }
 
 hal_status_t socket_send(Socket *socket, const void *data, size_t length,
@@ -409,13 +471,19 @@ const jh_network_wifi_ops_t s_wifi_ops = {
     unsupported_ping, unsupported_scan, unsupported_scan_result,
 };
 
-const jh_network_resolver_ops_t s_resolver_ops = {resolve};
+const jh_network_resolver_ops_t s_resolver_ops = {
+    resolve,
+    resolve_start,
+    resolve_poll,
+    resolve_cancel,
+};
 
 const jh_network_tcp_ops_t s_tcp_ops = {
-    tcp_open,        tcp_connect,         tcp_send,       tcp_recv,
-    tcp_can_recv,    tcp_can_send,        tcp_connected,  tcp_shutdown,
-    socket_close,    listener_open,       listener_bind,  listener_listen,
-    listener_accept, listener_can_accept, listener_close,
+    tcp_open,       tcp_connect,     tcp_connect_start, tcp_connect_poll,
+    tcp_send,       tcp_recv,        tcp_can_recv,      tcp_can_send,
+    tcp_connected,  tcp_shutdown,    socket_close,      listener_open,
+    listener_bind,  listener_listen, listener_accept,   listener_can_accept,
+    listener_close,
 };
 
 const jh_network_udp_ops_t s_udp_ops = {
@@ -447,6 +515,7 @@ extern "C" void jh_contract_backend_reset(void) {
   memset(s_tcp, 0, sizeof(s_tcp));
   memset(s_udp, 0, sizeof(s_udp));
   s_listener = {};
+  s_pending_resolve = {};
   s_wifi_state = HAL_WIFI_STATE_OFF;
 }
 

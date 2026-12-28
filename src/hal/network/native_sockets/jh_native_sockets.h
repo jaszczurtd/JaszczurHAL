@@ -117,6 +117,20 @@ hal_status_t jh_native_sockets_resolve_lookup(const char *hostname,
                                               size_t capacity,
                                               size_t *out_count);
 
+/**
+ * @brief resolve_poll of a resolver that offers no lookup in steps.
+ *
+ * Such a resolver never hands out a request, so every call is a caller error.
+ * @return HAL_EINVAL; *out_count is set to zero when it is not NULL.
+ */
+hal_status_t jh_native_sockets_resolve_poll_none(void *request,
+                                                 hal_net_endpoint_t *results,
+                                                 size_t capacity,
+                                                 size_t *out_count);
+
+/** @brief resolve_cancel of a resolver that offers no lookup in steps. */
+void jh_native_sockets_resolve_cancel_none(void *request);
+
 #ifdef __cplusplus
 }
 #endif

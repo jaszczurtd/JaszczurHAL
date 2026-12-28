@@ -7,6 +7,7 @@
 #include "hal/core/hal_mutex_once.h"
 #include "hal/network/hal_tcp.h"
 #include "hal/network/jh_net_address_utils.h"
+#include "hal/network/jh_net_nonblocking.h"
 #include "hal/network/jh_net_validation.h"
 #include "hal/network/jh_network_backend.h"
 #include "hal/network/jh_network_handle_pool.h"
@@ -180,6 +181,47 @@ bool hal_tcp_socket_connect(hal_tcp_socket_t socket,
                             uint32_t timeout_ms) {
   return hal_status_to_bool(
       hal_tcp_socket_connect_ex(socket, remote, timeout_ms));
+}
+
+hal_status_t jh_tcp_socket_connect_start(hal_tcp_socket_t socket,
+                                         const hal_net_endpoint_t *remote) {
+  const hal_status_t endpoint_status = validate_endpoint(remote, false);
+  if (endpoint_status != HAL_OK) {
+    return endpoint_status;
+  }
+  const hal_status_t runtime_status = jh_network_require_ready();
+  if (runtime_status != HAL_OK) {
+    return runtime_status;
+  }
+  jh_network_handle_lease_t lease = {};
+  const hal_status_t acquire_status = acquire_socket(socket, &lease);
+  if (acquire_status != HAL_OK) {
+    return jh_net_public_handle_status(acquire_status);
+  }
+  const jh_network_tcp_ops_t *ops = tcp_ops();
+  const hal_status_t status =
+      ops != nullptr ? ops->socket_connect_start(lease.backend_token, remote)
+                     : HAL_EUNSUPPORTED;
+  finish_socket_operation(&lease);
+  return status;
+}
+
+hal_status_t jh_tcp_socket_connect_poll(hal_tcp_socket_t socket) {
+  const hal_status_t runtime_status = jh_network_require_ready();
+  if (runtime_status != HAL_OK) {
+    return runtime_status;
+  }
+  jh_network_handle_lease_t lease = {};
+  const hal_status_t acquire_status = acquire_socket(socket, &lease);
+  if (acquire_status != HAL_OK) {
+    return jh_net_public_handle_status(acquire_status);
+  }
+  const jh_network_tcp_ops_t *ops = tcp_ops();
+  const hal_status_t status =
+      ops != nullptr ? ops->socket_connect_poll(lease.backend_token)
+                     : HAL_EUNSUPPORTED;
+  finish_socket_operation(&lease);
+  return status;
 }
 
 hal_status_t hal_tcp_socket_send_ex(hal_tcp_socket_t socket, const void *data,

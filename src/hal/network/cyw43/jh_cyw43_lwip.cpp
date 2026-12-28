@@ -10,6 +10,7 @@
     defined(HAL_CYW43_STACK_LWIP)
 
 #include "hal/network/jh_icmp_echo.h"
+#include "hal/network/jh_lwip_dns.h"
 #include "jh_cyw43_driver.h"
 #include "jh_cyw43_radio.h"
 
@@ -29,16 +30,8 @@ extern "C" {
 
 namespace {
 
-constexpr size_t kDnsSlotCount = 4u;
 constexpr uint16_t kPingIdentifier = 0x4a48u;
 constexpr uint16_t kPingPayloadSize = 32u;
-
-struct dns_slot_t {
-  bool occupied;
-  bool completed;
-  bool found;
-  uint32_t address;
-};
 
 struct ping_request_t {
   uint16_t sequence;
@@ -46,7 +39,6 @@ struct ping_request_t {
   int ttl;
 };
 
-dns_slot_t s_dns_slots[kDnsSlotCount]{};
 uint32_t s_service_calls;
 uint32_t s_host_wake_services;
 uint16_t s_ping_sequence;
@@ -84,16 +76,6 @@ hal_status_t status_from_cyw43(int status) {
     return HAL_EINVAL;
   }
   return HAL_EIO;
-}
-
-void dns_found(const char *, const ip_addr_t *address, void *argument) {
-  auto *slot = static_cast<dns_slot_t *>(argument);
-  if (slot == nullptr || !slot->occupied) {
-    return;
-  }
-  slot->found = address != nullptr && IP_IS_V4(address);
-  slot->address = slot->found ? ip_2_ip4(address)->addr : 0u;
-  slot->completed = true;
 }
 
 uint8_t ping_received(void *argument, struct raw_pcb *, struct pbuf *packet,
@@ -241,6 +223,28 @@ extern "C" hal_status_t jh_cyw43_lwip_join(const char *ssid,
   return HAL_ETIMEOUT;
 }
 
+#ifdef HAL_ENABLE_NETWORK_CORE
+extern "C" hal_status_t
+jh_cyw43_lwip_resolver_start(const char *hostname, hal_net_family_t family_hint,
+                             hal_net_endpoint_t *results, size_t capacity,
+                             size_t *out_count, void **out_request) {
+  return jh_lwip_resolver_start(hostname, family_hint, results, capacity,
+                                out_count, out_request);
+}
+
+extern "C" hal_status_t jh_cyw43_lwip_resolver_poll(void *request,
+                                                    hal_net_endpoint_t *results,
+                                                    size_t capacity,
+                                                    size_t *out_count) {
+  return jh_lwip_resolver_poll(request, results, capacity, out_count,
+                               jh_cyw43_lwip_service);
+}
+
+extern "C" void jh_cyw43_lwip_resolver_cancel(void *request) {
+  jh_lwip_resolver_cancel(request);
+}
+#endif /* HAL_ENABLE_NETWORK_CORE */
+
 extern "C" hal_status_t jh_cyw43_lwip_resolve_ipv4(const char *hostname,
                                                    uint32_t *out_address,
                                                    uint32_t timeout_ms) {
@@ -253,48 +257,29 @@ extern "C" hal_status_t jh_cyw43_lwip_resolve_ipv4(const char *hostname,
     return HAL_ESTATE;
   }
 
-  dns_slot_t *slot = nullptr;
-  for (auto &candidate : s_dns_slots) {
-    if (!candidate.occupied) {
-      slot = &candidate;
-      break;
-    }
-  }
-  if (slot == nullptr) {
-    return HAL_EBUSY;
-  }
-  *slot = {true, false, false, 0u};
-
-  ip_addr_t immediate{};
-  const err_t dns_status =
-      dns_gethostbyname(hostname, &immediate, dns_found, slot);
-  if (dns_status == ERR_OK) {
-    *out_address = ip_2_ip4(&immediate)->addr;
-    slot->occupied = false;
-    return HAL_OK;
-  }
-  if (dns_status != ERR_INPROGRESS) {
-    slot->occupied = false;
-    return status_from_lwip(dns_status);
-  }
-
+  jh_lwip_dns_answer_t answer{};
+  void *request = nullptr;
+  hal_status_t status =
+      jh_lwip_dns_start(hostname, HAL_NET_AF_INET, &answer, &request);
   const uint32_t started = hal_millis();
-  while (!hal_millis_deadline_expired(started, timeout_ms)) {
-    const hal_status_t service_status = jh_cyw43_lwip_service();
-    if (service_status != HAL_OK) {
-      return service_status;
+  while (status == HAL_EAGAIN &&
+         !hal_millis_deadline_expired(started, timeout_ms)) {
+    status = jh_cyw43_lwip_service();
+    if (status == HAL_OK) {
+      status = jh_lwip_dns_take(request, &answer);
     }
-    if (slot->completed) {
-      const bool found = slot->found;
-      *out_address = slot->address;
-      slot->occupied = false;
-      return found ? HAL_OK : HAL_ENOENT;
+    if (status == HAL_EAGAIN) {
+      hal_delay_ms(1u);
     }
-    hal_delay_ms(1u);
   }
-  /* Keep the static slot reserved until lwIP delivers its late callback. This
-   * prevents both use-after-return and stale completion of a newer request. */
-  return HAL_ETIMEOUT;
+  if (status == HAL_OK) {
+    *out_address = ip_2_ip4(&answer.addresses[0])->addr;
+  } else if (status != HAL_ENOENT) {
+    /* Timed out or the stack failed: lwIP still owes the answer. */
+    jh_lwip_dns_cancel(request);
+    status = status == HAL_EAGAIN ? HAL_ETIMEOUT : status;
+  }
+  return status;
 }
 
 extern "C" hal_status_t jh_cyw43_lwip_ping_ipv4(uint32_t address,
@@ -483,6 +468,16 @@ extern "C" hal_status_t jh_cyw43_lwip_resolve_ipv4(const char *, uint32_t *,
                                                    uint32_t) {
   return HAL_EUNSUPPORTED;
 }
+extern "C" hal_status_t
+jh_cyw43_lwip_resolver_start(const char *, hal_net_family_t,
+                             hal_net_endpoint_t *, size_t, size_t *, void **) {
+  return HAL_EUNSUPPORTED;
+}
+extern "C" hal_status_t
+jh_cyw43_lwip_resolver_poll(void *, hal_net_endpoint_t *, size_t, size_t *) {
+  return HAL_EUNSUPPORTED;
+}
+extern "C" void jh_cyw43_lwip_resolver_cancel(void *) {}
 extern "C" hal_status_t jh_cyw43_lwip_ping_ipv4(uint32_t, uint32_t, int *,
                                                 uint32_t *) {
   return HAL_EUNSUPPORTED;

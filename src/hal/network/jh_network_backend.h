@@ -17,7 +17,9 @@ extern "C" {
 
 #ifdef HAL_ENABLE_NETWORK_CORE
 
-#define JH_NETWORK_BACKEND_ABI_VERSION 1u
+/* Version 2 adds the start/poll/cancel operations of the resolver and the
+ * start/poll operations of a TCP client connection. */
+#define JH_NETWORK_BACKEND_ABI_VERSION 2u
 
 typedef uint64_t jh_network_capabilities_t;
 
@@ -75,12 +77,34 @@ typedef struct {
   hal_status_t (*resolve)(const char *hostname, hal_net_family_t family_hint,
                           hal_net_endpoint_t *results, size_t capacity,
                           size_t *out_count);
+  /** Start a lookup without waiting for the answer. HAL_OK: answered at once,
+   * @p results and @p out_count are filled as by resolve(). HAL_EAGAIN: the
+   * lookup is pending and @p out_request names it. Any other status: failed,
+   * nothing is pending. */
+  hal_status_t (*resolve_start)(const char *hostname,
+                                hal_net_family_t family_hint,
+                                hal_net_endpoint_t *results, size_t capacity,
+                                size_t *out_count, void **out_request);
+  /** Advance a pending lookup by one bounded step. HAL_EAGAIN keeps the
+   * request; every other status ends and releases it. */
+  hal_status_t (*resolve_poll)(void *request, hal_net_endpoint_t *results,
+                               size_t capacity, size_t *out_count);
+  /** Give up a pending lookup and release its request. */
+  void (*resolve_cancel)(void *request);
 } jh_network_resolver_ops_t;
 
 typedef struct {
   hal_status_t (*socket_open)(void **out_socket);
   hal_status_t (*socket_connect)(void *socket, const hal_net_endpoint_t *remote,
                                  uint32_t timeout_ms);
+  /** Start connecting without waiting. HAL_OK: connected, HAL_EAGAIN: in
+   * progress, any other status: the attempt failed. socket_close() gives up an
+   * attempt in progress. */
+  hal_status_t (*socket_connect_start)(void *socket,
+                                       const hal_net_endpoint_t *remote);
+  /** Advance a connection in progress by one bounded step: HAL_OK, HAL_EAGAIN
+   * or the reason of the failure. */
+  hal_status_t (*socket_connect_poll)(void *socket);
   hal_status_t (*socket_send)(void *socket, const void *data, size_t len,
                               size_t *out_sent);
   hal_status_t (*socket_recv)(void *socket, void *buffer, size_t max_len,

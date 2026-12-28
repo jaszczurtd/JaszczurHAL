@@ -44,11 +44,10 @@ cognitive	src/hal/network/http/hal_http_server.cpp	hal_http_server_poll	40
 cognitive	src/hal/network/http/hal_http_server.cpp	parse_message_length	42
 cognitive	src/hal/network/jh_net_address_utils.h	jh_net_parse_ipv6_groups	29
 cognitive	src/hal/network/jh_net_address_utils.h	jh_net_parse_ipv6_literal	34
-cognitive	src/hal/network/jh_network_backend.cpp	jh_network_backend_validate	28
+cognitive	src/hal/network/jh_network_backend.cpp	jh_network_backend_validate	26
 cognitive	src/hal/network/notify/hal_notify_telegram.cpp	append_metadata	29
 cognitive	src/hal/network/notify/hal_notify_telegram.cpp	telegram_send	30
 cognitive	src/hal/network/tls/BearSSL/jh_bearssl_engine.cpp	engine_poll_with_ops	56
-cognitive	src/hal/network/tls/hal_tls.cpp	hal_tls_client_connect_ex	31
 cognitive	src/hal/network/websocket/hal_websocket.cpp	copy_header_value	30
 cognitive	src/hal/network/websocket/hal_websocket.cpp	parse_frame	33
 cognitive	src/hal/nfc/mfrc522/mfrc522.cpp	MIFARE_SetUid	32
@@ -436,7 +435,6 @@ cyclomatic	src/hal/network/adapters/bsd/hal_bsd_sockets.cpp	recv	18
 cyclomatic	src/hal/network/adapters/bsd/hal_bsd_sockets.cpp	resolve_addrinfo_results	24
 cyclomatic	src/hal/network/adapters/bsd/hal_bsd_sockets.cpp	socket	21
 cyclomatic	src/hal/network/cyw43/jh_cyw43_lwip.cpp	jh_cyw43_lwip_ping_ipv4	21
-cyclomatic	src/hal/network/hal_net.cpp	hal_net_resolve_ex	19
 cyclomatic	src/hal/network/hal_network_utils.cpp	hal_wifi_scan_for_ssid_ex	16
 cyclomatic	src/hal/network/http/hal_http_client.cpp	hal_http_client_perform_ex	62
 cyclomatic	src/hal/network/http/hal_http_files.cpp	copy_header_value	22
@@ -451,7 +449,7 @@ cyclomatic	src/hal/network/jh_lwip_status.h	jh_lwip_status_to_hal	17
 cyclomatic	src/hal/network/jh_net_address_utils.h	jh_net_format_ipv6	18
 cyclomatic	src/hal/network/jh_net_address_utils.h	jh_net_parse_ipv6_groups	17
 cyclomatic	src/hal/network/jh_net_address_utils.h	jh_net_parse_ipv6_literal	25
-cyclomatic	src/hal/network/jh_network_backend.cpp	jh_network_backend_validate	47
+cyclomatic	src/hal/network/jh_network_backend.cpp	jh_network_backend_validate	42
 cyclomatic	src/hal/network/jh_network_service.cpp	jh_network_service_enter	20
 cyclomatic	src/hal/network/jh_ntp_client.h	jh_ntp_validate_response	25
 cyclomatic	src/hal/network/native_sockets/jh_native_socket_platform.h	jh_native_classify	20

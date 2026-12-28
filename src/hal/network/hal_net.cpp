@@ -6,6 +6,7 @@
 
 #include "hal/network/hal_net.h"
 #include "hal/network/jh_net_address_utils.h"
+#include "hal/network/jh_net_nonblocking.h"
 #include "hal/network/jh_network_backend.h"
 #include "hal/network/jh_network_runtime.h"
 
@@ -58,10 +59,75 @@ hal_status_t hal_net_service(void) {
   return backend->service->service();
 }
 
-hal_status_t hal_net_resolve_ex(const char *host_or_ip,
-                                hal_net_family_t family_hint,
-                                hal_net_endpoint_t *results, size_t capacity,
-                                size_t *out_count) {
+static hal_status_t store_literal(const hal_net_endpoint_t *literal,
+                                  hal_net_endpoint_t *results, size_t capacity,
+                                  size_t *out_count) {
+  *out_count = 1u;
+  if (capacity < 1u) {
+    return HAL_EOVERFLOW;
+  }
+  results[0] = *literal;
+  return HAL_OK;
+}
+
+/* Answer an address literal. HAL_EAGAIN: a name, the resolver has to look it
+ * up. */
+static hal_status_t resolve_literal(const char *host_or_ip,
+                                    hal_net_family_t family_hint,
+                                    hal_net_endpoint_t *results,
+                                    size_t capacity, size_t *out_count) {
+  hal_net_endpoint_t literal = {};
+  if (jh_net_parse_ipv4_literal(host_or_ip, literal.addr)) {
+    if (family_hint == HAL_NET_AF_INET6) {
+      return HAL_EUNSUPPORTED;
+    }
+    literal.family = HAL_NET_AF_INET;
+    literal.addr_len = HAL_NET_IPV4_ADDR_LEN;
+    return store_literal(&literal, results, capacity, out_count);
+  }
+  if (strchr(host_or_ip, ':') == nullptr) {
+    return HAL_EAGAIN;
+  }
+#if defined(HAL_NETWORK_BACKEND_ESP_IDF) || defined(HAL_NETWORK_BACKEND_HOST)
+  literal = {};
+  if (!jh_net_parse_ipv6_literal(host_or_ip, literal.addr, &literal.scope_id,
+                                 true)) {
+    return HAL_EINVAL;
+  }
+  if (family_hint == HAL_NET_AF_INET ||
+      (jh_network_backend_selected()->capabilities & JH_NET_CAP_IPV6) == 0u) {
+    return HAL_EUNSUPPORTED;
+  }
+  literal.family = HAL_NET_AF_INET6;
+  literal.addr_len = HAL_NET_IPV6_ADDR_LEN;
+  return store_literal(&literal, results, capacity, out_count);
+#else
+  return HAL_EUNSUPPORTED;
+#endif
+}
+
+static hal_status_t resolver_ops(const jh_network_resolver_ops_t **out_ops) {
+  const hal_status_t runtime_status = jh_network_require_ready();
+  if (runtime_status != HAL_OK) {
+    return runtime_status;
+  }
+  const jh_network_backend_descriptor_t *backend =
+      jh_network_backend_selected();
+  const hal_status_t validation =
+      jh_network_backend_validate(backend, JH_NET_CAP_DNS);
+  if (validation == HAL_OK) {
+    *out_ops = backend->resolver;
+  }
+  return validation;
+}
+
+/* Everything a lookup does before it asks the resolver. HAL_EAGAIN: the name
+ * needs the resolver in @p out_ops. */
+static hal_status_t resolve_prepare(const char *host_or_ip,
+                                    hal_net_family_t family_hint,
+                                    hal_net_endpoint_t *results,
+                                    size_t capacity, size_t *out_count,
+                                    const jh_network_resolver_ops_t **out_ops) {
   if (out_count != nullptr) {
     *out_count = 0u;
   }
@@ -73,58 +139,77 @@ hal_status_t hal_net_resolve_ex(const char *host_or_ip,
       family_hint != HAL_NET_AF_INET6) {
     return HAL_EINVAL;
   }
+  hal_status_t status =
+      resolve_literal(host_or_ip, family_hint, results, capacity, out_count);
+  if (status == HAL_EAGAIN) {
+    status = resolver_ops(out_ops);
+    if (status == HAL_OK) {
+      status = HAL_EAGAIN;
+    }
+  }
+  return status;
+}
 
-  hal_net_endpoint_t literal = {};
-  if (jh_net_parse_ipv4_literal(host_or_ip, literal.addr)) {
-    if (family_hint == HAL_NET_AF_INET6) {
-      return HAL_EUNSUPPORTED;
-    }
-    literal.family = HAL_NET_AF_INET;
-    literal.addr_len = HAL_NET_IPV4_ADDR_LEN;
-    *out_count = 1u;
-    if (capacity < 1u) {
-      return HAL_EOVERFLOW;
-    }
-    results[0] = literal;
-    return HAL_OK;
-  }
-  if (strchr(host_or_ip, ':') != nullptr) {
-#if defined(HAL_NETWORK_BACKEND_ESP_IDF) || defined(HAL_NETWORK_BACKEND_HOST)
-    hal_net_endpoint_t ipv6_literal = {};
-    if (!jh_net_parse_ipv6_literal(host_or_ip, ipv6_literal.addr,
-                                   &ipv6_literal.scope_id, true)) {
-      return HAL_EINVAL;
-    }
-    if (family_hint == HAL_NET_AF_INET ||
-        (jh_network_backend_selected()->capabilities & JH_NET_CAP_IPV6) == 0u) {
-      return HAL_EUNSUPPORTED;
-    }
-    ipv6_literal.family = HAL_NET_AF_INET6;
-    ipv6_literal.addr_len = HAL_NET_IPV6_ADDR_LEN;
-    *out_count = 1u;
-    if (capacity < 1u) {
-      return HAL_EOVERFLOW;
-    }
-    results[0] = ipv6_literal;
-    return HAL_OK;
-#else
-    return HAL_EUNSUPPORTED;
-#endif
-  }
+hal_status_t hal_net_resolve_ex(const char *host_or_ip,
+                                hal_net_family_t family_hint,
+                                hal_net_endpoint_t *results, size_t capacity,
+                                size_t *out_count) {
+  const jh_network_resolver_ops_t *ops = nullptr;
+  const hal_status_t status = resolve_prepare(host_or_ip, family_hint, results,
+                                              capacity, out_count, &ops);
+  return status == HAL_EAGAIN ? ops->resolve(host_or_ip, family_hint, results,
+                                             capacity, out_count)
+                              : status;
+}
 
-  const hal_status_t runtime_status = jh_network_require_ready();
-  if (runtime_status != HAL_OK) {
-    return runtime_status;
+hal_status_t jh_net_resolve_start(const char *host_or_ip,
+                                  hal_net_family_t family_hint,
+                                  hal_net_endpoint_t *results, size_t capacity,
+                                  size_t *out_count, void **out_request) {
+  if (out_request == nullptr) {
+    return HAL_EINVAL;
   }
+  *out_request = nullptr;
+  const jh_network_resolver_ops_t *ops = nullptr;
+  const hal_status_t status = resolve_prepare(host_or_ip, family_hint, results,
+                                              capacity, out_count, &ops);
+  if (status != HAL_EAGAIN) {
+    return status;
+  }
+  const hal_status_t started = ops->resolve_start(
+      host_or_ip, family_hint, results, capacity, out_count, out_request);
+  /* A pending lookup without a request could never be polled or given up. */
+  return started == HAL_EAGAIN && *out_request == nullptr ? HAL_EIO : started;
+}
+
+void jh_net_resolve_cancel(void *request) {
+  /* No readiness check: a lookup must be given up also after the network
+   * went away, or its request would stay taken. */
   const jh_network_backend_descriptor_t *backend =
       jh_network_backend_selected();
-  const hal_status_t validation =
-      jh_network_backend_validate(backend, JH_NET_CAP_DNS);
-  if (validation != HAL_OK) {
-    return validation;
+  if (request != nullptr && backend != nullptr &&
+      backend->resolver != nullptr &&
+      backend->resolver->resolve_cancel != nullptr) {
+    backend->resolver->resolve_cancel(request);
   }
-  return backend->resolver->resolve(host_or_ip, family_hint, results, capacity,
-                                    out_count);
+}
+
+hal_status_t jh_net_resolve_poll(void *request, hal_net_endpoint_t *results,
+                                 size_t capacity, size_t *out_count) {
+  if (out_count != nullptr) {
+    *out_count = 0u;
+  }
+  const jh_network_resolver_ops_t *ops = nullptr;
+  const hal_status_t status = request == nullptr || out_count == nullptr ||
+                                      (capacity > 0u && results == nullptr)
+                                  ? HAL_EINVAL
+                                  : resolver_ops(&ops);
+  if (status != HAL_OK) {
+    /* Every status but HAL_EAGAIN ends the lookup. */
+    jh_net_resolve_cancel(request);
+    return status;
+  }
+  return ops->resolve_poll(request, results, capacity, out_count);
 }
 
 hal_status_t hal_net_resolve_ipv4_ex(const char *host_or_ip,

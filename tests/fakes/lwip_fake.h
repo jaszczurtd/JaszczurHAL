@@ -1,5 +1,6 @@
 #pragma once
 
+#include "lwip/dns.h"
 #include "lwip/tcp.h"
 #include "lwip/udp.h"
 #include <stddef.h>
@@ -25,6 +26,19 @@ uint16_t lwip_fake_udp_last_send_port(void);
 void lwip_fake_udp_receive(struct udp_pcb *pcb, const void *data, size_t length,
                            const ip4_addr_t *remote_address,
                            uint16_t remote_port);
+
+/* Lookups stay pending until answered, unless a status or a cached address
+ * ends them at once. */
+void lwip_fake_dns_set_status(err_t status);
+void lwip_fake_dns_set_cached(const ip4_addr_t *address);
+/* Up to DNS_MAX_HOST_IP addresses of one name; a count of 0 clears them. */
+void lwip_fake_dns_set_cached_list(const ip4_addr_t *addresses, size_t count);
+size_t lwip_fake_dns_pending_count(void);
+/* Answer the oldest pending lookup; NULL reports an unknown name. */
+void lwip_fake_dns_answer(const ip4_addr_t *address);
+/* The same with up to DNS_MAX_HOST_IP addresses; a count of 0 reports an
+ * unknown name. */
+void lwip_fake_dns_answer_list(const ip4_addr_t *addresses, size_t count);
 
 void lwip_fake_tcp_fail_next_new(void);
 void lwip_fake_tcp_set_connect_status(err_t status);

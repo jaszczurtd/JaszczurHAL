@@ -4,6 +4,7 @@
 #include "hal/network/hal_tcp.h"
 #include "hal/network/hal_udp.h"
 #include "hal/network/hal_wifi.h"
+#include "hal/network/jh_net_nonblocking.h"
 #include "hal/network/jh_network_backend.h"
 #include "hal/network/jh_network_runtime.h"
 #include "hal/system/hal_board.h"
@@ -27,6 +28,15 @@ unsigned s_tcp_connect_calls;
 unsigned s_udp_open_calls;
 unsigned s_udp_bind_calls;
 unsigned s_resolve_calls;
+/* Polls a started lookup stays pending for; 0 answers when it starts. */
+unsigned s_resolve_pending_polls;
+/* A broken backend: reports a pending lookup without naming its request. */
+bool s_resolve_start_without_request;
+bool s_resolve_request_taken;
+unsigned s_resolve_cancel_calls;
+/* Polls a started connection stays in progress for. */
+unsigned s_tcp_connect_pending_polls;
+int s_resolve_request;
 hal_status_t s_join_status = HAL_OK;
 int s_tcp_token;
 int s_udp_token;
@@ -130,6 +140,41 @@ hal_status_t resolve(const char *, hal_net_family_t,
   return wifi_get_address(&results[0]);
 }
 
+hal_status_t resolve_start(const char *hostname, hal_net_family_t family_hint,
+                           hal_net_endpoint_t *results, size_t capacity,
+                           size_t *out_count, void **out_request) {
+  *out_request = nullptr;
+  if (s_resolve_start_without_request) {
+    return HAL_EAGAIN;
+  }
+  if (s_resolve_pending_polls == 0u) {
+    return resolve(hostname, family_hint, results, capacity, out_count);
+  }
+  s_resolve_request_taken = true;
+  *out_request = &s_resolve_request;
+  return HAL_EAGAIN;
+}
+
+hal_status_t resolve_poll(void *request, hal_net_endpoint_t *results,
+                          size_t capacity, size_t *out_count) {
+  if (request != &s_resolve_request || !s_resolve_request_taken) {
+    return HAL_EINVAL;
+  }
+  if (s_resolve_pending_polls > 0u) {
+    --s_resolve_pending_polls;
+    return HAL_EAGAIN;
+  }
+  s_resolve_request_taken = false;
+  return resolve("", HAL_NET_AF_UNSPEC, results, capacity, out_count);
+}
+
+void resolve_cancel(void *request) {
+  if (request == &s_resolve_request) {
+    s_resolve_request_taken = false;
+    ++s_resolve_cancel_calls;
+  }
+}
+
 hal_status_t tcp_open(void **out_socket) {
   ++s_tcp_open_calls;
   *out_socket = &s_tcp_token;
@@ -139,6 +184,19 @@ hal_status_t tcp_open(void **out_socket) {
 hal_status_t tcp_ok(void *, const hal_net_endpoint_t *, uint32_t) {
   ++s_tcp_connect_calls;
   return HAL_OK;
+}
+
+hal_status_t tcp_connect_start(void *, const hal_net_endpoint_t *) {
+  ++s_tcp_connect_calls;
+  return s_tcp_connect_pending_polls == 0u ? HAL_OK : HAL_EAGAIN;
+}
+
+hal_status_t tcp_connect_poll(void *) {
+  if (s_tcp_connect_pending_polls == 0u) {
+    return HAL_OK;
+  }
+  --s_tcp_connect_pending_polls;
+  return HAL_EAGAIN;
 }
 
 hal_status_t tcp_send(void *, const void *, size_t len, size_t *out_sent) {
@@ -226,12 +284,19 @@ const jh_network_wifi_ops_t kWifiOps = {
     wifi_get_rssi,  wifi_ping,        wifi_scan,         wifi_scan_result,
 };
 
-const jh_network_resolver_ops_t kResolverOps = {resolve};
+const jh_network_resolver_ops_t kResolverOps = {
+    resolve,
+    resolve_start,
+    resolve_poll,
+    resolve_cancel,
+};
 
 const jh_network_tcp_ops_t kTcpOps = {
-    tcp_open,      tcp_ok,          tcp_send,        tcp_recv,    socket_true,
-    socket_true,   socket_true,     socket_noop,     tcp_close,   listener_open,
-    listener_bind, listener_listen, listener_accept, socket_true, socket_noop,
+    tcp_open,      tcp_ok,          tcp_connect_start, tcp_connect_poll,
+    tcp_send,      tcp_recv,        socket_true,       socket_true,
+    socket_true,   socket_noop,     tcp_close,         listener_open,
+    listener_bind, listener_listen, listener_accept,   socket_true,
+    socket_noop,
 };
 
 const jh_network_udp_ops_t kUdpOps = {
@@ -294,6 +359,11 @@ void setUp(void) {
   s_udp_open_calls = 0u;
   s_udp_bind_calls = 0u;
   s_resolve_calls = 0u;
+  s_resolve_pending_polls = 0u;
+  s_resolve_start_without_request = false;
+  s_resolve_request_taken = false;
+  s_resolve_cancel_calls = 0u;
+  s_tcp_connect_pending_polls = 0u;
   s_join_status = HAL_OK;
   s_tcp_handle = nullptr;
   s_udp_handle = nullptr;
@@ -460,6 +530,111 @@ void test_numeric_ipv4_parsing_does_not_require_radio_access(void) {
   TEST_ASSERT_EQUAL_UINT32(0u, s_resolve_calls);
 }
 
+#if !defined(JH_TEST_NETWORK_BOARD_ABSENT)
+void test_stepwise_lookup_goes_through_the_facade(void) {
+  TEST_ASSERT_EQUAL_INT(HAL_OK,
+                        hal_wifi_begin_station_ex("ssid", "password", false));
+  hal_net_endpoint_t result{};
+  size_t count = 0u;
+  void *request = &count;
+
+  /* An address literal never reaches the backend. */
+  TEST_ASSERT_EQUAL_INT(HAL_OK,
+                        jh_net_resolve_start("192.0.2.44", HAL_NET_AF_UNSPEC,
+                                             &result, 1u, &count, &request));
+  TEST_ASSERT_NULL(request);
+  TEST_ASSERT_EQUAL_UINT8(44u, result.addr[3]);
+  TEST_ASSERT_EQUAL_UINT32(0u, s_resolve_calls);
+
+  TEST_ASSERT_EQUAL_INT(HAL_OK,
+                        jh_net_resolve_start("host.test", HAL_NET_AF_UNSPEC,
+                                             &result, 1u, &count, &request));
+  TEST_ASSERT_NULL(request);
+  TEST_ASSERT_EQUAL_size_t(1u, count);
+  TEST_ASSERT_EQUAL_UINT32(1u, s_resolve_calls);
+
+  s_resolve_pending_polls = 1u;
+  TEST_ASSERT_EQUAL_INT(HAL_EAGAIN,
+                        jh_net_resolve_start("host.test", HAL_NET_AF_UNSPEC,
+                                             &result, 1u, &count, &request));
+  TEST_ASSERT_NOT_NULL(request);
+  TEST_ASSERT_EQUAL_INT(HAL_EAGAIN,
+                        jh_net_resolve_poll(request, &result, 1u, &count));
+  TEST_ASSERT_EQUAL_INT(HAL_OK,
+                        jh_net_resolve_poll(request, &result, 1u, &count));
+  TEST_ASSERT_EQUAL_size_t(1u, count);
+  TEST_ASSERT_EQUAL_INT(HAL_EINVAL,
+                        jh_net_resolve_poll(nullptr, &result, 1u, &count));
+
+  s_resolve_start_without_request = true;
+  TEST_ASSERT_EQUAL_INT(HAL_EIO,
+                        jh_net_resolve_start("host.test", HAL_NET_AF_UNSPEC,
+                                             &result, 1u, &count, &request));
+  TEST_ASSERT_EQUAL_INT(HAL_EINVAL,
+                        jh_net_resolve_start("host.test", HAL_NET_AF_UNSPEC,
+                                             &result, 1u, &count, nullptr));
+}
+
+void test_lookup_is_given_up_after_the_network_went_away(void) {
+  TEST_ASSERT_EQUAL_INT(HAL_OK,
+                        hal_wifi_begin_station_ex("ssid", "password", false));
+  hal_net_endpoint_t result{};
+  size_t count = 0u;
+  void *request = nullptr;
+  s_resolve_pending_polls = 100u;
+  TEST_ASSERT_EQUAL_INT(HAL_EAGAIN,
+                        jh_net_resolve_start("host.test", HAL_NET_AF_UNSPEC,
+                                             &result, 1u, &count, &request));
+  const hal_board_capabilities_t declared =
+      HAL_BOARD_DECLARED_CAPABILITIES &
+      (HAL_BOARD_CAP_CYW43 | HAL_BOARD_CAP_EXTERNAL_RADIO_FRONTEND);
+  TEST_ASSERT_EQUAL_INT(HAL_OK, jh_board_runtime_set_inactive(declared));
+
+  /* A poll that cannot reach the backend ends the lookup and frees the
+   * request; so does a cancel. */
+  TEST_ASSERT_EQUAL_INT(HAL_EUNINIT,
+                        jh_net_resolve_poll(request, &result, 1u, &count));
+  TEST_ASSERT_EQUAL_UINT32(1u, s_resolve_cancel_calls);
+  TEST_ASSERT_FALSE(s_resolve_request_taken);
+
+  s_resolve_request_taken = true;
+  jh_net_resolve_cancel(request);
+  TEST_ASSERT_EQUAL_UINT32(2u, s_resolve_cancel_calls);
+  jh_net_resolve_cancel(nullptr);
+  TEST_ASSERT_EQUAL_UINT32(2u, s_resolve_cancel_calls);
+}
+
+void test_stepwise_connection_goes_through_the_socket_handle(void) {
+  TEST_ASSERT_EQUAL_INT(HAL_OK,
+                        hal_wifi_begin_station_ex("ssid", "password", false));
+  TEST_ASSERT_EQUAL_INT(HAL_OK, hal_tcp_socket_open_ex(&s_tcp_handle));
+  hal_net_endpoint_t remote{};
+  remote.family = HAL_NET_AF_INET;
+  remote.addr_len = HAL_NET_IPV4_ADDR_LEN;
+  remote.addr[0] = 192u;
+  remote.addr[3] = 44u;
+
+  /* The facade checks the endpoint before the backend sees it. */
+  TEST_ASSERT_NOT_EQUAL(HAL_OK,
+                        jh_tcp_socket_connect_start(s_tcp_handle, &remote));
+  TEST_ASSERT_EQUAL_UINT32(0u, s_tcp_connect_calls);
+  remote.port = 443u;
+
+  s_tcp_connect_pending_polls = 1u;
+  TEST_ASSERT_EQUAL_INT(HAL_EAGAIN,
+                        jh_tcp_socket_connect_start(s_tcp_handle, &remote));
+  TEST_ASSERT_EQUAL_UINT32(1u, s_tcp_connect_calls);
+  TEST_ASSERT_EQUAL_INT(HAL_EAGAIN, jh_tcp_socket_connect_poll(s_tcp_handle));
+  TEST_ASSERT_EQUAL_INT(HAL_OK, jh_tcp_socket_connect_poll(s_tcp_handle));
+
+  hal_tcp_socket_close(s_tcp_handle);
+  TEST_ASSERT_EQUAL_INT(HAL_EINVAL, jh_tcp_socket_connect_poll(s_tcp_handle));
+  TEST_ASSERT_EQUAL_INT(HAL_EINVAL,
+                        jh_tcp_socket_connect_start(s_tcp_handle, &remote));
+  TEST_ASSERT_EQUAL_UINT32(1u, s_tcp_connect_calls);
+}
+#endif
+
 void test_close_during_tcp_operation_is_deferred_until_backend_returns(void) {
   TEST_ASSERT_EQUAL_INT(HAL_OK,
                         hal_wifi_begin_station_ex("ssid", "password", false));
@@ -568,6 +743,11 @@ int main(void) {
   RUN_TEST(test_pim730_requires_the_external_radio_frontend);
   RUN_TEST(test_failed_hardware_status_precedes_endpoint_capability_checks);
   RUN_TEST(test_numeric_ipv4_parsing_does_not_require_radio_access);
+#if !defined(JH_TEST_NETWORK_BOARD_ABSENT)
+  RUN_TEST(test_stepwise_lookup_goes_through_the_facade);
+  RUN_TEST(test_lookup_is_given_up_after_the_network_went_away);
+  RUN_TEST(test_stepwise_connection_goes_through_the_socket_handle);
+#endif
   RUN_TEST(test_close_during_tcp_operation_is_deferred_until_backend_returns);
   RUN_TEST(test_close_during_udp_operation_is_deferred_until_backend_returns);
   RUN_TEST(test_wifi_mode_off_invalidates_transport_handles);

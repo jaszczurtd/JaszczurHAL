@@ -35,12 +35,13 @@ endfunction()
 # the host's monotonic clock and hal_delay_ms() sleeps. Link it instead of
 # hal_mock; other peripherals keep the mock target's behaviour.
 #
-# Requires the jb::status target (jh_add_jhbase() from cmake/jh_jhbase.cmake).
+# Requires the jb::host target: set JHBASE_HOST ON before jh_add_jhbase() from
+# cmake/jh_jhbase.cmake. Its threads run the hostname lookups that do not wait.
 function(jh_add_host_network_library TARGET_NAME)
-    if(NOT TARGET jb::status)
+    if(NOT TARGET jb::host)
         message(FATAL_ERROR
-            "jh_add_host_network_library requires jb::status; call "
-            "jh_add_jhbase() first")
+            "jh_add_host_network_library requires jb::host; set JHBASE_HOST "
+            "ON and call jh_add_jhbase() first")
     endif()
     set(_jh_src "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../src")
     jh_host_network_sources(_jh_sources)
@@ -49,7 +50,7 @@ function(jh_add_host_network_library TARGET_NAME)
     # Consumers compile HAL headers too; C11 and C++17 are what they need.
     target_compile_features(${TARGET_NAME} PUBLIC c_std_11 cxx_std_17)
     target_include_directories(${TARGET_NAME} PUBLIC "${_jh_src}")
-    target_link_libraries(${TARGET_NAME} PUBLIC jb::status)
+    target_link_libraries(${TARGET_NAME} PUBLIC jb::status PRIVATE jb::host)
     target_compile_definitions(${TARGET_NAME} PUBLIC
         HAL_TARGET_MOCK
         HAL_NETWORK_BACKEND_HOST

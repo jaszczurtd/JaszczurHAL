@@ -37,6 +37,85 @@ static void test_descriptor_checks_capability_and_operation_table(void) {
                                          &s_backend, JH_NET_CAP_WIFI_STA));
 }
 
+static hal_status_t resolve_stub(const char *, hal_net_family_t,
+                                 hal_net_endpoint_t *, size_t, size_t *) {
+  return HAL_OK;
+}
+static hal_status_t resolve_start_stub(const char *, hal_net_family_t,
+                                       hal_net_endpoint_t *, size_t, size_t *,
+                                       void **) {
+  return HAL_OK;
+}
+static hal_status_t resolve_poll_stub(void *, hal_net_endpoint_t *, size_t,
+                                      size_t *) {
+  return HAL_OK;
+}
+static void resolve_cancel_stub(void *) {}
+static hal_status_t socket_open_stub(void **) { return HAL_OK; }
+static hal_status_t socket_connect_stub(void *, const hal_net_endpoint_t *,
+                                        uint32_t) {
+  return HAL_OK;
+}
+static hal_status_t socket_connect_start_stub(void *,
+                                              const hal_net_endpoint_t *) {
+  return HAL_OK;
+}
+static hal_status_t socket_status_stub(void *) { return HAL_OK; }
+static hal_status_t socket_send_stub(void *, const void *, size_t, size_t *) {
+  return HAL_OK;
+}
+static hal_status_t socket_recv_stub(void *, void *, size_t, uint32_t,
+                                     size_t *) {
+  return HAL_OK;
+}
+static void socket_close_stub(void *) {}
+
+static void test_descriptor_requires_stepwise_lookup_and_connection(void) {
+  jh_network_resolver_ops_t resolver = {
+      resolve_stub,
+      resolve_start_stub,
+      resolve_poll_stub,
+      resolve_cancel_stub,
+  };
+  jh_network_tcp_ops_t tcp = {};
+  tcp.socket_open = socket_open_stub;
+  tcp.socket_connect = socket_connect_stub;
+  tcp.socket_connect_start = socket_connect_start_stub;
+  tcp.socket_connect_poll = socket_status_stub;
+  tcp.socket_send = socket_send_stub;
+  tcp.socket_recv = socket_recv_stub;
+  tcp.socket_close = socket_close_stub;
+  jh_network_backend_descriptor_t backend = s_backend;
+  backend.capabilities |= JH_NET_CAP_DNS | JH_NET_CAP_TCP_CLIENT;
+  backend.resolver = &resolver;
+  backend.tcp = &tcp;
+  const jh_network_capabilities_t required =
+      JH_NET_CAP_DNS | JH_NET_CAP_TCP_CLIENT;
+  TEST_ASSERT_EQUAL_INT(HAL_OK,
+                        jh_network_backend_validate(&backend, required));
+
+  resolver.resolve_start = nullptr;
+  TEST_ASSERT_EQUAL_INT(HAL_ECONFIG,
+                        jh_network_backend_validate(&backend, required));
+  resolver.resolve_start = resolve_start_stub;
+  resolver.resolve_poll = nullptr;
+  TEST_ASSERT_EQUAL_INT(HAL_ECONFIG,
+                        jh_network_backend_validate(&backend, required));
+  resolver.resolve_poll = resolve_poll_stub;
+  resolver.resolve_cancel = nullptr;
+  TEST_ASSERT_EQUAL_INT(HAL_ECONFIG,
+                        jh_network_backend_validate(&backend, required));
+  resolver.resolve_cancel = resolve_cancel_stub;
+
+  tcp.socket_connect_start = nullptr;
+  TEST_ASSERT_EQUAL_INT(HAL_ECONFIG,
+                        jh_network_backend_validate(&backend, required));
+  tcp.socket_connect_start = socket_connect_start_stub;
+  tcp.socket_connect_poll = nullptr;
+  TEST_ASSERT_EQUAL_INT(HAL_ECONFIG,
+                        jh_network_backend_validate(&backend, required));
+}
+
 static void test_handle_generation_rejects_stale_ticket(void) {
   jh_network_handle_slot_t slots[2] = {};
   jh_network_handle_pool_t pool = {};
@@ -123,6 +202,7 @@ int main(void) {
   UNITY_BEGIN();
   RUN_TEST(test_descriptor_rejects_invalid_abi);
   RUN_TEST(test_descriptor_checks_capability_and_operation_table);
+  RUN_TEST(test_descriptor_requires_stepwise_lookup_and_connection);
   RUN_TEST(test_handle_generation_rejects_stale_ticket);
   RUN_TEST(test_handle_kind_rejects_cross_pool_ticket);
   RUN_TEST(test_close_defers_backend_release_until_active_lease_ends);

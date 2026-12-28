@@ -1,5 +1,6 @@
 /* The internal HAL headers can be used from C: every function they declare
- * links from this C translation unit (the headers give them C linkage). The
+ * links from this C translation unit (the headers give them C linkage). So do
+ * the mock controls of the lookup and the TCP connection in steps. The
  * target-only headers are linked from C in their own backend tests
  * (test_esp32_backend_lifecycle, test_stm32_pwm_clock,
  * test_jh_littlefs_lfs_provider). */
@@ -9,6 +10,8 @@
 #include "hal/commands/jh_command_router_internal.h"
 #include "hal/display/hal_display_internal.h"
 #include "hal/i2c/hal_i2c_internal.h"
+#include "hal/impl/.mock/hal_mock.h"
+#include "hal/network/jh_net_nonblocking.h"
 #include "hal/network/tls/BearSSL/jh_bearssl_bsd_io.h"
 #include "hal/network/tls/BearSSL/jh_bearssl_engine.h"
 #include "hal/network/tls/BearSSL/jh_bearssl_hal_tcp_io.h"
@@ -114,6 +117,20 @@ static const volatile c_link_probe_fn_t k_functions[] = {
     C_LINK_PROBE_FN(jh_hal_uart_validate_config_for_target),
     C_LINK_PROBE_FN(jh_hal_uart_create_for_target),
     C_LINK_PROBE_FN(jh_hal_uart_set_pin_for_target),
+#endif
+#ifdef HAL_ENABLE_WIFI
+    C_LINK_PROBE_FN(jh_net_resolve_start),
+    C_LINK_PROBE_FN(jh_net_resolve_poll),
+    C_LINK_PROBE_FN(jh_net_resolve_cancel),
+    C_LINK_PROBE_FN(hal_mock_net_set_resolve_pending_polls),
+    C_LINK_PROBE_FN(hal_mock_net_get_pending_resolve_count),
+    C_LINK_PROBE_FN(hal_mock_net_get_cancelled_resolve_count),
+#endif
+#ifdef HAL_ENABLE_TCP
+    C_LINK_PROBE_FN(jh_tcp_socket_connect_start),
+    C_LINK_PROBE_FN(jh_tcp_socket_connect_poll),
+    C_LINK_PROBE_FN(hal_mock_tcp_set_connect_pending_polls),
+    C_LINK_PROBE_FN(hal_mock_tcp_queue_connect_status),
 #endif
 #ifdef HAL_ENABLE_SPI
     C_LINK_PROBE_FN(jh_hal_spi_transfer16_provider),

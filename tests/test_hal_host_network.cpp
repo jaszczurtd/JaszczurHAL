@@ -3,11 +3,14 @@
 // HTTP and WebSocket servers bound to 127.0.0.1. Real sockets and real time;
 // no other host is contacted.
 #include "hal/core/hal_array.h"
+#include "hal/impl/.mock/hal_mock.h"
 #include "hal/network/hal_net.h"
 #include "hal/network/hal_tcp.h"
 #include "hal/network/hal_udp.h"
 #include "hal/network/hal_wifi.h"
 #include "hal/network/http/hal_http_server.h"
+#include "hal/network/jh_net_nonblocking.h"
+#include "hal/network/jh_network_backend.h"
 #include "hal/network/native_sockets/jh_native_sockets.h"
 #include "hal/network/websocket/hal_websocket.h"
 #include "hal/system/hal_system.h"
@@ -47,6 +50,15 @@ extern char **environ;
 #include <initializer_list>
 #include <stdlib.h>
 #include <unistd.h>
+#endif
+#if defined(JH_TEST_WRAPPED_SYSTEM_CALLS)
+#include "jb/thread.h"
+
+#include <errno.h>
+#include <netdb.h>
+#include <netinet/in.h>
+#include <poll.h>
+#include <sys/socket.h>
 #endif
 
 namespace {
@@ -339,6 +351,11 @@ void test_tcp_round_trip_over_loopback(void) {
   TEST_ASSERT_TRUE(hal_tcp_socket_is_connected(client));
   TEST_ASSERT_TRUE(hal_tcp_socket_is_connected(server));
   TEST_ASSERT_TRUE(hal_tcp_socket_can_send(client));
+  // The connection stays connected for a later poll; an accepted socket made
+  // no attempt of its own and carries data all the same.
+  TEST_ASSERT_EQUAL_INT(HAL_OK, jh_tcp_socket_connect_poll(client));
+  TEST_ASSERT_EQUAL_INT(HAL_EINVAL, jh_tcp_socket_connect_poll(server));
+  TEST_ASSERT_TRUE(hal_tcp_socket_can_send(server));
 
   send_all(client, "ping");
   char buffer[32];
@@ -511,6 +528,35 @@ void test_tcp_connect_to_closed_port_is_refused(void) {
   hal_tcp_socket_close(client);
 }
 
+// The system reports a refused connection once. A readiness check before the
+// poll must not use that report up and leave the poll with a success.
+void test_tcp_connect_in_steps_keeps_a_refusal(void) {
+  const uint16_t port = closed_port();
+  hal_tcp_socket_t client = NULL;
+  TEST_ASSERT_EQUAL_INT(HAL_OK, hal_tcp_socket_open_ex(&client));
+  const hal_net_endpoint_t remote = loopback(port);
+  hal_status_t status = jh_tcp_socket_connect_start(client, &remote);
+  // Windows retries a refused loopback connection for about two seconds.
+  const Clock::time_point start = Clock::now();
+  while (status == HAL_EAGAIN && elapsed_ms(start) < 10000u) {
+    hal_delay_ms(20u);
+    TEST_ASSERT_FALSE(hal_tcp_socket_can_send(client));
+    TEST_ASSERT_FALSE(hal_tcp_socket_can_recv(client));
+    status = jh_tcp_socket_connect_poll(client);
+  }
+  TEST_ASSERT_EQUAL_INT(HAL_EIO, status);
+  // The outcome stays with the socket.
+  TEST_ASSERT_FALSE(hal_tcp_socket_can_send(client));
+  TEST_ASSERT_EQUAL_INT(HAL_EIO, jh_tcp_socket_connect_poll(client));
+  TEST_ASSERT_FALSE(hal_tcp_socket_is_connected(client));
+  hal_tcp_socket_close(client);
+
+  // A socket without an attempt has nothing to poll.
+  TEST_ASSERT_EQUAL_INT(HAL_OK, hal_tcp_socket_open_ex(&client));
+  TEST_ASSERT_EQUAL_INT(HAL_EINVAL, jh_tcp_socket_connect_poll(client));
+  hal_tcp_socket_close(client);
+}
+
 void test_tcp_listener_address_in_use_and_rebind_after_close(void) {
   uint16_t port = 0u;
   hal_tcp_listener_t listener = open_listener(&port);
@@ -630,6 +676,425 @@ void test_resolver_handles_names_literals_and_capacity(void) {
   TEST_ASSERT_EQUAL_INT(HAL_EINVAL, hal_net_resolve_ex("", HAL_NET_AF_UNSPEC,
                                                        results, 8u, &count));
 }
+
+namespace {
+
+// The host backend holds this many lookups that do not wait.
+constexpr size_t kPendingLookups = 4u;
+
+// Poll a started lookup until it ends. HAL_EAGAIN: it outlived kWaitMs and
+// was given up.
+hal_status_t finish_lookup(void *request, hal_net_endpoint_t *results,
+                           size_t capacity, size_t *out_count) {
+  const Clock::time_point start = Clock::now();
+  hal_status_t status =
+      jh_net_resolve_poll(request, results, capacity, out_count);
+  while (status == HAL_EAGAIN && elapsed_ms(start) < kWaitMs) {
+    hal_delay_ms(1u);
+    status = jh_net_resolve_poll(request, results, capacity, out_count);
+  }
+  if (status == HAL_EAGAIN) {
+    jh_net_resolve_cancel(request);
+  }
+  return status;
+}
+
+// Start a lookup, waiting up to kWaitMs for a free place.
+hal_status_t start_lookup_when_free(const char *name, void **out_request) {
+  const Clock::time_point start = Clock::now();
+  size_t count = 0u;
+  hal_status_t status = jh_net_resolve_start(name, HAL_NET_AF_INET, nullptr, 0u,
+                                             &count, out_request);
+  while (status == HAL_EBUSY && elapsed_ms(start) < kWaitMs) {
+    hal_delay_ms(1u);
+    status = jh_net_resolve_start(name, HAL_NET_AF_INET, nullptr, 0u, &count,
+                                  out_request);
+  }
+  return status;
+}
+
+} // namespace
+
+// First of the lookups in steps: their lock does not exist yet.
+void test_resolver_start_without_its_lock_reports_no_memory(void) {
+  size_t count = 0u;
+  void *request = &count;
+  hal_mock_mutex_fail_next_create(true);
+  const hal_status_t status = jh_net_resolve_start(
+      "localhost", HAL_NET_AF_INET, nullptr, 0u, &count, &request);
+  // Clear the fault in case nothing took it.
+  hal_mock_mutex_fail_next_create(false);
+  TEST_ASSERT_EQUAL_INT(HAL_ENOMEM, status);
+  TEST_ASSERT_NULL(request);
+}
+
+// The facade checks the arguments of a poll itself; a caller of the backend
+// reaches its own check, which ends the lookup like every other failure.
+void test_resolver_backend_poll_with_bad_arguments_ends_the_lookup(void) {
+  const jh_network_resolver_ops_t *resolver =
+      jh_network_backend_selected()->resolver;
+  hal_net_endpoint_t results[8] = {};
+  size_t count = 0u;
+  for (size_t attempt = 0u; attempt < kPendingLookups; ++attempt) {
+    void *request = nullptr;
+    hal_status_t status = HAL_EBUSY;
+    const Clock::time_point start = Clock::now();
+    while (status == HAL_EBUSY && elapsed_ms(start) < kWaitMs) {
+      status = resolver->resolve_start("localhost", HAL_NET_AF_INET, results,
+                                       8u, &count, &request);
+    }
+    TEST_ASSERT_EQUAL_INT(HAL_EAGAIN, status);
+    count = 99u;
+    TEST_ASSERT_EQUAL_INT(HAL_EINVAL,
+                          resolver->resolve_poll(request, nullptr, 8u, &count));
+    TEST_ASSERT_EQUAL_UINT(0u, count);
+    TEST_ASSERT_EQUAL_INT(HAL_EINVAL,
+                          resolver->resolve_poll(request, results, 8u, &count));
+  }
+  // No place stayed behind: all of them can be taken again.
+  void *requests[kPendingLookups] = {};
+  for (void *&request : requests) {
+    TEST_ASSERT_EQUAL_INT(HAL_EAGAIN,
+                          start_lookup_when_free("localhost", &request));
+  }
+  for (void *request : requests) {
+    TEST_ASSERT_EQUAL_INT(HAL_OK, finish_lookup(request, results, 8u, &count));
+  }
+}
+
+void test_resolver_steps_give_the_answer_of_the_waiting_lookup(void) {
+  hal_net_endpoint_t waited[8] = {};
+  size_t waited_count = 0u;
+  TEST_ASSERT_EQUAL_INT(HAL_OK, hal_net_resolve_ex("localhost", HAL_NET_AF_INET,
+                                                   waited, 8u, &waited_count));
+
+  // A name never ends in the start: a worker thread asks the system.
+  hal_net_endpoint_t results[8] = {};
+  size_t count = 99u;
+  void *request = nullptr;
+  TEST_ASSERT_EQUAL_INT(HAL_EAGAIN,
+                        jh_net_resolve_start("localhost", HAL_NET_AF_INET,
+                                             results, 8u, &count, &request));
+  TEST_ASSERT_NOT_NULL(request);
+  TEST_ASSERT_EQUAL_UINT(0u, count);
+  TEST_ASSERT_EQUAL_INT(HAL_OK, finish_lookup(request, results, 8u, &count));
+  TEST_ASSERT_EQUAL_UINT(waited_count, count);
+  for (size_t index = 0u; index < count; ++index) {
+    TEST_ASSERT_TRUE(
+        jh_native_sockets_same_address(&waited[index], &results[index]));
+    TEST_ASSERT_EQUAL_UINT16(0u, results[index].port);
+  }
+  // The answer released the request.
+  count = 99u;
+  TEST_ASSERT_EQUAL_INT(HAL_EINVAL,
+                        jh_net_resolve_poll(request, results, 8u, &count));
+  TEST_ASSERT_EQUAL_UINT(0u, count);
+
+  // Too small a result array reports the needed capacity and ends the lookup.
+  TEST_ASSERT_EQUAL_INT(HAL_EAGAIN,
+                        jh_net_resolve_start("localhost", HAL_NET_AF_INET,
+                                             nullptr, 0u, &count, &request));
+  TEST_ASSERT_EQUAL_INT(HAL_EOVERFLOW,
+                        finish_lookup(request, nullptr, 0u, &count));
+  TEST_ASSERT_EQUAL_UINT(waited_count, count);
+  TEST_ASSERT_EQUAL_INT(HAL_EINVAL,
+                        jh_net_resolve_poll(request, nullptr, 0u, &count));
+
+  // An address literal still ends in the start and leaves no request.
+  TEST_ASSERT_EQUAL_INT(HAL_OK,
+                        jh_net_resolve_start("127.0.0.1", HAL_NET_AF_INET,
+                                             results, 8u, &count, &request));
+  TEST_ASSERT_NULL(request);
+  TEST_ASSERT_EQUAL_UINT(1u, count);
+
+  // A name too long for the DNS is unknown without a lookup.
+  char long_name[300];
+  memset(long_name, 'a', sizeof(long_name) - 1u);
+  long_name[sizeof(long_name) - 1u] = '\0';
+  TEST_ASSERT_EQUAL_INT(HAL_ENOENT,
+                        jh_net_resolve_start(long_name, HAL_NET_AF_INET,
+                                             results, 8u, &count, &request));
+  TEST_ASSERT_NULL(request);
+
+  // Something that is not a request.
+  count = 99u;
+  TEST_ASSERT_EQUAL_INT(
+      HAL_EINVAL, jh_net_resolve_poll(&waited_count, results, 8u, &count));
+  TEST_ASSERT_EQUAL_UINT(0u, count);
+  jh_net_resolve_cancel(&waited_count);
+}
+
+void test_resolver_holds_a_bounded_number_of_lookups(void) {
+  void *requests[kPendingLookups] = {};
+  for (void *&request : requests) {
+    TEST_ASSERT_EQUAL_INT(HAL_EAGAIN,
+                          start_lookup_when_free("localhost", &request));
+    TEST_ASSERT_NOT_NULL(request);
+  }
+  // A finished lookup keeps its place until it is polled or given up.
+  size_t count = 0u;
+  void *extra = &count;
+  TEST_ASSERT_EQUAL_INT(HAL_EBUSY,
+                        jh_net_resolve_start("localhost", HAL_NET_AF_INET,
+                                             nullptr, 0u, &count, &extra));
+  TEST_ASSERT_NULL(extra);
+
+  // Long enough for a name from the hosts file; the lookups are then given
+  // up after their answer, which frees the places.
+  hal_delay_ms(300u);
+  for (void *request : requests) {
+    jh_net_resolve_cancel(request);
+  }
+  for (void *&request : requests) {
+    TEST_ASSERT_EQUAL_INT(HAL_EAGAIN,
+                          start_lookup_when_free("localhost", &request));
+  }
+  hal_net_endpoint_t results[8] = {};
+  for (void *request : requests) {
+    TEST_ASSERT_EQUAL_INT(HAL_OK, finish_lookup(request, results, 8u, &count));
+  }
+}
+
+#if defined(JH_TEST_WRAPPED_SYSTEM_CALLS)
+namespace {
+
+// Names the wrapped getaddrinfo() answers itself. The held name answers only
+// once the gate opens, like a system resolver waiting for a DNS server.
+const char kHeldName[] = "held.jaszczurhal-host-test.invalid";
+const char kRetryName[] = "retry.jaszczurhal-host-test.invalid";
+const char kManyName[] = "many.jaszczurhal-host-test.invalid";
+// One address more than a lookup that does not wait holds.
+constexpr size_t kManyAddresses = 17u;
+// A lookup that waits for the held name fails its test after this time
+// instead of hanging.
+constexpr uint32_t kHeldLimitMs = 10000u;
+
+std::atomic<bool> s_resolver_gate_open{true};
+std::atomic<bool> s_thread_start_fails{false};
+// A socket error the system holds for a connection in progress: poll() flags
+// the descriptor and SO_ERROR returns the error once.
+std::atomic<int> s_pending_socket_error{0};
+addrinfo s_many_nodes[kManyAddresses];
+sockaddr_in s_many_addresses[kManyAddresses];
+
+addrinfo *many_addresses(void) {
+  for (size_t index = 0u; index < kManyAddresses; ++index) {
+    s_many_addresses[index] = {};
+    s_many_addresses[index].sin_family = AF_INET;
+    // 192.0.2.1 and up, of the documentation range.
+    s_many_addresses[index].sin_addr.s_addr =
+        htonl(0xC0000201u + static_cast<uint32_t>(index));
+    s_many_nodes[index] = {};
+    s_many_nodes[index].ai_family = AF_INET;
+    s_many_nodes[index].ai_socktype = SOCK_STREAM;
+    s_many_nodes[index].ai_addrlen = sizeof(s_many_addresses[index]);
+    s_many_nodes[index].ai_addr =
+        reinterpret_cast<sockaddr *>(&s_many_addresses[index]);
+    s_many_nodes[index].ai_next =
+        index + 1u < kManyAddresses ? &s_many_nodes[index + 1u] : nullptr;
+  }
+  return s_many_nodes;
+}
+
+} // namespace
+
+extern "C" int __real_getaddrinfo(const char *node, const char *service,
+                                  const addrinfo *hints, addrinfo **result);
+extern "C" void __real_freeaddrinfo(addrinfo *result);
+
+extern "C" int __wrap_getaddrinfo(const char *node, const char *service,
+                                  const addrinfo *hints, addrinfo **result) {
+  if (node != nullptr && strcmp(node, kHeldName) == 0) {
+    const Clock::time_point start = Clock::now();
+    while (!s_resolver_gate_open.load() && elapsed_ms(start) < kHeldLimitMs) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    return EAI_NONAME;
+  }
+  if (node != nullptr && strcmp(node, kRetryName) == 0) {
+    return EAI_AGAIN;
+  }
+  if (node != nullptr && strcmp(node, kManyName) == 0) {
+    *result = many_addresses();
+    return 0;
+  }
+  return __real_getaddrinfo(node, service, hints, result);
+}
+
+extern "C" void __wrap_freeaddrinfo(addrinfo *result) {
+  if (result != s_many_nodes) {
+    __real_freeaddrinfo(result);
+  }
+}
+
+extern "C" hal_status_t
+__real_jb_thread_start(jb_thread_t *thread, jb_thread_fn entry, void *context);
+
+extern "C" hal_status_t
+__wrap_jb_thread_start(jb_thread_t *thread, jb_thread_fn entry, void *context) {
+  return s_thread_start_fails.load()
+             ? HAL_EAGAIN
+             : __real_jb_thread_start(thread, entry, context);
+}
+
+extern "C" int __real_poll(struct pollfd *entries, nfds_t count, int timeout);
+extern "C" int __real_getsockopt(int descriptor, int level, int name,
+                                 void *value, socklen_t *length);
+
+extern "C" int __wrap_poll(struct pollfd *entries, nfds_t count, int timeout) {
+  const int ready = __real_poll(entries, count, timeout);
+  if (s_pending_socket_error.load() == 0 || count != 1u ||
+      (entries[0].events & POLLOUT) == 0) {
+    return ready;
+  }
+  entries[0].revents |= POLLERR;
+  return 1;
+}
+
+extern "C" int __wrap_getsockopt(int descriptor, int level, int name,
+                                 void *value, socklen_t *length) {
+  const int pending = level == SOL_SOCKET && name == SO_ERROR
+                          ? s_pending_socket_error.load()
+                          : 0;
+  if (pending == 0) {
+    return __real_getsockopt(descriptor, level, name, value, length);
+  }
+  s_pending_socket_error = 0;
+  *static_cast<int *>(value) = pending;
+  *length = sizeof(int);
+  return 0;
+}
+
+// The system gave a connection in progress up with its own timeout. That is
+// the outcome of the attempt, not the end of one wait for it.
+void test_tcp_connect_in_steps_keeps_a_timeout_of_the_system(void) {
+  uint16_t port = 0u;
+  hal_tcp_listener_t listener = open_listener(&port);
+  hal_tcp_socket_t client = NULL;
+  TEST_ASSERT_EQUAL_INT(HAL_OK, hal_tcp_socket_open_ex(&client));
+  const hal_net_endpoint_t remote = loopback(port);
+  const hal_status_t started = jh_tcp_socket_connect_start(client, &remote);
+  s_pending_socket_error = ETIMEDOUT;
+  const hal_status_t first = jh_tcp_socket_connect_poll(client);
+  const hal_status_t second = jh_tcp_socket_connect_poll(client);
+  const bool sendable = hal_tcp_socket_can_send(client);
+  s_pending_socket_error = 0;
+
+  TEST_ASSERT_EQUAL_INT(HAL_EAGAIN, started);
+  TEST_ASSERT_EQUAL_INT(HAL_ETIMEOUT, first);
+  TEST_ASSERT_EQUAL_INT(HAL_ETIMEOUT, second);
+  TEST_ASSERT_FALSE(sendable);
+  hal_tcp_socket_close(client);
+  hal_tcp_listener_close(listener);
+}
+
+void test_resolver_start_does_not_wait_for_the_system_resolver(void) {
+  hal_net_endpoint_t results[8] = {};
+  size_t count = 0u;
+  void *request = nullptr;
+  s_resolver_gate_open = false;
+  const Clock::time_point start = Clock::now();
+  const hal_status_t started = jh_net_resolve_start(
+      kHeldName, HAL_NET_AF_INET, results, 8u, &count, &request);
+  const uint32_t start_ms = elapsed_ms(start);
+  const hal_status_t held = jh_net_resolve_poll(request, results, 8u, &count);
+  // Open the gate before any assertion can leave the test.
+  s_resolver_gate_open = true;
+
+  TEST_ASSERT_EQUAL_INT(HAL_EAGAIN, started);
+  TEST_ASSERT_LESS_THAN_UINT32(kWaitMs, start_ms);
+  TEST_ASSERT_EQUAL_INT(HAL_EAGAIN, held);
+  // The resolver answered: it does not know the name.
+  TEST_ASSERT_EQUAL_INT(HAL_ENOENT,
+                        finish_lookup(request, results, 8u, &count));
+  TEST_ASSERT_EQUAL_UINT(0u, count);
+}
+
+void test_resolver_place_of_a_lookup_given_up_returns_with_the_answer(void) {
+  void *requests[kPendingLookups] = {};
+  hal_status_t started[kPendingLookups] = {};
+  size_t count = 0u;
+  void *extra = nullptr;
+  s_resolver_gate_open = false;
+  for (size_t index = 0u; index < kPendingLookups; ++index) {
+    started[index] = jh_net_resolve_start(kHeldName, HAL_NET_AF_INET, nullptr,
+                                          0u, &count, &requests[index]);
+  }
+  for (void *request : requests) {
+    jh_net_resolve_cancel(request);
+  }
+  // getaddrinfo() cannot be interrupted, so the places stay taken while it
+  // runs, and a request given up is no request any more.
+  const hal_status_t while_held = jh_net_resolve_start(
+      kHeldName, HAL_NET_AF_INET, nullptr, 0u, &count, &extra);
+  const hal_status_t given_up =
+      jh_net_resolve_poll(requests[0], nullptr, 0u, &count);
+  s_resolver_gate_open = true;
+
+  for (const hal_status_t status : started) {
+    TEST_ASSERT_EQUAL_INT(HAL_EAGAIN, status);
+  }
+  TEST_ASSERT_EQUAL_INT(HAL_EBUSY, while_held);
+  TEST_ASSERT_NULL(extra);
+  TEST_ASSERT_EQUAL_INT(HAL_EINVAL, given_up);
+  // Every place returns once its thread has the answer.
+  for (void *&request : requests) {
+    TEST_ASSERT_EQUAL_INT(HAL_EAGAIN,
+                          start_lookup_when_free(kHeldName, &request));
+  }
+  for (void *request : requests) {
+    TEST_ASSERT_EQUAL_INT(HAL_ENOENT,
+                          finish_lookup(request, nullptr, 0u, &count));
+  }
+}
+
+void test_resolver_start_without_a_thread_keeps_its_place_free(void) {
+  size_t count = 0u;
+  void *request = &count;
+  s_thread_start_fails = true;
+  const hal_status_t started = jh_net_resolve_start(
+      "localhost", HAL_NET_AF_INET, nullptr, 0u, &count, &request);
+  s_thread_start_fails = false;
+  // HAL_EAGAIN would name a pending lookup, and there is none.
+  TEST_ASSERT_EQUAL_INT(HAL_EBUSY, started);
+  TEST_ASSERT_NULL(request);
+
+  void *requests[kPendingLookups] = {};
+  for (void *&pending : requests) {
+    TEST_ASSERT_EQUAL_INT(HAL_EAGAIN,
+                          start_lookup_when_free("localhost", &pending));
+  }
+  for (void *pending : requests) {
+    TEST_ASSERT_EQUAL_INT(HAL_EOVERFLOW,
+                          finish_lookup(pending, nullptr, 0u, &count));
+  }
+}
+
+void test_resolver_steps_report_a_temporary_failure_and_the_address_limit(
+    void) {
+  hal_net_endpoint_t results[32] = {};
+  size_t count = 0u;
+  void *request = nullptr;
+  // HAL_EAGAIN from a poll means a pending lookup, so a temporary failure of
+  // the resolver ends the lookup with another status.
+  TEST_ASSERT_EQUAL_INT(HAL_EAGAIN,
+                        jh_net_resolve_start(kRetryName, HAL_NET_AF_INET,
+                                             results, 32u, &count, &request));
+  TEST_ASSERT_EQUAL_INT(HAL_EIO, finish_lookup(request, results, 32u, &count));
+
+  // The waiting lookup returns every address; one that does not wait holds
+  // 16 and reports how many the name has.
+  TEST_ASSERT_EQUAL_INT(HAL_OK, hal_net_resolve_ex(kManyName, HAL_NET_AF_INET,
+                                                   results, 32u, &count));
+  TEST_ASSERT_EQUAL_UINT(kManyAddresses, count);
+  TEST_ASSERT_EQUAL_INT(HAL_EAGAIN,
+                        jh_net_resolve_start(kManyName, HAL_NET_AF_INET,
+                                             results, 32u, &count, &request));
+  TEST_ASSERT_EQUAL_INT(HAL_EOVERFLOW,
+                        finish_lookup(request, results, 32u, &count));
+  TEST_ASSERT_EQUAL_UINT(kManyAddresses, count);
+}
+#endif
 
 void test_http_server_answers_on_loopback_address(void) {
   TEST_ASSERT_EQUAL_INT(
@@ -991,12 +1456,27 @@ int main(void) {
 #endif
   RUN_TEST(test_tcp_send_to_a_peer_that_stops_reading_does_not_block);
   RUN_TEST(test_tcp_connect_to_closed_port_is_refused);
+  RUN_TEST(test_tcp_connect_in_steps_keeps_a_refusal);
+#if defined(JH_TEST_WRAPPED_SYSTEM_CALLS)
+  RUN_TEST(test_tcp_connect_in_steps_keeps_a_timeout_of_the_system);
+#endif
   RUN_TEST(test_tcp_listener_address_in_use_and_rebind_after_close);
   RUN_TEST(test_udp_datagram_round_trip_reports_sender);
   RUN_TEST(test_host_ipv4_interfaces);
   RUN_TEST(test_host_ipv4_entry_broadcast_address);
   RUN_TEST(test_same_address_compares_family_bytes_and_scope);
   RUN_TEST(test_resolver_handles_names_literals_and_capacity);
+  RUN_TEST(test_resolver_start_without_its_lock_reports_no_memory);
+  RUN_TEST(test_resolver_steps_give_the_answer_of_the_waiting_lookup);
+  RUN_TEST(test_resolver_backend_poll_with_bad_arguments_ends_the_lookup);
+  RUN_TEST(test_resolver_holds_a_bounded_number_of_lookups);
+#if defined(JH_TEST_WRAPPED_SYSTEM_CALLS)
+  RUN_TEST(test_resolver_start_does_not_wait_for_the_system_resolver);
+  RUN_TEST(test_resolver_place_of_a_lookup_given_up_returns_with_the_answer);
+  RUN_TEST(test_resolver_start_without_a_thread_keeps_its_place_free);
+  RUN_TEST(
+      test_resolver_steps_report_a_temporary_failure_and_the_address_limit);
+#endif
   RUN_TEST(test_http_server_answers_on_loopback_address);
   RUN_TEST(test_websocket_broadcast_reaches_loopback_client);
   RUN_TEST(test_websocket_server_drops_a_client_whose_tcp_closes);

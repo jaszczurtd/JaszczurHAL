@@ -7,6 +7,20 @@ static bool has_all(jh_network_capabilities_t value,
   return (value & required) == required;
 }
 
+static bool resolver_is_complete(const jh_network_resolver_ops_t *resolver) {
+  return resolver != nullptr && resolver->resolve != nullptr &&
+         resolver->resolve_start != nullptr &&
+         resolver->resolve_poll != nullptr &&
+         resolver->resolve_cancel != nullptr;
+}
+
+static bool tcp_client_is_complete(const jh_network_tcp_ops_t *tcp) {
+  return tcp->socket_open != nullptr && tcp->socket_connect != nullptr &&
+         tcp->socket_connect_start != nullptr &&
+         tcp->socket_connect_poll != nullptr && tcp->socket_send != nullptr &&
+         tcp->socket_recv != nullptr && tcp->socket_close != nullptr;
+}
+
 hal_status_t
 jh_network_backend_validate(const jh_network_backend_descriptor_t *backend,
                             jh_network_capabilities_t required_capabilities) {
@@ -32,7 +46,7 @@ jh_network_backend_validate(const jh_network_backend_descriptor_t *backend,
     return HAL_ECONFIG;
   }
   if (has_all(required_capabilities, JH_NET_CAP_DNS) &&
-      (backend->resolver == nullptr || backend->resolver->resolve == nullptr)) {
+      !resolver_is_complete(backend->resolver)) {
     return HAL_ECONFIG;
   }
   if ((required_capabilities &
@@ -41,11 +55,7 @@ jh_network_backend_validate(const jh_network_backend_descriptor_t *backend,
     return HAL_ECONFIG;
   }
   if (has_all(required_capabilities, JH_NET_CAP_TCP_CLIENT) &&
-      (backend->tcp->socket_open == nullptr ||
-       backend->tcp->socket_connect == nullptr ||
-       backend->tcp->socket_send == nullptr ||
-       backend->tcp->socket_recv == nullptr ||
-       backend->tcp->socket_close == nullptr)) {
+      !tcp_client_is_complete(backend->tcp)) {
     return HAL_ECONFIG;
   }
   if (has_all(required_capabilities, JH_NET_CAP_TCP_LISTENER) &&
