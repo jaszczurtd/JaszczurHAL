@@ -7,7 +7,9 @@ the shared `IO_IRQ_BANK0` dispatch has to get right.
 
 The probe needs no wiring and never drives a pad: edges come from switching a
 pin's internal pull between down and up, so it is safe on a board whose
-external circuitry is unknown. It uses GP2, GP3, GP4 and GP5.
+external circuitry is unknown. While a pin is pulled down, its input buffer is
+off: a pulled-down input of RP2350 A2 would stay high (erratum RP2350-E9).
+The probe uses GP2, GP3, GP4 and GP5.
 
 `device_tree.json` describes the hardware of every assembly: `pico` for Pico,
 `pico2-arm` and `pico2-riscv` for Pico 2, `picow` for Pico W and `pico2w` for

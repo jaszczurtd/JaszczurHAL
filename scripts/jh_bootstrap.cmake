@@ -20,7 +20,8 @@ cmake_minimum_required(VERSION 3.22)
 # The key covers every input of the tool build: the tools/jh sources, the
 # CMake modules and pins they read, this script, the verified revisions of
 # jhbase, utf8proc, PCRE2 and BearSSL, the host variant, the compiler, the
-# generator, the build type and the CMake version. A published executable is
+# generator, the build type, the CMake version and, on Linux, the libdbus
+# pkg-config offers. A published executable is
 # reused only when its manifest records the same key and its SHA-256 still
 # matches.
 # Nothing is selected through PATH, version numbers or timestamps.
@@ -737,6 +738,8 @@ endif()
 set(platform "")
 set(compiler_c "")
 set(compiler_cxx "")
+set(with_bluez OFF)
+set(dbus_version "")
 set(exe_name jh)
 if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux" AND JH_VERIFY_ONLY)
   set(os linux)
@@ -774,6 +777,16 @@ elseif(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux")
   endif()
   set(variant "linux-${triple}")
   set(compiler_identity "${compiler_cxx} ${compiler_version} ${triple}")
+  # The tool reaches BlueZ only when it is built with libdbus. The search is
+  # the one of tools/jh/CMakeLists.txt, and the build follows its result.
+  find_package(PkgConfig QUIET)
+  if(PkgConfig_FOUND)
+    pkg_check_modules(JH_DBUS QUIET dbus-1)
+    if(JH_DBUS_FOUND)
+      set(with_bluez ON)
+      set(dbus_version "${JH_DBUS_VERSION}")
+    endif()
+  endif()
   if(JH_GENERATOR STREQUAL "")
     find_program(found_ninja NAMES ninja NO_CACHE)
     if(found_ninja)
@@ -980,6 +993,7 @@ endforeach()
 set(host_text "os=${os}\nvariant=${variant}\ncompiler=${compiler_identity}\n")
 string(APPEND host_text "generator=${JH_GENERATOR}\nplatform=${platform}\n")
 string(APPEND host_text "buildType=${JH_BUILD_TYPE}\ncmake=${CMAKE_VERSION}\n")
+string(APPEND host_text "bluez=${with_bluez}\ndbus=${dbus_version}\n")
 set(deps_text "jhbase ${jhbase_key}\nutf8proc ${utf8proc_ref}\npcre2 ${pcre2_ref}\nbearssl ${bearssl_ref}\n${installer_pins}")
 string(SHA256 source_key "${deps_text}${inputs}")
 if(NOT DEFINED linux_abi)
@@ -1081,7 +1095,7 @@ if(NOT reusable)
   file(WRITE "${marker}" "${key}\n")
   set(configure_arguments -S "${JH_ROOT}/tools/jh" -B "${work}" -G "${JH_GENERATOR}"
     "-DCMAKE_BUILD_TYPE=${JH_BUILD_TYPE}" "-DJH_WITH_INSTALLER=${JH_WITH_INSTALLER}"
-    -DBUILD_TESTING=OFF)
+    "-DJH_WITH_BLUEZ=${with_bluez}" -DBUILD_TESTING=OFF)
   if(NOT platform STREQUAL "")
     list(APPEND configure_arguments -A "${platform}")
   endif()

@@ -178,7 +178,8 @@ foreach(_sdk_contract IN ITEMS
         "hardware_flash"
         "pico_multicore"
         "tinyusb_device"
-        "pico_add_extra_outputs")
+        "jh_rp_add_extra_outputs(\"\${BOOT_TARGET}\" 0)"
+        "jh_rp_add_extra_outputs(\"\${TARGET_NAME}\" \"\${_jh_rp_program_offset}\")")
     string(FIND "${_native_text}" "${_sdk_contract}" _sdk_at)
     if(_sdk_at EQUAL -1)
         message(FATAL_ERROR
@@ -416,9 +417,9 @@ foreach(_ota_target_contract IN ITEMS
 endforeach()
 
 foreach(_unsupported_picotool_contract IN ITEMS
-        "PICOTOOL_EXTRA_UF2_ARGS"
+        "--family"
         "--platform")
-    string(FIND "${_native_common_text}" "${_unsupported_picotool_contract}"
+    string(FIND "${_native_common_text}\n${_sdk_support_text}" "${_unsupported_picotool_contract}"
         _unsupported_picotool_at)
     if(NOT _unsupported_picotool_at EQUAL -1)
         message(FATAL_ERROR
@@ -428,6 +429,7 @@ foreach(_unsupported_picotool_contract IN ITEMS
 endforeach()
 
 foreach(_managed_picotool_contract IN ITEMS
+        "pico_add_extra_outputs(\"\${TARGET_NAME}\")"
         "JH_ROOT}/.build/tools/picotool/"
         "CMAKE_HOST_WIN32"
         "JH_PICOTOOL_EXECUTABLE")

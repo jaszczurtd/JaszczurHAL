@@ -4,8 +4,8 @@
 authenticated application stream on Raspberry Pi Pico W, Pico 2 W, RP2040
 Pico with RM2/PIM730, and STM32G474 Nucleo with PIM730/RM2. The firmware
 advertises as `JH Stream HW`, requires a fixed test-only 256-bit secret, and
-echoes authenticated payloads. `verify.py` acts as a Linux Central through
-BlueZ.
+echoes authenticated payloads. `jh fixture verify bluetooth_stream` acts as a
+Linux Central through BlueZ.
 
 ## Build matrix
 
@@ -114,7 +114,7 @@ uploaded image. The verifier takes the assembly names and their targets from
 `device_tree.json`:
 
 ```bash
-python3 tests/hardware/bluetooth_stream/verify.py \
+scripts/jh fixture verify bluetooth_stream --root . \
   --address XX:XX:XX:XX:XX:XX \
   --assembly picow \
   --runtime baremetal
@@ -141,7 +141,7 @@ The principal workload parameters are explicit and enforce acceptance
 minimums:
 
 ```bash
-python3 tests/hardware/bluetooth_stream/verify.py \
+scripts/jh fixture verify bluetooth_stream --root . \
   --address XX:XX:XX:XX:XX:XX \
   --assembly picow \
   --runtime baremetal \
@@ -149,7 +149,7 @@ python3 tests/hardware/bluetooth_stream/verify.py \
   --stream-seconds 300 \
   --stream-rate 10 \
   --saturation-frames 12 \
-  --saturation-hold 5
+  --saturation-hold-ms 5000
 ```
 
 `--reconnects` cannot be lower than 50, `--stream-seconds` cannot be lower than
@@ -158,8 +158,10 @@ observed authenticated-message rate is below 90% of `--stream-rate`. Increase
 the stream duration for an overnight soak. Use runtime `baremetal` for the
 base image and `freertos` for the `FREERTOS` variant. The verifier
 explicitly selects LE discovery, so a stale BlueZ alias does not affect
-address-based selection. It requires the system Python packages for D-Bus and
-GLib plus the `cryptography` package.
+address-based selection. Without `--address` it takes the device whose alias
+is `--name`, `JH Stream HW` by default. It reaches BlueZ over D-Bus, so `jh`
+must be built with the libdbus-1 development files (`libdbus-1-dev`), which
+`runmefirst.sh` installs.
 
 ## Verification scope
 
@@ -208,17 +210,19 @@ verifier compares the response with the selected assembly, its target and
 bare-metal response is `J5I1|rp2040|picow|baremetal`, and the Nucleo with
 PIM730 answers `J5I1|stm32g474|nucleo-pim730|baremetal`.
 
-A passing physical run ends with `JHBL5 HOST PASS`. The device log uses the
+A passing run prints `bluetooth_stream: pass` with its values and ends with
+exit code 0. A failed check ends with 1, and a run that cannot reach BlueZ or
+the device ends with 3. Progress goes to stderr. The device log uses the
 `JHBL5` prefix and records negotiated MTU, counters, authentication failures,
 replay rejections, lifecycle failures, restarts, and bounded queue loss.
 
 The final security phase intentionally enters the authentication backoff
 window, sends rejected HELLO probes at least once per second throughout the
 configured 30-second window, and proves a fresh authenticated recovery only
-after its deadline before printing `JHBL5 HOST PASS`. A passing run therefore
+after its deadline before it passes. A passing run therefore
 leaves the fixture ready for another gate without a reload.
 
-The embedded secret and its copy in `verify.py` are public test material. They
+The embedded secret and its copy in the verifier are public test material. They
 must never be reused by a product. A product needs a unique random per-device
 secret delivered out of band and stored through its provisioning flow.
 
@@ -250,11 +254,11 @@ the two explicit addresses. `--assembly` names an assembly of
 board of that assembly in the example's ready event:
 
 ```bash
-python3 tests/hardware/bluetooth_stream/verify_commands.py \
+scripts/jh fixture verify bluetooth_stream_commands --root . \
   --address XX:XX:XX:XX:XX:XX \
   --assembly picow --runtime baremetal
 
-python3 tests/hardware/bluetooth_stream/verify_commands.py \
+scripts/jh fixture verify bluetooth_stream_commands --root . \
   --address YY:YY:YY:YY:YY:YY \
   --assembly picow --runtime freertos
 ```

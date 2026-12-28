@@ -322,7 +322,8 @@ The key of a build covers the `tools/jh` sources and the files outside
 `tools/jh` that `scripts/jh_tool_inputs.cmake` lists (the CMake modules and
 pin files they read, the bootstrap scripts and the HAL SHA-256 core), the verified revisions of
 jhbase, utf8proc, PCRE2 and BearSSL, the host variant, the compiler, the
-generator, the build type and the CMake version. The result lives in
+generator, the build type, the CMake version and, on Linux, the libdbus
+pkg-config offers. The result lives in
 `.build/host-tools/<variant>/<key>/bin` with a `manifest.json` that records
 those inputs and the SHA-256 of the executable; it is reused only when the
 manifest names the same key and the file still matches, never through PATH,
@@ -1115,9 +1116,13 @@ container with the project password. Packaging accepts application BIN
 files up to 32 MiB.
 
 `jh artifact check-uf2-range` checks that the linked image starts at its
-flash region origin and fits within the region. `jh artifact merge-uf2`
-then combines the bootloader and application, rejects conflicting pages
-and numbers the merged blocks in address order. Each UF2 file can be up to
+flash region origin and fits within the region. The check includes the
+RP2350-E10 page because the A2 ROM erases its sector. `jh artifact merge-uf2`
+then combines the bootloader and application, which must share one UF2
+family, rejects conflicting pages and numbers the merged blocks in address
+order. If either input has an E10 block, the output starts with one such
+block in the first firmware sector, numbered separately as 0 of 2. Both
+images keep their first data page. Each UF2 file can be up to
 128 MiB. Build artifacts live below the resolved `.build/` directory.
 See [Native OTA Workflow](../../en/OTAWorkflow.md).
 

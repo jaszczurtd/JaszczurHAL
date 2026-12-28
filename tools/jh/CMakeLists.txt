@@ -171,7 +171,28 @@ add_library(jh_verify STATIC verify/jh_verify.c verify/jh_verify_session.c
   verify/jh_verify_ota_exchange.c verify/jh_verify_rp_ota.c
   verify/jh_verify_esp32s3_ota.c verify/jh_test_certificate.c
   verify/jh_net_peers.c verify/jh_net_probes.c
-  verify/jh_verify_esp32s3_network.c)
+  verify/jh_verify_esp32s3_network.c verify/jh_ble_stream.c
+  verify/jh_verify_bluetooth_stream.c
+  verify/jh_verify_bluetooth_stream_commands.c)
+# The Stream fixtures reach BlueZ over D-Bus. libdbus is optional: without its
+# development files jh builds and the fixtures say what is missing.
+option(JH_WITH_BLUEZ "Reach BlueZ with libdbus when its development files are there" ON)
+set(JH_BLUEZ OFF)
+if(JH_WITH_BLUEZ AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  find_package(PkgConfig QUIET)
+  if(PkgConfig_FOUND)
+    pkg_check_modules(JH_DBUS QUIET IMPORTED_TARGET dbus-1)
+    if(JH_DBUS_FOUND)
+      set(JH_BLUEZ ON)
+    endif()
+  endif()
+endif()
+if(JH_BLUEZ)
+  target_sources(jh_verify PRIVATE verify/jh_bluez.c)
+  target_link_libraries(jh_verify PRIVATE PkgConfig::JH_DBUS)
+else()
+  target_sources(jh_verify PRIVATE verify/jh_bluez_none.c)
+endif()
 target_include_directories(jh_verify PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/verify")
 target_include_directories(jh_verify PRIVATE "${_jh_hal_source_root}")
 target_link_libraries(jh_verify PUBLIC jh_core jb::host
@@ -216,7 +237,7 @@ add_executable(jh src/main.c src/jh_cli_result.c src/jh_cli_json.c
   src/jh_host_tools.c src/jh_cli_extensions.c src/jh_cli_image.c
   src/jh_cli_firewall.c src/jh_firewall_linux.c src/jh_firewall_windows.c
   src/jh_cli_windows_inventory.c src/jh_cli_fixture.c src/jh_cli_fixture_ota.c
-  src/jh_cli_fixture_network.c)
+  src/jh_cli_fixture_network.c src/jh_cli_fixture_ble.c)
 set_source_files_properties(src/jh_cli_image.c PROPERTIES
   COMPILE_DEFINITIONS HAL_ENABLE_CRYPTO
   INCLUDE_DIRECTORIES "${_jh_hal_source_root}")
@@ -296,7 +317,27 @@ if(BUILD_TESTING)
   target_link_libraries(jh_verify_test PRIVATE jh_verify jh_device jh_test_support)
   jh_tool_target(jh_verify_test)
   add_test(NAME jh_verify COMMAND jh_verify_test)
-  set_tests_properties(jh_verify PROPERTIES LABELS memcheck TIMEOUT 60)
+  # The peripheral the Stream verifiers are tested against.
+  add_library(jh_ble_device STATIC tests/ble_device.c)
+  target_include_directories(jh_ble_device PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/tests"
+    PRIVATE "${_jh_hal_source_root}")
+  target_link_libraries(jh_ble_device PUBLIC jh_verify jh_bearssl jh_test_support)
+  jh_tool_target(jh_ble_device)
+  add_executable(jh_verify_ble_test tests/test_verify_ble.c)
+  target_link_libraries(jh_verify_ble_test PRIVATE jh_ble_device)
+  jh_tool_target(jh_verify_ble_test)
+  add_test(NAME jh_verify_ble COMMAND jh_verify_ble_test)
+  set_tests_properties(jh_verify jh_verify_ble PROPERTIES LABELS memcheck TIMEOUT 60)
+  # The BlueZ link against a peer with the D-Bus interfaces of bluetoothd.
+  if(JH_BLUEZ)
+    add_executable(jh_bluez_test tests/test_bluez.c)
+    target_link_libraries(jh_bluez_test PRIVATE jh_ble_device PkgConfig::JH_DBUS)
+    target_link_options(jh_bluez_test PRIVATE
+      "LINKER:--wrap=dbus_connection_send_with_reply_and_block")
+    jh_tool_target(jh_bluez_test)
+    add_test(NAME jh_bluez COMMAND jh_bluez_test)
+    set_tests_properties(jh_bluez PROPERTIES LABELS memcheck TIMEOUT 60)
+  endif()
   # The servers, certificates and probes of the network fixture over the
   # sockets of the host, with HAL's own TLS client, servers and net console.
   add_executable(jh_verify_network_test tests/test_verify_network.c
@@ -461,7 +502,10 @@ if(BUILD_TESTING)
     jh_config_test jh_c_layer_test jh_clocks_test jh_cli_failures_test jh_hardware_test
     jh_library_test jh_ota_discovery_test jh_ota_upload_test jh_rp_artifacts_test jh_serial_test
     jh_monitor_test jh_monitor_core_test jh_bootsel_test jh_bootsel_platform_test
-    jh_verify_test jh_verify_network_test)
+    jh_verify_test jh_verify_network_test jh_verify_ble_test)
+  if(JH_BLUEZ)
+    jh_limit_test_memory(jh_bluez_test)
+  endif()
   set_tests_properties(jh_schema jh_schema_compat jh_device_defaults jh_settings
     jh_settings_compat jh_config jh_c_layer jh_cli_failures jh_library_api PROPERTIES TIMEOUT 120)
   # jh_clocks under Valgrind in the gate took 117.7 s of the former 120 s.

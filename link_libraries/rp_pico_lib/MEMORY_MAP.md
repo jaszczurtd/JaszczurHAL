@@ -35,6 +35,11 @@ start at the region origin and stay inside the region, otherwise the build
 fails. Pico SDK still receives the physical board flash size for flash address
 and range validation.
 
+On RP2350 A2, the ROM writes picotool's RP2350-E10 workaround page even
+though it carries the RP2-ignore tag. The build points it at the image origin
+so the ROM erases a firmware sector and leaves the EEPROM/KV tail intact.
+The range check includes this page but checks the firmware origin separately.
+
 ## OTA firmware layout
 
 `HAL_ENABLE_OTA` reserves a 16 KiB copy-to-RAM boot applier, two equal firmware
@@ -60,8 +65,9 @@ sector-aligned space equally between program and staging, then exports:
 
 The application is linked directly into the program slot. The boot applier is
 linked separately into the boot region and copied to SRAM before it mutates
-flash. Both images get the same UF2 range check before they are merged. The
-phase journal and redundant state sectors support interrupted-swap recovery,
+flash. Both images get the same UF2 range check before they are merged.
+The merged UF2 keeps a single E10 block at the boot origin when present.
+The phase journal and redundant state sectors support interrupted-swap recovery,
 trial confirmation, and rollback.
 
 Exact offsets depend on the selected board flash size and enabled storage

@@ -6,7 +6,7 @@
 #include <string.h>
 
 static const char *artifact;
-static unsigned char image[3 * 512];
+static unsigned char image[4 * 512];
 
 static void make_block(unsigned char *block, uint32_t flags, uint32_t family,
                        uint32_t number, uint32_t declared) {
@@ -50,6 +50,39 @@ static void validate(size_t size, const char *error) {
   jh_failure_destroy(&failure);
 }
 
+static void make_e10(unsigned char *block) {
+  make_block(block, 0xa000, 0xe48bff57, 0, 2);
+  memset(block + 32, 0xef, 256);
+  jh_store_le32(block + 288, 0x9957e304);
+}
+
+static void family_order(void) {
+  make_block(image, 0x2000, 0xe48bff57, 0, 2);
+  make_block(image + 512, 0x2000, 0xe48bff59, 0, 2);
+  make_block(image + 1024, 0x2000, 0xe48bff57, 1, 2);
+  make_block(image + 1536, 0x2000, 0xe48bff59, 1, 2);
+  validate(sizeof image, "contains 1 before the family changes");
+
+  make_block(image + 512, 0x2000, 0xe48bff57, 1, 2);
+  make_block(image + 1024, 0x2000, 0xe48bff59, 0, 2);
+  validate(sizeof image, NULL);
+
+  /* The universal Pico examples defer the last RP2040 block until the end. */
+  make_block(image, 0x2000, 0xe48bff56, 0, 2);
+  make_e10(image + 512);
+  make_block(image + 1024, 0x2000, 0xe48bff59, 0, 1);
+  make_block(image + 1536, 0x2000, 0xe48bff56, 1, 2);
+  validate(sizeof image, NULL);
+
+  make_block(image, 0x2000, 0xe48bff59, 0, 2);
+  make_block(image + 1024, 0x2000, 0xe48bff59, 1, 2);
+  validate(1536, "RP2350-E10 must precede the RP2350 image");
+
+  make_e10(image);
+  make_block(image + 1024, 0x2000, 0xe48bff59, 0, 1);
+  validate(1536, "multiple RP2350-E10 blocks");
+}
+
 static void images(void) {
   validate(0, "artifact is empty");
   make_block(image, 0, 0, 1, 2);
@@ -76,11 +109,11 @@ static void images(void) {
   make_block(image, 0x2000, UINT32_MAX, 0, 1);
   make_block(image + 512, 0, UINT32_MAX, 0, 1);
   validate(1024, NULL); /* Two independent numbering spaces. */
+  /* The ROM ends a transfer where the family changes, so one numbering over
+   * two families never completes. */
   make_block(image, 0x2000, 0xe48bff56, 1, 2);
   make_block(image + 512, 0x2000, 0xe48bff59, 0, 2);
-  validate(1024, NULL);
-  jh_store_le32(image + 20, 0);
-  validate(1024, "merged UF2 duplicates global sequence number 0");
+  validate(1024, "declares 2 blocks but contains 1");
   /* The ROM skips NOT_MAIN_FLASH blocks: one of them programs nothing. */
   make_block(image, 0x2001, 0xe48bff56, 0, 1);
   validate(512, "no programmable UF2 blocks");
@@ -96,15 +129,19 @@ static void images(void) {
   validate(1024, NULL); /* A numbered container plus a real flash block. */
   make_block(image, 0xa000, 0xe48bff59, 0, 1);
   jh_store_le32(image + 288, 0x9957e304);
-  validate(512, "no programmable UF2 blocks");
-  make_block(image, 0xa000, 0xe48bff57, 0, 2);
-  memset(image + 32, 0xef, 256);
-  jh_store_le32(image + 288, 0x9957e304);
+  validate(512, "unsupported RP2-ignore block");
+  make_e10(image);
   validate(512, "no programmable UF2 blocks");
   make_block(image + 512, 0x2000, 0xe48bff59, 0, 1);
   validate(1024, NULL);
+  /* Numbered with the image, it leaves an RP2350 in BOOTSEL after the copy. */
+  jh_store_le32(image + 20, 1);
+  jh_store_le32(image + 512 + 24, 2);
+  validate(1024, "numbers the RP2350-E10 block with the image");
+  jh_store_le32(image + 20, 0);
+  jh_store_le32(image + 512 + 24, 1);
   image[287] = 0;
-  validate(1024, "declares 2 blocks but contains 1");
+  validate(1024, "unsupported RP2-ignore block");
 }
 
 static void inventory_order(void) {
@@ -356,6 +393,8 @@ static void upload(int devices, const char *selected, const char *port,
 }
 
 static void transfers(void) {
+  make_block(image, 0x2000, 0xe48bff59, 0, 2);
+  (void)save(512);
   upload(NEW, NULL, "COM8", NULL, 6, "declares", false);
   (void)expect(scans == 0 && touches == 0 && copies == 0,
                "validate before all device operations");
@@ -501,6 +540,12 @@ static void transfers_by_family(void) {
   make_block(image + 512, 0xa000, 0xe48bff59, 0, 1);
   jh_store_le32(image + 512 + 288, 0x9957e304);
   if (save(1024)) {
+    upload(NEW, NULL, "COM8", NULL, 6, "unsupported RP2-ignore block", false);
+    expect(scans == 0 && touches == 0 && copies == 0,
+           "unsupported RP2-ignore blocks are rejected before the reset");
+  }
+  make_e10(image + 512);
+  if (save(1024)) {
     upload(NEW, NULL, NULL, NULL, 4, "no programmable RP2350 blocks", false);
     expect(copies == 0, "an ignored block does not match the volume's chip");
   }
@@ -580,6 +625,7 @@ int main(int argc, char **argv) {
              "create artifact path")) {
     artifact = jb_string_data(&path);
     images();
+    family_order();
     transfers();
     transfers_by_family();
     touch();

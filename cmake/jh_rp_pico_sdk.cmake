@@ -424,7 +424,7 @@ function(jh_add_rp_ota_boot_target BOOT_TARGET ARTIFACT_TOOL)
     jh_rp_set_flash_region("${BOOT_TARGET}" 0 "${_jh_rp_ota_boot_size}")
     pico_enable_stdio_uart("${BOOT_TARGET}" 0)
     pico_enable_stdio_usb("${BOOT_TARGET}" 0)
-    pico_add_extra_outputs("${BOOT_TARGET}")
+    jh_rp_add_extra_outputs("${BOOT_TARGET}" 0)
     jh_rp_check_flash_range("${BOOT_TARGET}" 0 "${_jh_rp_ota_boot_size}"
         "${ARTIFACT_TOOL}")
 endfunction()
@@ -510,7 +510,7 @@ function(jh_add_rp_pico_firmware TARGET_NAME)
     pico_enable_stdio_usb("${TARGET_NAME}" 0)
     # The Pico SDK derives the UF2 family from PICO_PLATFORM. The linked ELF
     # already carries the offset OTA application's absolute flash addresses.
-    pico_add_extra_outputs("${TARGET_NAME}")
+    jh_rp_add_extra_outputs("${TARGET_NAME}" "${_jh_rp_program_offset}")
     if(_jh_rp_reserved_flash)
         jh_project_config_tool(_jh_artifact_tool "${JH_ROOT}"
             "${CMAKE_CURRENT_BINARY_DIR}")

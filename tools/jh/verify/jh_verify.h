@@ -4,6 +4,7 @@
  * Host verifiers of the tests/hardware fixtures, run by jh fixture verify.
  * Each fixture names the options it accepts and checks what its firmware
  * reports over the session. C11. */
+#include "jh_ble_link.h"
 #include "jh_verify_match.h"
 #include "jh_verify_session.h"
 #include <jb/json.h>
@@ -48,7 +49,12 @@ typedef enum {
   /** --image-a and --image-b, the ESP-IDF builds of an OTA fixture. */
   JH_VERIFY_OPT_IMAGES = 1u << 25,
   /** --soak-seconds, of a fixture whose host side serves the device. */
-  JH_VERIFY_OPT_SOAK = 1u << 26
+  JH_VERIFY_OPT_SOAK = 1u << 26,
+  /** --address, --name and --reconnects of a fixture with run_link. */
+  JH_VERIFY_OPT_BLE = 1u << 27,
+  /** --burst, --stream-seconds, --stream-rate, --saturation-frames and
+   * --saturation-hold-ms, the load of the Stream fixture. */
+  JH_VERIFY_OPT_BLE_LOAD = 1u << 28
 } jh_verify_option_t;
 
 /** The options of a fixture with run_pair: both ports or both logs. */
@@ -70,6 +76,8 @@ typedef enum {
 #define JH_VERIFY_FACT_LIMIT 4u
 /** Largest --size: the payload is held in memory. */
 #define JH_VERIFY_SIZE_MAX 268435456u
+/** Largest --saturation-frames. */
+#define JH_VERIFY_BLE_FRAMES_MAX 1024u
 
 /** A connected signal of a device-tree node, as "<node>.<signal>". */
 typedef struct {
@@ -126,6 +134,8 @@ typedef struct {
   const jh_verify_ota_options_t *ota;
   /** What the network fixture reads, jh_verify_network.h; NULL otherwise. */
   const jh_verify_network_options_t *network;
+  /** What a fixture with run_link reads, jh_ble_link.h; NULL otherwise. */
+  const struct jh_verify_ble_options *ble;
   /** NULL, or shows text, without a line end, to the person at the device: what
    * to do next and how a long run goes. */
   void (*prompt)(const char *text);
@@ -229,6 +239,16 @@ typedef struct {
    * replay. Statuses as for run, and HAL_ENOENT when both captures hold no
    * report. */
   hal_status_t (*run_pair)(const jh_verify_pair_t *pair,
+                           const jh_verify_options_t *options,
+                           jh_verify_result_t *result);
+  /** NULL, or the directory below --root with the device_tree.json of the
+   * firmware, for one that is not tests/hardware/<name>. */
+  const char *project;
+  /** The defaults of --name, --reconnects and the load options. */
+  struct jh_verify_ble_options ble;
+  /** NULL, or the check of a fixture the host reaches as a BLE central, in
+   * place of run. Statuses as for run. */
+  hal_status_t (*run_link)(const jh_ble_link_t *link,
                            const jh_verify_options_t *options,
                            jh_verify_result_t *result);
 } jh_verify_fixture_t;
@@ -581,6 +601,8 @@ void jh_verify_out_of_range(jb_vector_t *problems, hal_status_t *status,
 int jh_verify_compare_int64(const void *left, const void *right, void *context);
 
 extern const jh_verify_fixture_t jh_verify_bluetooth_gamepad;
+extern const jh_verify_fixture_t jh_verify_bluetooth_stream;
+extern const jh_verify_fixture_t jh_verify_bluetooth_stream_commands;
 extern const jh_verify_fixture_t jh_verify_esp32s3_adc_scan;
 extern const jh_verify_fixture_t jh_verify_esp32s3_phase1;
 extern const jh_verify_fixture_t jh_verify_esp32s3_phase2;

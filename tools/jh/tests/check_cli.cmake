@@ -62,7 +62,7 @@ endforeach()
 # fixture verify checks its fixture and options before it opens the port.
 invoke(2 fixture verify --json)
 status(HAL_EINVAL)
-contains("${stdout}" "fixtures: esp32s3_adc_scan, esp32s3_phase1, esp32s3_phase2, rp_flash_transaction, rp_freertos_smp, rp_gpio_irq_context, rp_kv_power_loss, rp_storage, rp_usb_cdc_echo, rp_usb_multicore, stm32_fdcan_canhat, stm32_storage_scan, stm32_uart, lora_sx1262_pair, lora_sx1262_commands, bluetooth_gamepad, rp_ota, esp32s3_ota, esp32s3_network"
+contains("${stdout}" "fixtures: esp32s3_adc_scan, esp32s3_phase1, esp32s3_phase2, rp_flash_transaction, rp_freertos_smp, rp_gpio_irq_context, rp_kv_power_loss, rp_storage, rp_usb_cdc_echo, rp_usb_multicore, stm32_fdcan_canhat, stm32_storage_scan, stm32_uart, lora_sx1262_pair, lora_sx1262_commands, bluetooth_gamepad, bluetooth_stream, bluetooth_stream_commands, rp_ota, esp32s3_ota, esp32s3_network"
   "fixture list of a missing name")
 invoke(2 fixture verify rp_kv_power_loss --port "${JH_WORK}/no port" --json)
 status(HAL_EINVAL)
@@ -106,6 +106,38 @@ contains("${stdout}" "cannot open serial port" "zero DTR window and pause")
 invoke(2 fixture verify rp_freertos_smp --port "${JH_WORK}/no port" --identity)
 contains("${stderr}" "--identity does not apply to fixture rp_freertos_smp"
   "identity check of another fixture")
+# The Stream fixtures take no port: the host reaches them through BlueZ. Their
+# options are checked before the bus is opened.
+set(ble_fixture fixture verify bluetooth_stream --root "${JH_WORK}" --assembly picow
+  --runtime baremetal)
+invoke(2 fixture verify bluetooth_stream --assembly picow --runtime baremetal)
+contains("${stderr}" "fixture bluetooth_stream requires --root" "checkout of a Stream fixture")
+invoke(2 ${ble_fixture} --port "${JH_WORK}/no port")
+contains("${stderr}" "--port does not apply to fixture bluetooth_stream" "port of a Stream fixture")
+invoke(2 ${ble_fixture} --address 2C:CF:67:BB:3E)
+contains("${stderr}" "--address requires six bytes as AA:BB:CC:DD:EE:FF" "short BLE address")
+invoke(2 ${ble_fixture} --reconnects 49)
+contains("${stderr}" "--reconnects must be at least 50" "too few reconnects")
+invoke(2 ${ble_fixture} --stream-rate 101)
+contains("${stderr}" "--stream-rate must be between 10 and 100" "stream rate past its limit")
+# The rate and the time of the stream are decimal numbers.
+invoke(2 ${ble_fixture} --stream-rate 100.001)
+contains("${stderr}" "--stream-rate must be between 10 and 100" "stream rate a thousandth past its limit")
+invoke(2 ${ble_fixture} --stream-rate 12.5 --stream-seconds 299.999)
+contains("${stderr}" "--stream-seconds must be at least 300" "stream a millisecond too short")
+foreach(rate IN ITEMS 12. .5 12.5001 12,5 1e1)
+  invoke(2 ${ble_fixture} --stream-rate ${rate})
+  contains("${stderr}" "--stream-rate requires a number with at most three decimal places"
+    "stream rate ${rate}")
+endforeach()
+invoke(2 ${ble_fixture} --stream-seconds 2147483.648)
+contains("${stderr}" "--stream-seconds requires a number of at most 2147483.647" "stream time past its limit")
+invoke(2 ${ble_fixture} --timeout-ms 999)
+contains("${stderr}" "--timeout-ms must be at least 1000" "timeout below a second")
+invoke(2 fixture verify bluetooth_stream_commands --root "${JH_WORK}" --assembly picow
+  --runtime baremetal --burst 3)
+contains("${stderr}" "--burst does not apply to fixture bluetooth_stream_commands"
+  "load option of the command router")
 invoke(3 fixture verify stm32_uart --port "${JH_WORK}/no port" --serial 0011 --skip-reset)
 contains("${stderr}" "cannot open serial port" "serial number and reset options")
 # rp_gpio_irq_context reads the pins of --assembly from the fixture's

@@ -373,6 +373,23 @@ kodem 3 jeszcze przed próbą, a gdy zapis nie uda się po niej, raport trafia n
 stderr. `--resume-stability` powtarza tylko ostatni krok, 30-minutowe
 połączenie.
 
+`bluetooth_stream` i `bluetooth_stream_commands` nie przyjmują portu: host
+jest urządzeniem centralnym BLE płytki, na Linuksie przez BlueZ. `--address`
+wskazuje urządzenie, a `--name` jego alias. `--root` i `--assembly` podają
+target i płytkę, które firmware ma zgłosić, a `--runtime` jego runtime;
+`bluetooth_stream_commands` czyta montaże z `examples/26_ble_stream`.
+`--reconnects` ustawia liczbę ponownych połączeń, co najmniej 50 dla
+`bluetooth_stream`. Jego obciążenie ustawiają `--burst`, `--stream-seconds`,
+`--stream-rate`, `--saturation-frames` i `--saturation-hold-ms`; czas
+i szybkość strumienia przyjmują do trzech miejsc po przecinku, np.
+`--stream-rate 12.5`. Po wyszukaniu przez `--name` weryfikator łączy się
+ponownie z tym samym urządzeniem. Przy każdym połączeniu przez BlueZ jeden
+limit `--timeout-ms` obejmuje wyszukiwanie, ponowienia i włączenie powiadomień.
+Każde rozłączenie ma osobny limit. Po przekroczeniu czasu weryfikator zleca
+zamknięcie połączenia bez czekania na kolejną odpowiedź. Test `bluetooth_stream`
+trwa około ośmiu minut i pokazuje postęp na stderr. Brak dostępu do BlueZ
+kończy polecenie kodem 3.
+
 `rp_ota` i `esp32s3_ota` aktualizują płytkę przez WiFi i jednocześnie pytają
 ją o stan przez port szeregowy. Wykrywają urządzenie i wgrywają obrazy tak jak
 `jh ota discover` i `jh ota upload`, przez port UDP i TCP 8266 albo
@@ -430,10 +447,15 @@ etykietę i system plików. `--bootsel-volume <id>` przyjmuje punkt montowania,
 ścieżkę urządzenia blokowego w Linuksie lub GUID woluminu w Windows.
 
 `jh bootsel validate --file firmware.uf2` sprawdza sygnatury bloków, rozmiary
-danych i kompletność numeracji, także dla scalonych obrazów OTA i bloku
-`absolute-ignore` RP2350. Wymaga danych dla głównej pamięci flash.
-Przy zliczaniu tych danych pomija bloki oznaczone `NOT_MAIN_FLASH`,
-`FILE_CONTAINER` lub RP2-ignore. Domyślny limit wejścia to 128 MiB. Przy walidacji
+danych i pełną numerację każdej rodziny. Transfer jednej rodziny RP2350 musi
+się zakończyć przed rozpoczęciem kolejnej rodziny RP2350. Plik uniwersalny
+może przeplatać bloki RP2040 i RP2350, bo każdy układ czyta własną sekwencję.
+Jedynym obsługiwanym blokiem RP2-ignore jest blok obejścia RP2350-E10
+z picotool. Może wystąpić raz przed danymi RP2350, z osobną numeracją 0 z 2.
+Wliczenie go do numeracji obrazu może zostawić płytkę w BOOTSEL po kopiowaniu.
+Walidator wymaga danych dla głównej pamięci flash. Przy ich zliczaniu pomija
+`NOT_MAIN_FLASH`, `FILE_CONTAINER` i blok E10.
+Domyślny limit wejścia to 128 MiB. Przy walidacji
 i wgrywaniu większych plików można przekazać `--max-bytes`.
 
 `jh bootsel upload --file firmware.uf2` zapisuje sprawdzone bajty na jednym
@@ -479,10 +501,24 @@ scripts/jh artifact merge-uf2 --boot bootloader.uf2 \
 `package-ota` przyjmuje BIN aplikacji do 32 MiB dla `rp2040`, `rp2350-arm`
 lub `rp2350-riscv`. Podaj przesunięcie programu z buildu w bajtach od początku
 flash. Polecenie zapisuje niepodpisany kontener OTA, który `jh ota upload`
-podpisuje przed wysłaniem. `check-uf2-range` wymaga pierwszej strony flash
-pod adresem `--start` i sprawdza, czy cały zapis mieści się poniżej `--end`.
-`merge-uf2` łączy obrazy w kolejności adresów i odrzuca sprzeczne nakładające
-się strony. Każdy wejściowy UF2 może mieć do 128 MiB. Układ flash opisuje
+podpisuje przed wysłaniem.
+
+`check-uf2-range` i `merge-uf2` dopuszczają najwyżej jeden blok RP2350-E10
+w każdym pliku wejściowym UF2. Limit rozmiaru pliku wynosi 128 MiB.
+`check-uf2-range` wymaga pierwszej strony programu pod adresem `--start`.
+Wszystkie strony, w tym E10, muszą mieścić się w tym obszarze do adresu
+`--end` wyłącznie.
+
+`merge-uf2` łączy obrazy według adresów, odrzuca sprzeczne strony i dane
+programu z różnych rodzin UF2. Jeśli oba pliki zawierają po jednym bloku E10,
+zachowuje tylko blok z bootloadera. Umieszcza E10 w pierwszym sektorze
+programu, zachowuje dane programu pod tym samym adresem i pomija tam
+wypełnienie.
+
+W RP2350 A2 ROM kasuje sektor wskazany przez E10. Obecne kompilacje kierują
+E10 na początek obrazu, aby chronić EEPROM/KV. Przed wgraniem na A2 przebuduj
+starsze obrazy, jeśli wskazują domyślny adres picotool na końcu flash.
+`bootsel upload` kopiuje dostarczony plik bez zmian. Układ flash opisuje
 [proces OTA](../../doc/pl/OTAWorkflow.md).
 
 ## Konfiguracja sprzętu
@@ -1588,6 +1624,13 @@ i wspólne receptury narzędzi. Bootstrap przygotowuje przypięte checkouty
 libarchive, zlib i curl poza jhbase. Możesz też przygotować je osobno przez
 `cmake -P cmake/jh_install_dependencies.cmake`. Na Linuksie potrzebny jest
 pakiet deweloperski OpenSSL (`libssl-dev` w Debianie i Ubuntu).
+
+Stanowiska BLE Stream w `jh fixture verify` rozmawiają z BlueZ przez libdbus.
+Na Linuksie `jh` korzysta z pakietu deweloperskiego libdbus-1
+(`libdbus-1-dev`), gdy znajdzie go pkg-config. Bez tego pakietu albo
+z `JH_WITH_BLUEZ=OFF` `jh` nadal się buduje, a te stanowiska kończą się
+kodem 3 i wskazują brak. Po zainstalowaniu pakietu następne wywołanie
+`scripts/jh` buduje `jh` z jego użyciem.
 
 Przy `JH_WITH_INSTALLER=OFF` polecenie `jh components source` nadal
 przygotowuje źródła z Gita, a `jh esp setup` obsługuje ESP-IDF. Na Linuksie

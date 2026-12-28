@@ -345,7 +345,8 @@ Niczego nie pobiera; zarządzane checkouty przygotowują
 Klucz buildu obejmuje źródła `tools/jh` oraz pliki spoza `tools/jh`
 wymienione w `scripts/jh_tool_inputs.cmake` (czytane przez nie moduły CMake
 i pliki pinów, skrypty bootstrapu i rdzeń SHA-256 HAL), zweryfikowane rewizje jhbase, utf8proc,
-PCRE2 i BearSSL, wariant hosta, kompilator, generator, typ buildu i wersję CMake.
+PCRE2 i BearSSL, wariant hosta, kompilator, generator, typ buildu, wersję CMake
+oraz, na Linuksie, libdbus widziany przez pkg-config.
 Wynik leży w `.build/host-tools/<wariant>/<klucz>/bin` razem z `manifest.json`
 zapisującym te wejścia i SHA-256 programu; ponowne użycie wymaga tego samego
 klucza w manifeście i zgodnej sumy pliku, nigdy PATH, numeru wersji ani
@@ -1174,9 +1175,14 @@ przesunięcie we flash, generację, wersję i skrót SHA-256 danych. Polecenie
 przyjmuje pliki BIN aplikacji o rozmiarze do 32 MiB.
 
 `jh artifact check-uf2-range` sprawdza, czy obraz zaczyna się na początku
-swojego obszaru flash i mieści się w jego granicach. `jh artifact merge-uf2`
-łączy bootloader i aplikację, odrzuca sprzeczne strony i numeruje bloki
-według adresów. Każdy plik UF2 może mieć do 128 MiB. Wyniki kompilacji
+swojego obszaru flash i mieści się w jego granicach. Kontrola obejmuje
+stronę RP2350-E10, bo ROM w wersji A2 kasuje jej sektor. `jh artifact merge-uf2`
+łączy bootloader i aplikację, które muszą mieć jedną rodzinę UF2, odrzuca
+sprzeczne strony i numeruje bloki według adresów. Jeśli któryś z obrazów
+zawiera E10, scalony plik zaczyna się od jednego takiego bloku w pierwszym
+sektorze programu, z osobną numeracją 0 z 2. Oba obrazy zachowują pierwszą
+stronę danych. Każdy plik
+UF2 może mieć do 128 MiB. Wyniki kompilacji
 trafiają pod skonfigurowany katalog `.build/`.
 Zobacz [Natywny proces OTA](../../pl/OTAWorkflow.md).
 

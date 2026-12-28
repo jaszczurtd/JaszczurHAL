@@ -107,8 +107,10 @@ static const option_spec_t options[] = {
      "OpenOCD probe interface configuration (firmware upload) or network "
      "interface of the firewall rule (ota firewall)"},
     {"target-config", "<script>", "OpenOCD target configuration"},
-    {"address", "<number>",
-     "Flash start address, decimal or 0x (firmware read also requires --size)"},
+    {"address", "<number|address>",
+     "Flash start address, decimal or 0x (firmware read also requires --size); "
+     "Bluetooth address of the device, as AA:BB:CC:DD:EE:FF (fixture verify; "
+     "default: the device found by --name)"},
     {"size", "<number>",
      "Bytes to read inside the build map; requires --address (fixture "
      "verify: bytes of the long echo; default: the fixture's)"},
@@ -143,7 +145,9 @@ static const option_spec_t options[] = {
      "Build examples/<name> through the native app entry (Pico SDK)"},
     {"freertos-kernel", "<path>", "FreeRTOS-Kernel checkout (STM32)"},
     {"prefix", "<path>", "Installed library package directory"},
-    {"name", "<name>", "ESP-IDF project name (default: the project directory)"},
+    {"name", "<name>",
+     "ESP-IDF project name (default: the project directory); advertised name "
+     "of the BLE device (fixture verify; default: the fixture's)"},
     {"include-dir", "<path>",
      "Extra header directory of the project; repeatable (esp build)"},
     {"link-library", "<path>",
@@ -331,6 +335,23 @@ static const option_spec_t options[] = {
     {"soak-seconds", "<count>",
      "Keep up traffic this long after the suite (fixture verify; default: no "
      "soak run)"},
+    {"reconnects", "<count>",
+     "Reconnects, each with a new session (fixture verify; default: the "
+     "fixture's)"},
+    {"burst", "<count>",
+     "Echoes before the restart of BLE (fixture verify; default: 12)"},
+    {"stream-seconds", "<count>",
+     "Length of the sustained stream, at least 300 (fixture verify; default: "
+     "300)"},
+    {"stream-rate", "<count>",
+     "Echoes a second of the sustained stream, 10 to 100 (fixture verify; "
+     "default: 10)"},
+    {"saturation-frames", "<count>",
+     "Frames sent while the firmware holds its RX queue (fixture verify; "
+     "default: 12)"},
+    {"saturation-hold-ms", "<count>",
+     "How long the firmware holds its RX queue, 2000 to 30000 (fixture "
+     "verify; default: 5000)"},
     {"valid-days", "<count>",
      "How long the certificates are valid (fixture prepare; default: 30)"},
     {"json", NULL, "Write a versioned JSON result on stdout"},
@@ -897,6 +918,14 @@ static const jh_command_spec_t commands[] = {
       opt_image_a,
       opt_image_b,
       opt_soak_seconds,
+      opt_address,
+      opt_name,
+      opt_reconnects,
+      opt_burst,
+      opt_stream_seconds,
+      opt_stream_rate,
+      opt_saturation_frames,
+      opt_saturation_hold_ms,
       opt_count}},
     {"fixture",
      "prepare",
@@ -1085,9 +1114,9 @@ static const char device_usage[] =
     "          [--mode <pico|probe|esp|any>] [--lock-policy <policy>]\n"
     "          [--follow-identity] [--identity-json <json>]\n"
     "          [--identity-token <text>]...\n"
-    "       jh fixture verify <fixture> (--port <port> | --report <path> |\n"
+    "       jh fixture verify <fixture> [--port <port> | --report <path> |\n"
     "          --initiator-port <port> --responder-port <port> |\n"
-    "          --initiator-log <path> --responder-log <path>)\n"
+    "          --initiator-log <path> --responder-log <path>]\n"
     "          [--root <path>] [--assembly <name>] [--target <id>]\n"
     "          [--board <id>] [--runtime <id>] [--records <count>]\n"
     "          [--timeout-ms <count>] [--require-bus] [--size <number>]\n"
@@ -1099,7 +1128,11 @@ static const char device_usage[] =
     "          [--artifact-dir <path>] [--status-only] [--coexistence]\n"
     "          [--expected-gspi-hz <number>] [--expected-gspi-program <0|1>]\n"
     "          [--image-a <path>] [--image-b <path>]\n"
-    "          [--soak-seconds <count>] [--json]\n"
+    "          [--soak-seconds <count>] [--address <address>] [--name <name>]\n"
+    "          [--reconnects <count>] [--burst <count>]\n"
+    "          [--stream-seconds <count>] [--stream-rate <count>]\n"
+    "          [--saturation-frames <count>] [--saturation-hold-ms <count>]\n"
+    "          [--json]\n"
     "       jh fixture prepare <fixture> --root <path> --host <IPv4>\n"
     "          [--valid-days <count>] [--json]\n\n"
     "Read JSON, select a value and optionally compare or write it,\n"

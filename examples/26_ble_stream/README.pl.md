@@ -102,7 +102,7 @@ Program sprawdzający połączenie wykonuje uzgadnianie sesji i dzieli komunikat
 poleceń zgodnie z MTU:
 
 ```bash
-python3 tests/hardware/bluetooth_stream/verify_commands.py \
+scripts/jh fixture verify bluetooth_stream_commands --root . \
   --address XX:XX:XX:XX:XX:XX \
   --assembly picow --runtime baremetal
 ```

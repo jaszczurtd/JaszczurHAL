@@ -2,6 +2,7 @@
  * fixture reports over its serial port, or in a captured --report; a fixture
  * with two devices has two ports or two logs. Exit 0 for the expected report,
  * 1 for another report, 3 when no report arrives or a port fails. */
+#include "jh_cli_fixture_ble.h"
 #include "jh_cli_fixture_network.h"
 #include "jh_cli_fixture_ota.h"
 #include "jh_hardware.h"
@@ -55,6 +56,16 @@ static const struct {
     {opt_image_a, JH_VERIFY_OPT_IMAGES, "--image-a", false},
     {opt_image_b, JH_VERIFY_OPT_IMAGES, "--image-b", false},
     {opt_soak_seconds, JH_VERIFY_OPT_SOAK, "--soak-seconds", false},
+    {opt_address, JH_VERIFY_OPT_BLE, "--address", false},
+    {opt_name, JH_VERIFY_OPT_BLE, "--name", false},
+    {opt_reconnects, JH_VERIFY_OPT_BLE, "--reconnects", false},
+    {opt_burst, JH_VERIFY_OPT_BLE_LOAD, "--burst", false},
+    {opt_stream_seconds, JH_VERIFY_OPT_BLE_LOAD, "--stream-seconds", false},
+    {opt_stream_rate, JH_VERIFY_OPT_BLE_LOAD, "--stream-rate", false},
+    {opt_saturation_frames, JH_VERIFY_OPT_BLE_LOAD, "--saturation-frames",
+     false},
+    {opt_saturation_hold_ms, JH_VERIFY_OPT_BLE_LOAD, "--saturation-hold-ms",
+     false},
 };
 
 /* The options that name what a run read, and their JSON fields. */
@@ -229,9 +240,11 @@ const char *jh_cli_fixture_path(jh_cli_t *ctx,
                                 const char *name) {
   return jh_cli_path(
       ctx,
-      jh_cli_text(ctx,
-                  JH_PARTS(jh_span("tests/hardware/"), jh_span(fixture->name),
-                           jh_span("/"), jh_span(name))),
+      jh_cli_text(
+          ctx, JH_PARTS(jh_span(fixture->project != NULL ? fixture->project
+                                                         : "tests/hardware/"),
+                        jh_span(fixture->project != NULL ? "" : fixture->name),
+                        jh_span("/"), jh_span(name))),
       jh_cli_path(ctx, ctx->args.values[opt_root], ctx->base, true), false);
 }
 
@@ -287,7 +300,8 @@ static void read_pair_options(jh_cli_t *ctx, const jh_verify_fixture_t *fixture,
 }
 
 static bool read_options(jh_cli_t *ctx, const jh_verify_fixture_t *fixture,
-                         jh_verify_options_t *options) {
+                         jh_verify_options_t *options,
+                         struct jh_verify_ble_options *ble) {
   if (!check_options(ctx, fixture))
     return false;
   read_port_options(ctx, fixture, options);
@@ -307,6 +321,7 @@ static bool read_options(jh_cli_t *ctx, const jh_verify_fixture_t *fixture,
   options->records = jh_cli_fixture_positive(
       ctx, opt_records, fixture->records, UINT32_MAX,
       "--records requires a positive integer of at most 4294967295");
+  (void)jh_cli_fixture_ble_read(ctx, fixture, options, ble);
   if (ctx->failure.status != HAL_OK || fixture->check == NULL)
     return ctx->failure.status == HAL_OK;
   jb_string_t message = {0};
@@ -900,8 +915,23 @@ static int check_pair_logs(jh_cli_t *ctx, const jh_verify_fixture_t *fixture,
   return code;
 }
 
+/* A fixture the host reaches as a BLE central. */
+static int check_link(jh_cli_t *ctx, const jh_verify_fixture_t *fixture,
+                      const jh_verify_options_t *options) {
+  jh_verify_result_t result;
+  hal_status_t status = jh_verify_result_init(&result);
+  int code = 0;
+  if (status != HAL_OK ||
+      jh_cli_fixture_ble_run(ctx, fixture, options, &result, &status))
+    code = finish(ctx, fixture, options, status, &result);
+  jh_verify_result_destroy(&result);
+  return code;
+}
+
 static int check_fixture(jh_cli_t *ctx, const jh_verify_fixture_t *fixture,
                          jh_verify_options_t *options) {
+  if (fixture->run_link != NULL)
+    return check_link(ctx, fixture, options);
   if (fixture->run_pair != NULL)
     return options->ports[JH_VERIFY_INITIATOR] != NULL
                ? check_pair_ports(ctx, fixture, options)
@@ -916,9 +946,10 @@ int jh_cli_fixture_verify(jh_cli_t *ctx) {
   fixture_hardware_t hardware = {0};
   jh_cli_fixture_ota_t ota = {0};
   jh_cli_fixture_network_t network = {0};
+  struct jh_verify_ble_options ble = {0};
   jh_hardware_registry_init(&hardware.registry);
   int code = 0;
-  if (fixture != NULL && read_options(ctx, fixture, &options) &&
+  if (fixture != NULL && read_options(ctx, fixture, &options, &ble) &&
       read_hardware(ctx, fixture, &hardware, &options) &&
       jh_cli_fixture_ota_read(ctx, fixture, &options, &ota) &&
       jh_cli_fixture_network_read(ctx, fixture, &options, &network) &&

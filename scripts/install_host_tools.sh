@@ -21,6 +21,8 @@ PACKAGES=(
     # Generated projects: debugging, the serial monitor, its port handoff
     # (fuser) and picotool USB access.
     openocd gdb-multiarch python3-serial psmisc libusb-1.0-0-dev pkg-config
+    # BlueZ over D-Bus, for the BLE Stream fixtures of jh fixture verify.
+    libdbus-1-dev
     # Memory safety, sanitizers and static analysis; pipx installs cve-bin-tool
     # and Metrix++.
     valgrind clang clang-tidy clang-tools clang-format pipx

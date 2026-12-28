@@ -608,8 +608,9 @@ owner lookup is unavailable, as it is for COM ports on Windows.
 On Windows, `jh bootsel upload` writes the UF2, flushes the destination handle and
 closes it before reporting success. Read-only media, a disappearing drive,
 short writes, and truncated or inconsistent UF2 artifacts fail with upload exit
-code 6. The validator accepts both ordinary per-family sequences and merged OTA
-images whose single global block sequence spans multiple family IDs.
+code 6. The validator requires a complete block sequence for every family ID,
+since the boot ROM ends a transfer where the family changes; this covers merged
+OTA images as well.
 
 ## Native OTA
 

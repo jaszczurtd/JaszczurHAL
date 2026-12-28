@@ -29,9 +29,9 @@ GUID through `GetVolumeNameForVolumeMountPointW`. Only FAT/FAT32 volumes labeled
 new candidate appears. `--bootsel-volume` or user-local `bootselVolume` selects
 one verified drive root or GUID explicitly.
 
-UF2 upload validates block magic, payload sizes, sequence completeness, family
-groups, the RP2350 absolute-ignore block, and merged OTA images whose global
-sequence spans multiple family IDs before opening the destination. The tool opens the destination through the selected volume GUID and checks
+UF2 upload validates block magic, payload sizes, the complete sequence of
+every family ID, also in merged OTA images, and the RP2350-E10 block before
+opening the destination. The tool opens the destination through the selected volume GUID and checks
 the volume serial number on the open handle. It writes the bytes it validated,
 checks each write, calls `FlushFileBuffers` and closes the handle. A failed
 write, flush or close fails the upload.

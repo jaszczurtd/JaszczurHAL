@@ -37,10 +37,8 @@ automatycznego wgrania, gdy pojawi się więcej niż jeden nowy kandydat.
 użytkownika pozwala jawnie wybrać jeden sprawdzony katalog dysku albo GUID.
 
 Przed otwarciem urządzenia docelowego mechanizm wgrywania UF2 sprawdza liczby
-magiczne bloków, rozmiary danych, kompletność sekwencji, poprawność grupowania
-według rodziny, blok
-`absolute-ignore` RP2350 oraz scalone obrazy OTA, których globalna sekwencja
-obejmuje identyfikatory wielu rodzin. `jh` otwiera plik na wskazanym woluminie przez jego GUID i sprawdza
+magiczne bloków, rozmiary danych, pełną sekwencję każdego identyfikatora
+rodziny, także w scalonych obrazach OTA, oraz blok RP2350-E10. `jh` otwiera plik na wskazanym woluminie przez jego GUID i sprawdza
 numer seryjny woluminu na otwartym uchwycie. Wysyła bajty odczytane
 do walidacji, sprawdza każdy zapis, wywołuje `FlushFileBuffers` i zamyka
 uchwyt. Błąd zapisu, opróżnienia bufora lub zamknięcia kończy wgrywanie

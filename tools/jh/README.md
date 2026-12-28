@@ -357,6 +357,22 @@ path that cannot be written exits with 3 before the check starts, and when the
 write fails after it, the report goes to stderr. `--resume-stability` repeats
 only the last step, the 30-minute connection.
 
+`bluetooth_stream` and `bluetooth_stream_commands` take no port: the host is
+the BLE central of the board, through BlueZ on Linux. `--address` names the
+device, or `--name` its alias. `--root` and `--assembly` give the target and
+board the firmware must report, and `--runtime` its runtime;
+`bluetooth_stream_commands` reads the assemblies of `examples/26_ble_stream`.
+`--reconnects` sets the reconnect cycles, at least 50 for `bluetooth_stream`.
+Its load is set by `--burst`, `--stream-seconds`, `--stream-rate`,
+`--saturation-frames` and `--saturation-hold-ms`; the stream time and rate
+take up to three decimal places, as in `--stream-rate 12.5`. A device found by
+`--name` stays the device of every later connection of the run. Each BlueZ
+connection has one `--timeout-ms` limit from discovery through notification
+setup, including retries. Each disconnect has its own limit. After a timeout
+the verifier requests cleanup without waiting for another reply.
+`bluetooth_stream` takes about eight minutes and shows progress on stderr.
+The verifier exits with 3 if it cannot reach BlueZ.
+
 `rp_ota` and `esp32s3_ota` update their board over WiFi while they ask it for
 its state over the serial port. They discover and upload like `jh ota
 discover` and `jh ota upload`, over UDP and TCP port 8266 or `--ota-port`, and
@@ -414,9 +430,14 @@ a device path, mount, volume GUID, label and filesystem when available.
 volume GUID.
 
 `jh bootsel validate --file firmware.uf2` checks block magic, payload size
-and sequence completeness, including merged OTA files and the RP2350 ignore
-block. Validation requires main flash data. It skips blocks marked
-`NOT_MAIN_FLASH`, `FILE_CONTAINER` or RP2-ignore when counting that data.
+and complete numbering for each family. A transfer for one RP2350 family
+must finish before another RP2350 family starts. A universal file can
+interleave RP2040 and RP2350 blocks because each chip reads its own sequence.
+The only supported RP2-ignore block is picotool's RP2350-E10 workaround.
+It may appear once before the RP2350 data, numbered separately as block
+0 of 2. Counting it in the image can leave the board in BOOTSEL after copying.
+Validation requires main flash data and excludes `NOT_MAIN_FLASH`,
+`FILE_CONTAINER` and the workaround from that count.
 The default input limit is 128 MiB. Both validation and upload accept
 `--max-bytes` for larger files.
 
@@ -462,10 +483,22 @@ scripts/jh artifact merge-uf2 --boot bootloader.uf2 \
 `package-ota` accepts an application BIN up to 32 MiB for `rp2040`,
 `rp2350-arm` or `rp2350-riscv`. Pass the build's program offset as a byte
 offset from the flash base. The output is an unsigned OTA container.
-`jh ota upload` signs it before transfer. `check-uf2-range` requires the first
-flash page at `--start` and the complete programmed range below the exclusive
-`--end`. `merge-uf2` combines the images in address order and rejects
-conflicting overlapping pages. Each input UF2 can be up to 128 MiB.
+`jh ota upload` signs it before transfer.
+
+`check-uf2-range` and `merge-uf2` accept at most one RP2350-E10 block per
+input UF2 file and up to 128 MiB per file. `check-uf2-range` requires the
+first firmware page at `--start` and all pages, including E10, within the
+region up to the exclusive `--end`.
+
+`merge-uf2` combines the images in address order and rejects conflicting
+pages and mixed firmware families. If both inputs contain an E10 block,
+it keeps only the bootloader's block. It places E10 in the first firmware
+sector, preserves real data at the same address and skips padding there.
+
+On RP2350 A2, the ROM erases the sector addressed by E10. Current builds put
+E10 at the image origin to protect EEPROM/KV. Rebuild older images before
+uploading them to A2 if they use picotool's default flash-tail address.
+`bootsel upload` copies the supplied image unchanged.
 Use the [OTA workflow](../../doc/en/OTAWorkflow.md) to find the build layout.
 
 ## Hardware configuration
@@ -1556,6 +1589,12 @@ the shared tool recipes. The bootstrap prepares the pinned libarchive,
 zlib and curl checkouts outside jhbase. To prepare them separately, run
 `cmake -P cmake/jh_install_dependencies.cmake`. On Linux, install the OpenSSL
 development package (`libssl-dev` on Debian and Ubuntu).
+
+The BLE Stream fixtures of `jh fixture verify` reach BlueZ with libdbus. On
+Linux, `jh` uses the libdbus-1 development package (`libdbus-1-dev`) when
+pkg-config finds it. Without the package, or with `JH_WITH_BLUEZ=OFF`, `jh`
+still builds, and these fixtures exit with 3 and name what is missing. After
+the package is installed, the next `scripts/jh` call builds `jh` with it.
 
 With `JH_WITH_INSTALLER=OFF`, `jh components source` still prepares Git
 checkouts and `jh esp setup` handles ESP-IDF. On Linux, CMake also manages

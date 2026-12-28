@@ -22,6 +22,8 @@ static const jh_verify_fixture_t *const fixtures[] = {
     &jh_verify_lora_sx1262_pair,
     &jh_verify_lora_sx1262_commands,
     &jh_verify_bluetooth_gamepad,
+    &jh_verify_bluetooth_stream,
+    &jh_verify_bluetooth_stream_commands,
     &jh_verify_rp_ota,
     &jh_verify_esp32s3_ota,
     &jh_verify_esp32s3_network,

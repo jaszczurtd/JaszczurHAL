@@ -7,7 +7,9 @@ musi zadziałać we wspólnym dispatchu `IO_IRQ_BANK0`.
 
 Test nie wymaga żadnego zworkowania i nie steruje pinem: zbocza powstają z
 przełączania wewnętrznego pull-a między dołem a górą, więc jest bezpieczny na
-płytce o nieznanym otoczeniu. Używa GP2, GP3, GP4 i GP5.
+płytce o nieznanym otoczeniu. Na czas pull-downa bufor wejścia pinu jest
+wyłączony: wejście RP2350 A2 z pull-downem zostałoby w stanie wysokim (erratum
+RP2350-E9). Test używa GP2, GP3, GP4 i GP5.
 
 Plik `device_tree.json` opisuje sprzęt każdego montażu: `pico` dla Pico,
 `pico2-arm` i `pico2-riscv` dla Pico 2, `picow` dla Pico W oraz `pico2w` dla

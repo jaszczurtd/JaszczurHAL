@@ -4,8 +4,9 @@
 uwierzytelniony strumień aplikacji na Raspberry Pi Pico W, Pico 2 W, RP2040
 Pico z RM2/PIM730 oraz STM32G474 Nucleo z PIM730/RM2. Firmware reklamuje się
 przez BLE jako `JH Stream HW`, wymaga stałego, testowego sekretu o długości
-256 bitów i odsyła uwierzytelnione ładunki. Skrypt `verify.py` pełni na
-Linuksie rolę urządzenia centralnego za pośrednictwem BlueZ.
+256 bitów i odsyła uwierzytelnione ładunki. `jh fixture verify
+bluetooth_stream` pełni na Linuksie rolę urządzenia centralnego za
+pośrednictwem BlueZ.
 
 ## Warianty kompilacji
 
@@ -119,7 +120,7 @@ wgrany obraz. Nazwy montaży i ich targety weryfikator bierze
 z `device_tree.json`:
 
 ```bash
-python3 tests/hardware/bluetooth_stream/verify.py \
+scripts/jh fixture verify bluetooth_stream --root . \
   --address XX:XX:XX:XX:XX:XX \
   --assembly picow \
   --runtime baremetal
@@ -149,7 +150,7 @@ Domyślny przebieg sprawdza:
 Główne parametry obciążenia są jawne i wymuszają minima akceptacji:
 
 ```bash
-python3 tests/hardware/bluetooth_stream/verify.py \
+scripts/jh fixture verify bluetooth_stream --root . \
   --address XX:XX:XX:XX:XX:XX \
   --assembly picow \
   --runtime baremetal \
@@ -157,7 +158,7 @@ python3 tests/hardware/bluetooth_stream/verify.py \
   --stream-seconds 300 \
   --stream-rate 10 \
   --saturation-frames 12 \
-  --saturation-hold 5
+  --saturation-hold-ms 5000
 ```
 
 `--reconnects` musi wynosić co najmniej 50, `--stream-seconds` co najmniej 300,
@@ -167,8 +168,10 @@ poniżej 90% wartości `--stream-rate`. Na potrzeby wielogodzinnego testu
 stabilności zwiększ czas trwania strumienia. Dla obrazu podstawowego wybierz
 runtime `baremetal`, a dla wariantu `FREERTOS` - runtime `freertos`.
 Weryfikator jawnie wybiera wykrywanie LE, dlatego nieaktualny alias BlueZ nie
-wpływa na wybór według adresu. Wymaga systemowych pakietów Pythona dla D-Bus i
-GLib oraz pakietu `cryptography`.
+wpływa na wybór według adresu. Bez `--address` bierze urządzenie o aliasie
+`--name`, domyślnie `JH Stream HW`. Z BlueZ rozmawia przez D-Bus, więc `jh`
+musi być zbudowany z plikami deweloperskimi libdbus-1 (`libdbus-1-dev`), które
+instaluje `runmefirst.sh`.
 
 ## Zakres weryfikacji
 
@@ -219,7 +222,9 @@ montażem, jego targetem i wartością `--runtime`. Na przykład odpowiedź Pico
 bare-metal to `J5I1|rp2040|picow|baremetal`, a Nucleo z PIM730 odpowiada
 `J5I1|stm32g474|nucleo-pim730|baremetal`.
 
-Udany przebieg fizyczny kończy się `JHBL5 HOST PASS`. Log urządzenia używa
+Udany przebieg wypisuje `bluetooth_stream: pass` z wartościami i kończy się
+kodem 0. Niezaliczone sprawdzenie daje kod 1, a przebieg, który nie dotarł do
+BlueZ albo do urządzenia, kod 3. Postęp trafia na stderr. Log urządzenia używa
 prefiksu `JHBL5` i rejestruje wynegocjowane MTU, liczniki, błędy
 uwierzytelniania, odrzucenia powtórek, błędy cyklu życia, restarty oraz
 straty ograniczonej kolejki.
@@ -227,12 +232,11 @@ straty ograniczonej kolejki.
 Końcowa faza bezpieczeństwa celowo uruchamia mechanizm opóźniania kolejnych
 prób uwierzytelnienia. Przez całe skonfigurowane okno 30 sekund wysyła co
 najmniej raz na sekundę odrzucane komunikaty HELLO. Dopiero po upływie tego
-czasu potwierdza odzyskanie nowej, uwierzytelnionej sesji i wypisuje
-`JHBL5 HOST PASS`. Udany
+czasu potwierdza odzyskanie nowej, uwierzytelnionej sesji. Udany
 przebieg pozostawia więc stanowisko gotowe do następnego testu bez ponownego
 wgrywania firmware'u.
 
-Wbudowany sekret i jego kopia w `verify.py` to publiczny materiał testowy.
+Wbudowany sekret i jego kopia w weryfikatorze to publiczny materiał testowy.
 Nigdy nie mogą być ponownie użyte przez produkt. Produkt potrzebuje unikalnego,
 losowego sekretu przypisanego do urządzenia, dostarczonego niezależnym kanałem
 (`out of band`) i zapisanego podczas konfiguracji urządzenia (provisioningu).
@@ -265,11 +269,11 @@ z `examples/26_ble_stream/device_tree.json`; weryfikator oczekuje
 w zdarzeniu gotowości przykładu targetu i płytki tego montażu:
 
 ```bash
-python3 tests/hardware/bluetooth_stream/verify_commands.py \
+scripts/jh fixture verify bluetooth_stream_commands --root . \
   --address XX:XX:XX:XX:XX:XX \
   --assembly picow --runtime baremetal
 
-python3 tests/hardware/bluetooth_stream/verify_commands.py \
+scripts/jh fixture verify bluetooth_stream_commands --root . \
   --address YY:YY:YY:YY:YY:YY \
   --assembly picow --runtime freertos
 ```

@@ -4,6 +4,8 @@
 #include <hal/system/hal_system.h>
 #include <hal/usb/hal_usb.h>
 
+#include <hardware/gpio.h>
+
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -13,8 +15,9 @@
  * Context-aware GPIO interrupts on real silicon.
  *
  * Edges come from switching a pin's internal pull between down and up, so the
- * probe never drives a pad and stays safe on a board with unknown wiring. The
- * pin keeps its input direction the whole time; only the weak pull moves.
+ * probe never drives a pad and stays safe on a board with unknown wiring.
+ * A pad of RP2350 A2 that is pulled down with its input enabled stays near
+ * 2.2 V (RP2350-E9), so the input is off while the pull-down discharges it.
  */
 
 #define SETTLE_MS 3u
@@ -64,7 +67,9 @@ static void release_pin(uint8_t pin) {
 /* Pull down, then up: one rising edge per call. */
 static void pulse_pin(uint8_t pin) {
   hal_gpio_set_mode(pin, HAL_GPIO_INPUT_PULLDOWN);
+  gpio_set_input_enabled(pin, false);
   hal_delay_ms(SETTLE_MS);
+  gpio_set_input_enabled(pin, true);
   hal_gpio_set_mode(pin, HAL_GPIO_INPUT_PULLUP);
   hal_delay_ms(SETTLE_MS);
 }

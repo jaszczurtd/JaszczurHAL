@@ -18,6 +18,10 @@ if(NOT IS_DIRECTORY "${JH_HAL_SOURCE}" OR JH_WORK STREQUAL "")
 endif()
 get_filename_component(JH_HAL_SOURCE "${JH_HAL_SOURCE}" ABSOLUTE)
 get_filename_component(JH_WORK "${JH_WORK}" ABSOLUTE)
+if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux")
+  # FindPkgConfig would otherwise bypass the test's PATH for some builds.
+  unset(ENV{PKG_CONFIG})
+endif()
 file(REMOVE_RECURSE "${JH_WORK}")
 set(copy "${JH_WORK}/exported tree ż")
 # The published path reaches the launchers through a result file; a non-ASCII
@@ -297,6 +301,50 @@ if(NOT ccache_host STREQUAL "")
       OR NOT repeated_record STREQUAL record_text OR NOT repeated_sha STREQUAL first_sha
       OR NOT EXISTS "${fourth_key_dir}/configure.recorded-checks.log")
     message(FATAL_ERROR "A record with other packages was not replaced by fresh checks:\n${repeated_output}")
+  endif()
+endif()
+
+# 4c. Linux: only a tool built with libdbus reaches BlueZ, so the libdbus
+# pkg-config offers is part of the key. Without it the host gets another tool,
+# which says what is missing, and with it again the earlier one.
+if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux")
+  find_program(pkg_config_program NAMES pkg-config pkgconf)
+  set(dbus_missing 1)
+  if(pkg_config_program)
+    execute_process(COMMAND "${pkg_config_program}" --exists dbus-1 RESULT_VARIABLE dbus_missing)
+  endif()
+  if(dbus_missing EQUAL 0)
+    set(no_dbus "${JH_WORK}/no dbus")
+    file(WRITE "${no_dbus}/pkg-config"
+      "#!/bin/sh\ncase \" $* \" in *\" dbus-1 \"*) exit 1 ;; esac\nexec '${pkg_config_program}' \"$@\"\n")
+    file(CHMOD "${no_dbus}/pkg-config" PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE)
+    set(bootstrap_environment "PATH=${no_dbus}:$ENV{PATH}")
+    bootstrap(0 without_dbus)
+    unset(bootstrap_environment)
+    if(without_dbus_exe STREQUAL fourth_exe OR NOT without_dbus_output MATCHES "Building jh")
+      message(FATAL_ERROR "A host without libdbus reused the tool built with it: ${without_dbus_output}")
+    endif()
+    # Resolve a synthetic assembly before opening the link. Even a build
+    # with libdbus must never reach the system bus in this test.
+    set(ble_root "${JH_WORK}/ble root")
+    file(COPY "${JH_HAL_SOURCE}/config" "${JH_HAL_SOURCE}/boards" DESTINATION "${ble_root}")
+    file(WRITE "${ble_root}/tests/hardware/bluetooth_stream/device_tree.json" [=[
+      {"schemaVersion": 1, "nodes": {}, "assemblies": {"probe": {
+        "target": "rp2040", "board": "picow", "clock": {"tree": "default"},
+        "statusLed": {"node": "board.statusLed"}, "buses": {}, "nodes": {}
+      }}}
+]=])
+    execute_process(COMMAND "${CMAKE_COMMAND}" -E env DBUS_SYSTEM_BUS_ADDRESS=unix:abstract=/jh-test-no-such-bus
+        "${without_dbus_exe}" fixture verify bluetooth_stream
+        --root "${ble_root}" --assembly probe --runtime baremetal
+      RESULT_VARIABLE code OUTPUT_VARIABLE out ERROR_VARIABLE err)
+    if(NOT code EQUAL 3 OR NOT err MATCHES "this jh was built without libdbus")
+      message(FATAL_ERROR "The tool without libdbus does not say so: ${code} ${out} ${err}")
+    endif()
+    bootstrap(0 with_dbus)
+    if(NOT with_dbus_exe STREQUAL fourth_exe OR with_dbus_output MATCHES "Building jh")
+      message(FATAL_ERROR "The tool built with libdbus was not reused: ${with_dbus_output}")
+    endif()
   endif()
 endif()
 

@@ -19,37 +19,29 @@ typedef struct {
 } sequence_t;
 
 typedef struct {
+  uint64_t family;
   uint32_t declared;
   size_t seen;
 } group_t;
 
-static int compare_family(const void *left, const void *right, void *context) {
-  (void)context;
-  const uint64_t a = *(const uint64_t *)left, b = *(const uint64_t *)right;
-  return (a > b) - (a < b);
-}
+enum { UNTAGGED_GROUP, RP2040_GROUP, RP2350_GROUP, GROUP_COUNT };
+
+typedef struct {
+  jb_map_t seen;
+  group_t groups[GROUP_COUNT];
+  unsigned chips;
+  bool programmable;
+  bool has_e10;
+  char detail[144];
+} uf2_scan_t;
 
 static int compare_sequence(const void *left, const void *right,
                             void *context) {
+  (void)context;
   const sequence_t *a = left, *b = right;
-  const int family = compare_family(&a->family, &b->family, context);
-  return family ? family : (a->number > b->number) - (a->number < b->number);
-}
-
-/* The RP2350 absolute ignore block is outside the numbered family groups. */
-static bool absolute_ignore(const uint8_t *block, uint32_t flags,
-                            uint32_t payload, uint32_t number,
-                            uint32_t declared, uint32_t family) {
-  if (family != UINT32_C(0xe48bff57) ||
-      flags != (JH_UF2_FLAG_FAMILY | JH_UF2_FLAG_EXTENSION) ||
-      payload != JH_UF2_RP_PAGE_SIZE || number != 0u || declared != 2u ||
-      !jh_uf2_rp2_ignored(block))
-    return false;
-  for (size_t i = JH_UF2_DATA_OFFSET;
-       i < JH_UF2_DATA_OFFSET + JH_UF2_RP_PAGE_SIZE; ++i)
-    if (block[i] != 0xef)
-      return false;
-  return true;
+  if (a->family != b->family)
+    return a->family > b->family ? 1 : -1;
+  return (a->number > b->number) - (a->number < b->number);
 }
 
 static jh_bootsel_chip_t uf2_chip(uint32_t family) {
@@ -66,133 +58,131 @@ static hal_status_t invalid_image(jh_failure_t *failure, const char *file,
                           jh_span(file), jh_span(": "), jh_span(detail)));
 }
 
+static bool group_complete(uf2_scan_t *scan, const group_t *group,
+                           const char *boundary) {
+  if (group->seen == group->declared)
+    return true;
+  (void)snprintf(scan->detail, sizeof scan->detail,
+                 "UF2 group 0x%08lx declares %lu blocks but contains %zu%s",
+                 (unsigned long)(uint32_t)group->family,
+                 (unsigned long)group->declared, group->seen, boundary);
+  return false;
+}
+
+/* Universal UF2 files can put the last RP2040 block after the RP2350
+ * image. Only a family accepted by the same ROM can interrupt a transfer. */
+static group_t *transfer_group(uf2_scan_t *scan, uint64_t family) {
+  if (family == NO_FAMILY)
+    return &scan->groups[UNTAGGED_GROUP];
+  return &scan->groups[uf2_chip((uint32_t)family) == JH_BOOTSEL_CHIP_RP2040
+                           ? RP2040_GROUP
+                           : RP2350_GROUP];
+}
+
+static hal_status_t record_sequence(uf2_scan_t *scan, const sequence_t *key,
+                                    uint32_t declared, size_t index) {
+  group_t *group = transfer_group(scan, key->family);
+  if (!group->seen || group->family != key->family) {
+    if (!group_complete(scan, group, " before the family changes"))
+      return HAL_OK;
+    *group = (group_t){.family = key->family, .declared = declared};
+  } else if (group->declared != declared) {
+    (void)snprintf(scan->detail, sizeof scan->detail,
+                   "block %zu changes its UF2 group block count", index);
+    return HAL_OK;
+  }
+  const bool present = true;
+  const hal_status_t status = jb_map_insert(&scan->seen, key, &present);
+  if (status == HAL_EEXIST) {
+    (void)snprintf(scan->detail, sizeof scan->detail,
+                   "block %zu duplicates sequence number %lu", index,
+                   (unsigned long)key->number);
+    return HAL_OK;
+  }
+  if (status == HAL_OK)
+    ++group->seen;
+  return status;
+}
+
+static void check_ignore(uf2_scan_t *scan, const uint8_t *block, size_t index,
+                         uint32_t number, uint32_t declared) {
+  if (!jh_uf2_rp2350_e10(block))
+    (void)snprintf(scan->detail, sizeof scan->detail,
+                   "unsupported RP2-ignore block at index %zu", index);
+  else if (number != 0u || declared != 2u)
+    (void)snprintf(scan->detail, sizeof scan->detail,
+                   "block %zu numbers the RP2350-E10 block with the "
+                   "image; rebuild the image",
+                   index);
+  else if (scan->groups[RP2350_GROUP].seen)
+    (void)snprintf(scan->detail, sizeof scan->detail,
+                   "block %zu: RP2350-E10 must precede the RP2350 image",
+                   index);
+  else if (scan->has_e10)
+    (void)snprintf(scan->detail, sizeof scan->detail,
+                   "multiple RP2350-E10 blocks");
+  else
+    scan->has_e10 = true;
+}
+
+static hal_status_t validate_block(uf2_scan_t *scan, const uint8_t *block,
+                                   size_t index) {
+  const uint32_t flags = jh_load_le32(block + 8);
+  const uint32_t payload = jh_load_le32(block + 16);
+  const uint32_t number = jh_load_le32(block + 20);
+  const uint32_t declared = jh_load_le32(block + 24);
+  const uint32_t family = jh_load_le32(block + 28);
+  if (!jh_uf2_has_magic(block))
+    (void)snprintf(scan->detail, sizeof scan->detail,
+                   "block %zu has invalid UF2 magic", index);
+  else if (!payload || payload > JH_UF2_PAYLOAD_MAX)
+    (void)snprintf(scan->detail, sizeof scan->detail,
+                   "block %zu has invalid payload size %lu", index,
+                   (unsigned long)payload);
+  else if (!declared || number >= declared)
+    (void)snprintf(scan->detail, sizeof scan->detail,
+                   "block %zu has invalid sequence number %lu", index,
+                   (unsigned long)number);
+  else if (payload == JH_UF2_RP_PAGE_SIZE && jh_uf2_rp2_ignored(block))
+    check_ignore(scan, block, index, number, declared);
+  else {
+    const sequence_t key = {.family =
+                                flags & JH_UF2_FLAG_FAMILY ? family : NO_FAMILY,
+                            .number = number};
+    if (!(flags & (FLAG_NOT_MAIN_FLASH | FLAG_FILE_CONTAINER))) {
+      scan->programmable = true;
+      if ((flags & JH_UF2_FLAG_FAMILY) && payload == JH_UF2_RP_PAGE_SIZE)
+        scan->chips |= (unsigned)uf2_chip(family);
+    }
+    return record_sequence(scan, &key, declared, index);
+  }
+  return HAL_OK;
+}
+
 static hal_status_t validate_blocks(const char *file,
                                     const jb_file_data_t *image,
                                     unsigned *chips, jh_failure_t *failure) {
-  char detail[144] = "";
+  uf2_scan_t scan = {0};
   const size_t count = image->length / JH_UF2_BLOCK_SIZE;
-  jb_map_t groups = {0}, seen = {0};
-  jb_vector_t family_order = {0};
-  const jb_allocator_t *heap = jb_heap_allocator();
-  hal_status_t status = jb_map_init(&groups, sizeof(uint64_t), sizeof(group_t),
-                                    compare_family, NULL, heap);
-  if (status == HAL_OK)
-    status = jb_map_init(&seen, sizeof(sequence_t), sizeof(bool),
-                         compare_sequence, NULL, heap);
-  if (status == HAL_OK)
-    status = jb_vector_init(&family_order, sizeof(uint64_t), heap);
-  bool globally_numbered = true;
-  bool programmable = false;
-  unsigned boot_chips = 0;
-  for (size_t i = 0; i < count && status == HAL_OK && !*detail; ++i) {
-    const uint8_t *block = image->data + i * JH_UF2_BLOCK_SIZE;
-    const uint32_t flags = jh_load_le32(block + 8);
-    const uint32_t payload = jh_load_le32(block + 16);
-    const uint32_t number = jh_load_le32(block + 20);
-    const uint32_t declared = jh_load_le32(block + 24);
-    const uint32_t family = jh_load_le32(block + 28);
-    if (!jh_uf2_has_magic(block))
-      (void)snprintf(detail, sizeof detail, "block %zu has invalid UF2 magic",
-                     i);
-    else if (!payload || payload > JH_UF2_PAYLOAD_MAX)
-      (void)snprintf(detail, sizeof detail,
-                     "block %zu has invalid payload size %lu", i,
-                     (unsigned long)payload);
-    else if (!declared || number >= declared)
-      (void)snprintf(detail, sizeof detail,
-                     "block %zu has invalid sequence number %lu", i,
-                     (unsigned long)number);
-    else if (absolute_ignore(block, flags, payload, number, declared, family))
-      globally_numbered = false;
-    else {
-      const sequence_t key = {.family = flags & JH_UF2_FLAG_FAMILY ? family
-                                                                   : NO_FAMILY,
-                              .number = number};
-      void *entry = NULL;
-      status = jb_map_find(&groups, &key.family, &entry);
-      if (status == HAL_ENOENT) {
-        const group_t group = {declared, 1};
-        status = jb_map_insert(&groups, &key.family, &group);
-        if (status == HAL_OK)
-          status = jb_vector_append(&family_order, &key.family, 1);
-      } else if (status == HAL_OK) {
-        group_t *group = entry;
-        if (group->declared != declared)
-          (void)snprintf(detail, sizeof detail,
-                         "block %zu changes its UF2 group block count", i);
-        ++group->seen;
-      }
-      if (status == HAL_OK && !*detail) {
-        const bool present = true;
-        status = jb_map_insert(&seen, &key, &present);
-        if (status == HAL_EEXIST) {
-          (void)snprintf(detail, sizeof detail,
-                         "block %zu duplicates sequence number %lu", i,
-                         (unsigned long)number);
-          status = HAL_OK;
-        }
-      }
-      if (declared != count)
-        globally_numbered = false;
-      /* The ROM skips these blocks, so they cannot make an image. */
-      if (!(flags & (FLAG_NOT_MAIN_FLASH | FLAG_FILE_CONTAINER)) &&
-          (payload != JH_UF2_RP_PAGE_SIZE || !jh_uf2_rp2_ignored(block))) {
-        programmable = true;
-        /* Both ROMs require a tagged 256-byte page. */
-        if ((flags & JH_UF2_FLAG_FAMILY) && payload == JH_UF2_RP_PAGE_SIZE)
-          boot_chips |= (unsigned)uf2_chip(family);
-      }
-    }
-  }
-  if (status == HAL_OK && !*detail && !programmable)
-    (void)snprintf(detail, sizeof detail,
-                   "artifact has no programmable UF2 blocks");
-  if (status == HAL_OK && !*detail && globally_numbered &&
-      jb_map_size(&groups) > 1u) {
-    /* Every sequence is < count. Distinct indices then prove completeness. */
-    jb_vector_t bits = {0};
-    status = jb_vector_init(&bits, 1, heap);
-    if (status == HAL_OK)
-      status = jb_vector_resize(&bits, (count + 7u) / 8u);
-    uint8_t *used = jb_vector_data(&bits);
-    for (size_t i = 0; status == HAL_OK && i < count; ++i) {
-      const uint32_t n = jh_load_le32(image->data + i * JH_UF2_BLOCK_SIZE + 20);
-      const uint8_t bit = (uint8_t)(1u << (n % 8u));
-      if ((used[n / 8u] & bit) != 0) {
-        (void)snprintf(detail, sizeof detail,
-                       "merged UF2 duplicates global sequence number %lu",
-                       (unsigned long)n);
-        break;
-      }
-      used[n / 8u] |= bit;
-    }
-    jb_vector_destroy(&bits);
-  } else {
-    for (size_t i = 0;
-         status == HAL_OK && !*detail && i < jb_vector_size(&family_order);
-         ++i) {
-      const uint64_t *family = jb_vector_const_at(&family_order, i);
-      const void *entry;
-      status = jb_map_find_const(&groups, family, &entry);
-      if (status == HAL_OK) {
-        const group_t *group = entry;
-        if (group->seen != group->declared)
-          (void)snprintf(
-              detail, sizeof detail,
-              "UF2 group 0x%08lx declares %lu blocks but contains %zu",
-              (unsigned long)(uint32_t)*family, (unsigned long)group->declared,
-              group->seen);
-      }
-    }
-  }
-  jb_vector_destroy(&family_order);
-  jb_map_destroy(&seen);
-  jb_map_destroy(&groups);
-  if (chips && status == HAL_OK && !*detail)
-    *chips = boot_chips;
-  return status != HAL_OK ? jh_fail_storage(failure, status)
-         : *detail        ? invalid_image(failure, file, detail)
-                          : HAL_OK;
+  hal_status_t status =
+      jb_map_init(&scan.seen, sizeof(sequence_t), sizeof(bool),
+                  compare_sequence, NULL, jb_heap_allocator());
+  for (size_t i = 0; i < count && status == HAL_OK && !*scan.detail; ++i)
+    status = validate_block(&scan, image->data + i * JH_UF2_BLOCK_SIZE, i);
+  jb_map_destroy(&scan.seen);
+  if (status != HAL_OK)
+    return jh_fail_storage(failure, status);
+  if (*scan.detail)
+    return invalid_image(failure, file, scan.detail);
+  if (!scan.programmable)
+    return invalid_image(failure, file,
+                         "artifact has no programmable UF2 blocks");
+  for (size_t i = 0; i < COUNTOF(scan.groups); ++i)
+    if (!group_complete(&scan, &scan.groups[i], ""))
+      return invalid_image(failure, file, scan.detail);
+  if (chips)
+    *chips = scan.chips;
+  return HAL_OK;
 }
 
 static hal_status_t read_image(const char *file, size_t max_bytes,

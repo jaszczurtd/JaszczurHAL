@@ -663,9 +663,9 @@ potrafi ustalić procesu zajmującego port - jak w przypadku portów COM w Windo
 W Windows `jh bootsel upload` zapisuje plik UF2, opróżnia bufor uchwytu
 docelowego i zamyka uchwyt przed zgłoszeniem sukcesu. Nośnik tylko do
 odczytu, zniknięcie dysku, niepełny zapis oraz ucięty lub niespójny artefakt UF2
-kończą się kodem błędu wgrywania 6. Walidator akceptuje zarówno zwykłe
-sekwencje dla jednej rodziny, jak i scalone obrazy OTA, których pojedyncza
-globalna sekwencja bloków obejmuje kilka identyfikatorów rodzin.
+kończą się kodem błędu wgrywania 6. Walidator wymaga pełnej sekwencji bloków
+dla każdego identyfikatora rodziny, bo ROM kończy transfer przy zmianie
+rodziny; dotyczy to także scalonych obrazów OTA.
 
 ## Natywne OTA
 

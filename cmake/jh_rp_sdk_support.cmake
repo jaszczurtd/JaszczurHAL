@@ -115,6 +115,17 @@ function(jh_rp_set_flash_region TARGET_NAME OFFSET LENGTH)
         FILES pico_flash_region.ld)
 endfunction()
 
+# RP2350 A2 writes the E10 page before the image. Point it at the image's
+# first sector so that picotool's default cannot erase EEPROM at flash end.
+function(jh_rp_add_extra_outputs TARGET_NAME OFFSET)
+    if(PICO_RP2350_A2_SUPPORTED AND JH_RP_TARGET_NAME MATCHES "^rp2350-")
+        math(EXPR _jh_origin "0x10000000 + ${OFFSET}" OUTPUT_FORMAT HEXADECIMAL)
+        set_property(TARGET "${TARGET_NAME}" APPEND PROPERTY
+            PICOTOOL_EXTRA_UF2_ARGS --abs-block "${_jh_origin}")
+    endif()
+    pico_add_extra_outputs("${TARGET_NAME}")
+endfunction()
+
 # jh_rp_check_flash_range(TARGET OFFSET LENGTH TOOL)
 # Fail the build when the target's UF2 does not start at the region origin or
 # leaves the region, i.e. when the region override did not reach the linker.

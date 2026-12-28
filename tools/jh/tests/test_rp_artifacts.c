@@ -95,6 +95,8 @@ static void make_ignore_page(uint8_t *block) {
   jb_store_le32(block + 288, 0x9957e304);
 }
 
+/* Block index of the merged file: the E10 block is first, the image follows
+ * with its own numbering. */
 static void expect_block(const jb_file_data_t *merged, uint32_t index,
                          uint32_t address, uint32_t family, uint8_t fill,
                          const char *message) {
@@ -102,8 +104,8 @@ static void expect_block(const jb_file_data_t *merged, uint32_t index,
   uint8_t payload[PAGE];
   memset(payload, fill, sizeof payload);
   (void)expect(jb_load_le32(block + 12) == address &&
-                   jb_load_le32(block + 20) == index &&
-                   jb_load_le32(block + 24) == merged->length / BLOCK &&
+                   jb_load_le32(block + 20) == index - 1u &&
+                   jb_load_le32(block + 24) == merged->length / BLOCK - 1u &&
                    jb_load_le32(block + 28) == family &&
                    memcmp(block + 32, payload, sizeof payload) == 0,
                message);
@@ -112,8 +114,10 @@ static void expect_block(const jb_file_data_t *merged, uint32_t index,
 static void merge_uf2(void) {
   uint8_t boot[4 * BLOCK], application[3 * BLOCK];
   make_ignore_page(boot);
-  make_page(boot + BLOCK, FLASH + 0x100u, ABSOLUTE_FAMILY, 0x81, 2, 3);
+  make_page(boot + BLOCK, FLASH + 0x100u, RP2350_ARM_FAMILY, 0x81, 2, 3);
   make_page(boot + 2 * BLOCK, FLASH, RP2350_ARM_FAMILY, 0x80, 1, 3);
+  /* The lowest address has different flags from the first input page. */
+  jb_store_le32(boot + 2 * BLOCK + 8, 0xa000);
   make_page(boot + 3 * BLOCK, FLASH + 0x2000u, RP2350_ARM_FAMILY, 0x82, 0, 3);
   make_ignore_page(application);
   make_page(application + BLOCK, FLASH + 0x4000u, RP2350_ARM_FAMILY, 0xc0, 0,
@@ -133,38 +137,41 @@ static void merge_uf2(void) {
       expect(merged.length == 35u * BLOCK,
              "pad two touched sectors, leave the untouched and tail unpadded,"
              " and keep one E10 marker")) {
-    expect_block(&merged, 0, FLASH, RP2350_ARM_FAMILY, 0x80,
+    const uint8_t *e10 = merged.data;
+    (void)expect(
+        jb_load_le32(e10 + 12) == FLASH && jb_load_le32(e10 + 20) == 0 &&
+            jb_load_le32(e10 + 24) == 2 &&
+            jb_load_le32(e10 + 28) == ABSOLUTE_FAMILY && e10[32] == 0xef &&
+            jb_load_le32(e10 + 288) == 0x9957e304,
+        "move the legacy E10 block from the flash tail to the first sector");
+    expect_block(&merged, 1, FLASH, RP2350_ARM_FAMILY, 0x80,
                  "sort input pages");
-    expect_block(&merged, 1, FLASH + 0x100u, ABSOLUTE_FAMILY, 0x81,
-                 "retain the original family and payload");
+    expect_block(&merged, 2, FLASH + 0x100u, RP2350_ARM_FAMILY, 0x81,
+                 "retain the original payload");
     for (uint32_t i = 2; i < 16; ++i)
-      expect_block(&merged, i, FLASH + i * PAGE, ABSOLUTE_FAMILY, 0,
+      expect_block(&merged, i + 1u, FLASH + i * PAGE, RP2350_ARM_FAMILY, 0,
                    "padding uses the first input page of the sector");
-    (void)expect(jb_load_le32(merged.data + 2 * BLOCK + 8) == 0x2000 &&
-                     jb_load_le32(merged.data + 2 * BLOCK + 288) == 0,
+    (void)expect(jb_load_le32(merged.data + 3 * BLOCK + 8) == 0x2000 &&
+                     jb_load_le32(merged.data + 3 * BLOCK + 288) == 0,
                  "padding keeps flash flags and clears extension bytes");
-    expect_block(&merged, 16, FLASH + 0x2000u, RP2350_ARM_FAMILY, 0x82,
+    expect_block(&merged, 17, FLASH + 0x2000u, RP2350_ARM_FAMILY, 0x82,
                  "do not pad the untouched sector");
     for (uint32_t i = 1; i < 16; ++i)
-      expect_block(&merged, 16 + i, FLASH + 0x2000u + i * PAGE,
+      expect_block(&merged, 17 + i, FLASH + 0x2000u + i * PAGE,
                    RP2350_ARM_FAMILY, 0, "complete a partial sector");
-    expect_block(&merged, 32, FLASH + 0x4000u, RP2350_ARM_FAMILY, 0xc0,
+    expect_block(&merged, 33, FLASH + 0x4000u, RP2350_ARM_FAMILY, 0xc0,
                  "application starts at the linked address");
-    expect_block(&merged, 33, FLASH + 0x4100u, RP2350_ARM_FAMILY, 0xc1,
+    expect_block(&merged, 34, FLASH + 0x4100u, RP2350_ARM_FAMILY, 0xc1,
                  "last flash page ends padding");
-    expect_block(&merged, 34, IGNORE_ADDRESS, ABSOLUTE_FAMILY, 0xef,
-                 "E10 is preserved at its absolute address");
-    (void)expect(jb_load_le32(merged.data + 34 * BLOCK + 288) == 0x9957e304,
-                 "E10 block keeps its ignore extension");
     (void)run((const char *const[]){"bootsel", "validate", "--file",
                                     "application.uf2", NULL},
               0, NULL);
-    jb_store_le32(merged.data + BLOCK + 20, 0);
+    jb_store_le32(merged.data + 2 * BLOCK + 20, 0);
     (void)write_fixture("bad-sequence.uf2", merged.data, merged.length);
-    jb_store_le32(merged.data + BLOCK + 20, 1);
+    jb_store_le32(merged.data + 2 * BLOCK + 20, 1);
     (void)run((const char *const[]){"bootsel", "validate", "--file",
                                     "bad-sequence.uf2", NULL},
-              6, "duplicates global sequence number 0");
+              6, "duplicates sequence number 0");
     make_page(boot, FLASH + 0x4000u, RP2350_ARM_FAMILY, 0x11, 0, 1);
     (void)write_fixture("boot.uf2", boot, BLOCK);
     (void)run(merge, 1, "overlapping UF2 block at 0x10004000");
@@ -178,6 +185,120 @@ static void merge_uf2(void) {
   jb_file_release(&merged);
 }
 
+static bool merge_files(const char *boot, const char *application,
+                        const char *output, uint32_t exit_code,
+                        const char *message) {
+  return run((const char *const[]){"artifact", "merge-uf2", "--boot", boot,
+                                   "--application", application, "--output",
+                                   output, NULL},
+             exit_code, message);
+}
+
+static bool validate(const char *file, uint32_t exit_code,
+                     const char *message) {
+  return run((const char *const[]){"bootsel", "validate", "--file", file, NULL},
+             exit_code, message);
+}
+
+/* The ROM ends a transfer where the family changes, so one numbering over
+ * two families never makes a complete image. */
+static void mixed_families(void) {
+  uint8_t boot[2 * BLOCK], application[2 * BLOCK], joint[4 * BLOCK];
+  make_ignore_page(boot);
+  make_page(boot + BLOCK, FLASH, ABSOLUTE_FAMILY, 0x80, 0, 1);
+  make_ignore_page(application);
+  make_page(application + BLOCK, FLASH + 0x4000u, RP2350_ARM_FAMILY, 0xc0, 0,
+            1);
+  if (write_fixture("mixed-boot.uf2", boot, sizeof boot) &&
+      write_fixture("mixed-app.uf2", application, sizeof application))
+    (void)merge_files("mixed-boot.uf2", "mixed-app.uf2", "mixed.uf2", 1,
+                      "mix families");
+
+  make_ignore_page(joint);
+  make_page(joint + BLOCK, FLASH, ABSOLUTE_FAMILY, 0x80, 0, 3);
+  make_page(joint + 2 * BLOCK, FLASH + 0x100u, ABSOLUTE_FAMILY, 0x81, 1, 3);
+  make_page(joint + 3 * BLOCK, FLASH + 0x200u, RP2350_ARM_FAMILY, 0x82, 2, 3);
+  if (write_fixture("joint.uf2", joint, sizeof joint))
+    (void)validate("joint.uf2", 6, "declares 3 blocks but contains 2");
+}
+
+/* An E10 block may name a page inside the image, as picotool --abs-block
+ * allows: no padding takes its place and the result merges again. */
+static void e10_inside_the_image(void) {
+  uint8_t boot[2 * BLOCK], application[2 * BLOCK];
+  make_ignore_page(boot);
+  jb_store_le32(boot + 12, FLASH + 0xf00u);
+  make_page(boot + BLOCK, FLASH, RP2350_ARM_FAMILY, 0x80, 0, 1);
+  memcpy(application, boot, BLOCK);
+  make_page(application + BLOCK, FLASH + 0x1000u, RP2350_ARM_FAMILY, 0xc0, 0,
+            1);
+  jb_file_data_t merged = {0};
+  if (!write_fixture("inside-boot.uf2", boot, sizeof boot) ||
+      !write_fixture("inside-app.uf2", application, sizeof application) ||
+      !merge_files("inside-boot.uf2", "inside-app.uf2", "inside.uf2", 0,
+                   NULL) ||
+      !read_fixture("inside.uf2", &merged))
+    return;
+  /* The E10 block, fifteen pages of the first sector and the application. */
+  bool padded = false;
+  for (size_t i = BLOCK; i < merged.length; i += BLOCK)
+    padded = padded || jb_load_le32(merged.data + i + 12) == FLASH + 0xf00u;
+  (void)expect(merged.length == 17u * BLOCK && !padded,
+               "no padding block writes the page of the E10 block");
+  jb_file_release(&merged);
+  (void)validate("inside.uf2", 0, NULL);
+  uint8_t more[BLOCK];
+  make_page(more, FLASH + 0x2000u, RP2350_ARM_FAMILY, 0xd0, 0, 1);
+  if (write_fixture("inside-more.uf2", more, sizeof more) &&
+      merge_files("inside.uf2", "inside-more.uf2", "inside-again.uf2", 0, NULL))
+    (void)validate("inside-again.uf2", 0, NULL);
+}
+
+static void e10_at_each_origin(void) {
+  uint8_t boot[2 * BLOCK], application[2 * BLOCK];
+  make_ignore_page(boot);
+  jb_store_le32(boot + 12, FLASH);
+  make_page(boot + BLOCK, FLASH, RP2350_ARM_FAMILY, 0x80, 0, 1);
+  make_ignore_page(application);
+  jb_store_le32(application + 12, FLASH + 0x4000u);
+  make_page(application + BLOCK, FLASH + 0x4000u, RP2350_ARM_FAMILY, 0xc0, 0,
+            1);
+  jb_file_data_t merged = {0};
+  if (!write_fixture("boot.uf2", boot, sizeof boot) ||
+      !write_fixture("app.uf2", application, sizeof application) ||
+      !merge_files("boot.uf2", "app.uf2", "both.uf2", 0, NULL) ||
+      !read_fixture("both.uf2", &merged))
+    return;
+  if (expect(merged.length == 18 * BLOCK &&
+                 memcmp(merged.data, boot, BLOCK) == 0,
+             "keep a single E10 block at the bootloader origin")) {
+    expect_block(&merged, 1, FLASH, RP2350_ARM_FAMILY, 0x80,
+                 "preserve bootloader page zero");
+    expect_block(&merged, 17, FLASH + 0x4000u, RP2350_ARM_FAMILY, 0xc0,
+                 "preserve application page zero");
+  }
+  jb_file_release(&merged);
+  (void)validate("both.uf2", 0, NULL);
+  if (merge_files("boot.uf2", "both.uf2", "again.uf2", 0, NULL))
+    (void)validate("again.uf2", 0, NULL);
+}
+
+/* A3 ignores this block before counting pages, leaving the image incomplete. */
+static void other_ignored_block(void) {
+  uint8_t boot[2 * BLOCK], application[BLOCK];
+  make_page(boot, FLASH + 0x100u, RP2350_ARM_FAMILY, 0x55, 1, 2);
+  jb_store_le32(boot + 8, 0xa000);
+  jb_store_le32(boot + 288, 0x9957e304);
+  make_page(boot + BLOCK, FLASH, RP2350_ARM_FAMILY, 0x80, 0, 2);
+  make_page(application, FLASH + 0x1000u, RP2350_ARM_FAMILY, 0xc0, 0, 1);
+  if (write_fixture("ignored-boot.uf2", boot, sizeof boot) &&
+      write_fixture("ignored-app.uf2", application, sizeof application)) {
+    (void)validate("ignored-boot.uf2", 6, "unsupported RP2-ignore block");
+    (void)merge_files("ignored-boot.uf2", "ignored-app.uf2", "ignored.uf2", 1,
+                      "unsupported RP2-ignore block");
+  }
+}
+
 static void range_case(const uint8_t *image, size_t length, const char *start,
                        const char *end, uint32_t exit_code, const char *error) {
   if (write_fixture("range.uf2", image, length))
@@ -187,12 +308,43 @@ static void range_case(const uint8_t *image, size_t length, const char *start,
               exit_code, error);
 }
 
+/* Two markers split between files are valid (e10_at_each_origin). Both
+ * markers here belong to the same file and lie inside its flash region. */
+static void duplicate_e10(void) {
+  uint8_t image[3 * BLOCK], plain[BLOCK];
+  make_ignore_page(image);
+  jb_store_le32(image + 12, FLASH + 0x1000u);
+  memcpy(image + BLOCK, image, BLOCK);
+  make_page(image + 2 * BLOCK, FLASH + 0x1000u, RP2350_ARM_FAMILY, 0x80, 0, 1);
+  make_page(plain, FLASH + 0x2000u, RP2350_ARM_FAMILY, 0xc0, 0, 1);
+  if (write_fixture("double-boot.uf2", image, sizeof image) &&
+      write_fixture("plain-app.uf2", plain, sizeof plain))
+    (void)merge_files("double-boot.uf2", "plain-app.uf2", "out.uf2", 1,
+                      "double-boot.uf2: multiple RP2350-E10 blocks");
+
+  jb_store_le32(image + BLOCK + 12, FLASH + 0x1f00u);
+  make_page(plain, FLASH, RP2350_ARM_FAMILY, 0xc0, 0, 1);
+  if (write_fixture("plain-boot.uf2", plain, sizeof plain) &&
+      write_fixture("double-app.uf2", image, sizeof image))
+    (void)merge_files("plain-boot.uf2", "double-app.uf2", "out.uf2", 1,
+                      "double-app.uf2: multiple RP2350-E10 blocks");
+  range_case(image, sizeof image, "0x10001000", "0x10002000", 1,
+             "multiple RP2350-E10 blocks");
+}
+
 static void check_range(void) {
   uint8_t image[3 * BLOCK];
   const char *start = "0x10004000", *end = "0x10006000";
   make_ignore_page(image);
   make_page(image + BLOCK, FLASH + 0x5f00u, RP2350_ARM_FAMILY, 1, 1, 2);
   make_page(image + 2 * BLOCK, FLASH + 0x4000u, RP2350_ARM_FAMILY, 2, 0, 2);
+  range_case(image, sizeof image, start, end, 1, "RP2350-E10 page");
+  jb_store_le32(image + 12, FLASH + 0x3f00u);
+  range_case(image, sizeof image, start, end, 1, "RP2350-E10 page");
+  jb_store_le32(image + 12, FLASH + 0x6000u);
+  range_case(image, sizeof image, start, "0x100060ff", 1, "RP2350-E10 page");
+  jb_store_le32(image + 12, FLASH + 0x4000u);
+  range_case(image, 2 * BLOCK, start, end, 1, "expected 0x10004000");
   range_case(image, sizeof image, start, end, 0, NULL);
   range_case(image, sizeof image, start, "0x10005fff", 1,
              "past the region end");
@@ -258,6 +410,11 @@ int main(int argc, char **argv) {
   work = jb_temp_dir_path(temporary);
   jh = argv[2];
   merge_uf2();
+  mixed_families();
+  e10_inside_the_image();
+  e10_at_each_origin();
+  duplicate_e10();
+  other_ignored_block();
   check_range();
   package_ota();
   (void)expect(jb_temp_dir_remove(&temporary) == HAL_OK,
