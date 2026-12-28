@@ -31,6 +31,12 @@ tool(bootstrap [=[
 root=${1#-DJH_ROOT=}
 result=${2#-DJH_RESULT_FILE=}
 grep -q "int staged_tool;" "$root/tools/jh/staged.c"
+# The checkouts follow the pins of the working tree.
+pin=third_party/jhbase_version.conf
+if [ -f "$root/$pin" ] && ! cmp -s "$root/$pin" "$JH_DEPENDENCY_ROOT/$pin"; then
+  echo "Wrong revision in third_party/jhbase. Run scripts/ensure_jhbase.sh" >&2
+  exit 1
+fi
 printf "%s\n" "$JH_EXECUTABLE" > "$result"
 ]=])
 tool(fake-jh [=[
@@ -249,6 +255,25 @@ set(ENV{JH_BOOTSTRAP_CMAKE} "${bin}/bootstrap")
 commit()
 expect("tracked change\n" show HEAD:bootstrap.txt)
 working(tools/jh/staged.c "this is not valid C\n")
+
+# A pin changed in the working tree but not staged, with the checkouts at the
+# new pin: the ensure script the bootstrap names changes nothing, so the hook
+# names the pin and the ways out.
+stage(third_party/jhbase_version.conf "JHBASE_REF=1\n")
+commit()
+put("${repo}/third_party/jhbase_version.conf" "JHBASE_REF=2\n")
+stage(bootstrap.txt "another change\n")
+git(fail commit -q -m "feat: probe")
+if(NOT stderr MATCHES "changed in the working tree but not staged" OR
+    NOT stderr MATCHES "git add third_party/jhbase_version[.]conf" OR
+    NOT stderr MATCHES "git stash push -- third_party/jhbase_version[.]conf")
+  message(FATAL_ERROR "An unstaged pin is not explained\n${stderr}")
+endif()
+expect("JHBASE_REF=1\n" show :third_party/jhbase_version.conf)
+git(ok add third_party/jhbase_version.conf)
+commit()
+expect("JHBASE_REF=2\n" show HEAD:third_party/jhbase_version.conf)
+expect("another change\n" show HEAD:bootstrap.txt)
 
 if(UNIX)
   # A consumer sources the helper with a single HAL root. Its index is

@@ -257,7 +257,10 @@ Create the release tag only after its commit has been merged into `main`. Tag-tr
    artifacts, including the SBOM, before `./runalltests.sh` checks the
    working tree: the gate rejects stale artifacts. On commit the pre-commit
    hook repeats this for the staged pins and adds the result to the commit;
-   review the generated artifact diff it names.
+   review the generated artifact diff it names. Stage a changed
+   `*_version.conf` with that commit: the hook checks the checkouts against
+   the staged pins, and for a pin changed only in the working tree it stops
+   and names the file.
 6. Run focused tests for the affected module and the relevant build target.
 7. If the update fixes or assesses a CVE, add an entry to
    `security/vulnerability_log.md` with CVSS, affected flags and decision.

@@ -20,7 +20,34 @@ esac
 mkdir -p "$repo_root/.build/pre-commit"
 scratch=$(mktemp -d "$repo_root/.build/pre-commit/index.XXXXXX")
 trap 'rm -rf "$scratch"' EXIT
-hook_jh=$(jh_hook_executable "$repo_root" "$scratch/bootstrap")
+
+# The tool of the hook is built from the staged tree and takes the managed
+# checkouts of this working tree, which follow the pins of the working tree.
+# Pins changed but not staged leave the two apart, and the ensure scripts the
+# bootstrap names read the working tree, so they change nothing.
+explain_unstaged_pins() {
+    local pins
+    pins=$(git diff --name-only -- 'third_party/*_version.conf' | tr '\n' ' ')
+    [ -n "$pins" ] || return 0
+    {
+        echo
+        echo "[pre-commit] Commit blocked: the hook cannot prepare its tool from the staged tree."
+        echo "[pre-commit] These pins are changed in the working tree but not staged, while the"
+        echo "[pre-commit] checkouts below third_party follow the working tree:"
+        echo "  $pins"
+        echo "[pre-commit] scripts/ensure_*.sh read the working tree and do not help here."
+        echo "[pre-commit] To commit the new pins, stage them and retry:"
+        echo "  git add $pins"
+        echo "[pre-commit] To commit without them, set them aside and bring the checkouts back:"
+        echo "  git stash push -- $pins&& third_party/update_components.sh"
+        echo "[pre-commit] and after the commit: git stash pop && third_party/update_components.sh"
+    } >&2
+}
+
+if ! hook_jh=$(jh_hook_executable "$repo_root" "$scratch/bootstrap"); then
+    explain_unstaged_pins
+    exit 1
+fi
 
 format_cpp_file() {
     local file="$1"

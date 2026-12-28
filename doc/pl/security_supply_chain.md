@@ -250,6 +250,9 @@ Utwórz tag dopiero po włączeniu commitu wydania do `main`. CI uruchamiane prz
    `scripts/jh generate all --root . --write`: bramka odrzuca nieaktualne
    artefakty. Przy commicie hook pre-commit powtarza to dla pinów dodanych
    do commita i dołącza wynik; przejrzyj zmiany artefaktów, które wypisze.
+   Zmieniony plik `*_version.conf` dodaj do tego commita: hook sprawdza
+   checkouty względem pinów z indeksu, a przy pinie zmienionym tylko
+   w drzewie roboczym zatrzymuje się i wskazuje plik.
 6. Uruchom testy właściwe dla zmienionego modułu i odpowiedniego targetu.
 7. Jeśli aktualizacja naprawia lub ocenia CVE, dodaj wpis do
    `security/vulnerability_log.md` zawierający CVSS, flagi, których dotyczy
