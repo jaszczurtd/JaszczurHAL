@@ -63,8 +63,8 @@ The firmware checks, in this order:
 - the TLS client: a valid session with an HTTP exchange, nine more sessions
   that return their heap, a wrong host name, an unrelated CA, an expired and a
   not-yet-valid certificate (`HAL_EAUTH`), an entropy failure (`HAL_EHW`),
-  cancellation (`HAL_ECANCELED`), a peer that drops the handshake (`HAL_EIO`)
-  and a peer that never answers (`HAL_ETIMEOUT`);
+  cancellation (`HAL_ECANCELED`), a peer that drops the handshake
+  (`HAL_EPROTO`) and a peer that never answers (`HAL_ETIMEOUT`);
 - the HTTPS and plain HTTP clients;
 - MQTT, MQTTS twice, MQTTS to a wrong host name (rejected) and MQTT again after
   TLS is disabled;

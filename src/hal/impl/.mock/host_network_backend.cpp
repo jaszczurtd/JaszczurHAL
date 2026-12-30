@@ -5,7 +5,9 @@
 
 #if defined(HAL_ENABLE_NETWORK_CORE) && defined(HAL_NETWORK_BACKEND_HOST)
 
+#include "hal/core/hal_array.h"
 #include "hal/core/hal_mutex_once.h"
+#include "hal/network/jh_net_nonblocking.h"
 #include "hal/network/jh_network_backend.h"
 #include "hal/network/native_sockets/jh_native_socket_platform.h"
 #include "hal/network/native_sockets/jh_native_sockets.h"
@@ -74,7 +76,6 @@ hal_status_t resolver_resolve(const char *hostname,
  * started lookup calls it on a thread of its own and keeps the answer in its
  * place until a poll takes it. */
 constexpr size_t kLookupCount = 4u;
-constexpr size_t kLookupAddressCount = 16u;
 /* A DNS name has at most 253 characters. */
 constexpr size_t kLookupNameSize = 256u;
 
@@ -93,7 +94,7 @@ struct HostLookup {
   hal_status_t status;
   size_t count;
   char hostname[kLookupNameSize];
-  hal_net_endpoint_t addresses[kLookupAddressCount];
+  hal_net_endpoint_t addresses[JH_NET_RESOLVE_MAX_RESULTS];
 };
 
 hal_mutex_t s_lookup_mutex;
@@ -122,8 +123,8 @@ void lookup_worker(void *context) {
   auto *lookup = static_cast<HostLookup *>(context);
   size_t count = 0u;
   const hal_status_t status = jh_native_sockets_resolve_lookup(
-      lookup->hostname, lookup->family, lookup->addresses, kLookupAddressCount,
-      &count);
+      lookup->hostname, lookup->family, lookup->addresses,
+      COUNTOF(lookup->addresses), &count);
   hal_mutex_lock(s_lookup_mutex);
   lookup->status = status;
   lookup->count = count;

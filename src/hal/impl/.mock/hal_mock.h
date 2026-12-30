@@ -904,6 +904,13 @@ extern "C" {
  */
 void hal_mock_tcp_set_connect_pending_polls(uint32_t polls);
 /**
+ * @brief Let every start and every poll of a connection take time.
+ * @param ms Milliseconds that pass, as in hal_delay_ms(), before
+ *           jh_tcp_socket_connect_start() or jh_tcp_socket_connect_poll()
+ *           returns; 0 is the default.
+ */
+void hal_mock_tcp_set_connect_step_ms(uint32_t ms);
+/**
  * @brief Queue the result of one of the next connection attempts.
  *
  * Attempts take queued results in order; an empty queue falls back to

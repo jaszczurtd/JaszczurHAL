@@ -4,6 +4,7 @@
 #ifdef HAL_ENABLE_TLS
 
 #include "hal/core/jh_endian.h"
+#include "hal/security/jh_secure_random.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -16,7 +17,7 @@ HAL_WEAK_FUNCTION(jh_bearssl_client_t *, jh_bearssl_client_allocate, (void)) {
 HAL_WEAK_FUNCTION(void, jh_bearssl_client_release,
                   (jh_bearssl_client_t * provider)) {
   if (provider != NULL) {
-    memset(provider, 0, sizeof(*provider));
+    jh_secure_zeroize(provider, sizeof(*provider));
     free(provider);
   }
 }
@@ -92,7 +93,7 @@ hal_status_t jh_bearssl_client_init(jh_bearssl_client_t *provider,
                            sizeof(provider->io_buffer), 0);
   br_ssl_engine_inject_entropy(&provider->client.eng, entropy, entropy_length);
   if (!br_ssl_client_reset(&provider->client, hostname, 0)) {
-    memset(provider, 0, sizeof(*provider));
+    jh_secure_zeroize(provider, sizeof(*provider));
     return HAL_EAUTH;
   }
   return HAL_OK;

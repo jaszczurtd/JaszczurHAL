@@ -1,16 +1,22 @@
 #pragma once
 
+#include "arch.h"
 #include "err.h"
 #include "ip_addr.h"
+#include "opt.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-/* The fake follows the lwIP of ESP-IDF: a lookup fills an array of this many
- * addresses, in the call and in the callback, and leaves the unused ones
- * zero. Upstream lwIP has no such option and returns one address. */
+/* The fake follows the lwIP of ESP-IDF: the call and the callback hand over up
+ * to this many addresses. The callback gets the array of the DNS table without
+ * the number of addresses in it; those of an earlier name follow them.
+ * Upstream lwIP has no such option and returns one address. */
 #define DNS_MAX_HOST_IP 3
+
+#define LWIP_DNS_SECURE_RAND_SRC_PORT 4
+#define LWIP_DNS_SECURE LWIP_DNS_SECURE_RAND_SRC_PORT
 
 typedef void (*dns_found_callback)(const char *name, const ip_addr_t *ipaddr,
                                    void *callback_arg);

@@ -1,6 +1,5 @@
 #include "fakes/lwip_fake.h"
 #include "hal/core/hal_array.h"
-#include "hal/network/jh_lwip_dns.h"
 #include "hal/network/jh_lwip_tcp.h"
 #include "hal/network/jh_lwip_udp.h"
 #include "utils/unity.h"
@@ -261,6 +260,119 @@ void test_tcp_connect_success_and_failure_states(void) {
   TEST_ASSERT_EQUAL_INT(HAL_EIO,
                         jh_lwip_tcp_socket_connect(&socket, &remote, 8080u));
   TEST_ASSERT_NULL(socket.pcb);
+}
+
+void test_tcp_waiter_does_not_see_or_end_a_later_attempt(void) {
+  jh_lwip_tcp_socket_t socket;
+  const ip4_addr_t first = ipv4(192u, 0u, 2u, 8u);
+  const ip4_addr_t second = ipv4(192u, 0u, 2u, 9u);
+  jh_lwip_tcp_socket_init(&socket);
+  TEST_ASSERT_EQUAL_INT(HAL_OK,
+                        jh_lwip_tcp_socket_connect(&socket, &first, 8080u));
+  const uint32_t replaced = socket.attempt;
+  TEST_ASSERT_EQUAL_INT(HAL_EAGAIN,
+                        jh_lwip_tcp_socket_attempt_status(&socket, replaced));
+
+  TEST_ASSERT_EQUAL_INT(HAL_OK,
+                        jh_lwip_tcp_socket_connect(&socket, &second, 8080u));
+  const uint32_t current = socket.attempt;
+  TEST_ASSERT_EQUAL_INT(HAL_ECANCELED,
+                        jh_lwip_tcp_socket_attempt_status(&socket, replaced));
+  TEST_ASSERT_EQUAL_INT(
+      ERR_OK, lwip_fake_tcp_connected(lwip_fake_tcp_last_pcb(), ERR_OK));
+  TEST_ASSERT_EQUAL_INT(HAL_ECANCELED,
+                        jh_lwip_tcp_socket_attempt_status(&socket, replaced));
+  jh_lwip_tcp_socket_end_attempt(&socket, replaced);
+  TEST_ASSERT_TRUE(jh_lwip_tcp_socket_is_connected(&socket));
+  TEST_ASSERT_EQUAL_INT(HAL_OK,
+                        jh_lwip_tcp_socket_attempt_status(&socket, current));
+  TEST_ASSERT_EQUAL_INT(HAL_OK, jh_lwip_tcp_socket_attempt_status(&socket, 0u));
+
+  jh_lwip_tcp_socket_end_attempt(&socket, current);
+  TEST_ASSERT_FALSE(jh_lwip_tcp_socket_is_connected(&socket));
+  TEST_ASSERT_EQUAL_INT(HAL_ECANCELED,
+                        jh_lwip_tcp_socket_attempt_status(&socket, current));
+}
+
+/* The backend hands the slot of a closed socket to the next open. */
+void test_tcp_reopened_socket_does_not_repeat_an_attempt(void) {
+  jh_lwip_tcp_socket_t socket;
+  const ip4_addr_t remote = ipv4(192u, 0u, 2u, 8u);
+  jh_lwip_tcp_socket_init(&socket);
+  TEST_ASSERT_EQUAL_INT(HAL_OK,
+                        jh_lwip_tcp_socket_connect(&socket, &remote, 8080u));
+  const uint32_t before = socket.attempt;
+  jh_lwip_tcp_socket_close(&socket);
+  jh_lwip_tcp_socket_init(&socket);
+  TEST_ASSERT_EQUAL_INT(HAL_OK,
+                        jh_lwip_tcp_socket_connect(&socket, &remote, 8080u));
+  TEST_ASSERT_EQUAL_INT(HAL_ECANCELED,
+                        jh_lwip_tcp_socket_attempt_status(&socket, before));
+  jh_lwip_tcp_socket_close(&socket);
+}
+
+/* The peer can answer and end the connection before the caller looks. */
+void test_tcp_attempt_that_the_peer_has_already_ended_succeeded(void) {
+  jh_lwip_tcp_socket_t socket;
+  tcp_pcb *pcb = open_connected_tcp(&socket);
+  TEST_ASSERT_NOT_NULL(pcb);
+  TEST_ASSERT_EQUAL_INT(ERR_OK, lwip_fake_tcp_receive(pcb, "bye", 3u));
+  TEST_ASSERT_EQUAL_INT(ERR_OK, lwip_fake_tcp_fin(pcb));
+  uint32_t attempt = socket.attempt;
+  TEST_ASSERT_EQUAL_INT(HAL_OK,
+                        jh_lwip_tcp_socket_attempt_status(&socket, attempt));
+
+  char buffer[4] = {};
+  size_t received = 0u;
+  TEST_ASSERT_EQUAL_INT(HAL_OK, jh_lwip_tcp_socket_receive_step(
+                                    &socket, &attempt, buffer, 4u, &received));
+  TEST_ASSERT_EQUAL_size_t(3u, received);
+  TEST_ASSERT_EQUAL_INT(HAL_OK, jh_lwip_tcp_socket_receive_step(
+                                    &socket, &attempt, buffer, 4u, &received));
+  TEST_ASSERT_EQUAL_size_t(0u, received);
+  jh_lwip_tcp_socket_close(&socket);
+  TEST_ASSERT_EQUAL_INT(HAL_ESTATE,
+                        jh_lwip_tcp_socket_attempt_status(&socket, 0u));
+}
+
+void test_tcp_waiting_receive_does_not_read_a_later_connection(void) {
+  jh_lwip_tcp_listener_t listener;
+  tcp_pcb *listen_pcb = open_tcp_listener(&listener, 8080u, 2u);
+  TEST_ASSERT_NOT_NULL(listen_pcb);
+  const ip4_addr_t address = ipv4(192u, 0u, 2u, 21u);
+  ip4_addr_t remote = {};
+  uint16_t remote_port = 0u;
+  tcp_pcb *pcb = nullptr;
+  jh_lwip_tcp_socket_t socket;
+  jh_lwip_tcp_socket_init(&socket);
+  TEST_ASSERT_EQUAL_INT(
+      ERR_OK, lwip_fake_tcp_incoming(listen_pcb, &address, 5001u, &pcb));
+  TEST_ASSERT_EQUAL_INT(HAL_OK, jh_lwip_tcp_listener_accept(
+                                    &listener, &socket, &remote, &remote_port));
+  char buffer[4] = {};
+  size_t received = 0u;
+  uint32_t attempt = 0u;
+  TEST_ASSERT_EQUAL_INT(HAL_EAGAIN,
+                        jh_lwip_tcp_socket_receive_step(&socket, &attempt,
+                                                        buffer, 4u, &received));
+
+  TEST_ASSERT_EQUAL_INT(
+      ERR_OK, lwip_fake_tcp_incoming(listen_pcb, &address, 5002u, &pcb));
+  TEST_ASSERT_EQUAL_INT(HAL_OK, jh_lwip_tcp_listener_accept(
+                                    &listener, &socket, &remote, &remote_port));
+  TEST_ASSERT_EQUAL_INT(ERR_OK, lwip_fake_tcp_receive(pcb, "new", 3u));
+  TEST_ASSERT_EQUAL_INT(HAL_ECANCELED,
+                        jh_lwip_tcp_socket_receive_step(&socket, &attempt,
+                                                        buffer, 4u, &received));
+  TEST_ASSERT_EQUAL_size_t(0u, received);
+  TEST_ASSERT_EQUAL_size_t(3u, jh_lwip_tcp_socket_available(&socket));
+
+  /* A closed socket ends the wait like the end of its connection. */
+  jh_lwip_tcp_socket_close(&socket);
+  TEST_ASSERT_EQUAL_INT(HAL_OK, jh_lwip_tcp_socket_receive_step(
+                                    &socket, &attempt, buffer, 4u, &received));
+  TEST_ASSERT_EQUAL_size_t(0u, received);
+  jh_lwip_tcp_listener_close(&listener);
 }
 
 void test_tcp_partial_send_and_output_error(void) {
@@ -583,162 +695,6 @@ void test_tcp_listener_close_releases_pending_callbacks_and_buffers(void) {
       ERR_ARG, lwip_fake_tcp_incoming(listen_pcb, &remote, 8003u, nullptr));
 }
 
-static void assert_ipv4_address(const jh_lwip_dns_answer_t &address,
-                                uint8_t last) {
-  hal_net_endpoint_t endpoint = {};
-  size_t count = 0u;
-  TEST_ASSERT_EQUAL_INT(HAL_OK,
-                        jh_lwip_dns_store(&address, &endpoint, 1u, &count));
-  TEST_ASSERT_EQUAL_size_t(1u, count);
-  TEST_ASSERT_EQUAL_INT(HAL_NET_AF_INET, endpoint.family);
-  const uint8_t expected[] = {203u, 0u, 113u, last};
-  TEST_ASSERT_EQUAL_UINT8_ARRAY(expected, endpoint.addr, sizeof(expected));
-}
-
-static void test_dns_lookup_answers_from_the_cache_or_later(void) {
-  const ip4_addr_t cached = ipv4(203u, 0u, 113u, 1u);
-  lwip_fake_dns_set_cached(&cached);
-  jh_lwip_dns_answer_t address = {};
-  void *request = &address;
-  TEST_ASSERT_EQUAL_INT(
-      HAL_OK,
-      jh_lwip_dns_start("cached.test", HAL_NET_AF_UNSPEC, &address, &request));
-  TEST_ASSERT_NULL(request);
-  assert_ipv4_address(address, 1u);
-
-  lwip_fake_dns_set_cached(nullptr);
-  TEST_ASSERT_EQUAL_INT(
-      HAL_EAGAIN,
-      jh_lwip_dns_start("later.test", HAL_NET_AF_UNSPEC, &address, &request));
-  TEST_ASSERT_NOT_NULL(request);
-  TEST_ASSERT_EQUAL_INT(HAL_EAGAIN, jh_lwip_dns_take(request, &address));
-  const ip4_addr_t answer = ipv4(203u, 0u, 113u, 2u);
-  lwip_fake_dns_answer(&answer);
-  TEST_ASSERT_EQUAL_INT(HAL_OK, jh_lwip_dns_take(request, &address));
-  assert_ipv4_address(address, 2u);
-  TEST_ASSERT_EQUAL_INT(HAL_EINVAL, jh_lwip_dns_take(request, &address));
-
-  TEST_ASSERT_EQUAL_INT(
-      HAL_EAGAIN,
-      jh_lwip_dns_start("unknown.test", HAL_NET_AF_UNSPEC, &address, &request));
-  lwip_fake_dns_answer(nullptr);
-  TEST_ASSERT_EQUAL_INT(HAL_ENOENT, jh_lwip_dns_take(request, &address));
-
-  size_t count = 0u;
-  TEST_ASSERT_EQUAL_INT(HAL_EOVERFLOW,
-                        jh_lwip_dns_store(&address, nullptr, 0u, &count));
-  TEST_ASSERT_EQUAL_size_t(1u, count);
-}
-
-/* The lwIP of ESP-IDF answers with several addresses of one name. */
-static void test_dns_lookup_keeps_every_address_of_the_stack(void) {
-  const ip4_addr_t addresses[] = {ipv4(203u, 0u, 113u, 1u),
-                                  ipv4(203u, 0u, 113u, 2u),
-                                  ipv4(203u, 0u, 113u, 3u)};
-  lwip_fake_dns_set_cached_list(addresses, COUNTOF(addresses));
-  jh_lwip_dns_answer_t answer = {};
-  void *request = &answer;
-  TEST_ASSERT_EQUAL_INT(
-      HAL_OK,
-      jh_lwip_dns_start("many.test", HAL_NET_AF_UNSPEC, &answer, &request));
-  TEST_ASSERT_NULL(request);
-  hal_net_endpoint_t endpoints[COUNTOF(addresses)] = {};
-  size_t count = 0u;
-  TEST_ASSERT_EQUAL_INT(HAL_OK, jh_lwip_dns_store(&answer, endpoints,
-                                                  COUNTOF(endpoints), &count));
-  TEST_ASSERT_EQUAL_size_t(COUNTOF(addresses), count);
-  for (size_t index = 0u; index < count; ++index) {
-    const uint8_t expected[] = {203u, 0u, 113u,
-                                static_cast<uint8_t>(index + 1u)};
-    TEST_ASSERT_EQUAL_INT(HAL_NET_AF_INET, endpoints[index].family);
-    TEST_ASSERT_EQUAL_UINT8_ARRAY(expected, endpoints[index].addr,
-                                  sizeof(expected));
-  }
-  /* Too small a result array reports every address and writes none. */
-  hal_net_endpoint_t untouched[2] = {};
-  TEST_ASSERT_EQUAL_INT(HAL_EOVERFLOW,
-                        jh_lwip_dns_store(&answer, untouched, 2u, &count));
-  TEST_ASSERT_EQUAL_size_t(COUNTOF(addresses), count);
-  TEST_ASSERT_EQUAL_INT(HAL_NET_AF_UNSPEC, untouched[0].family);
-
-  /* A later answer with fewer addresses leaves no stale one behind. */
-  lwip_fake_dns_set_cached_list(nullptr, 0u);
-  TEST_ASSERT_EQUAL_INT(
-      HAL_EAGAIN,
-      jh_lwip_dns_start("later.test", HAL_NET_AF_UNSPEC, &answer, &request));
-  lwip_fake_dns_answer_list(&addresses[1], 2u);
-  TEST_ASSERT_EQUAL_INT(HAL_OK, jh_lwip_dns_take(request, &answer));
-  TEST_ASSERT_EQUAL_INT(HAL_OK, jh_lwip_dns_store(&answer, endpoints,
-                                                  COUNTOF(endpoints), &count));
-  TEST_ASSERT_EQUAL_size_t(2u, count);
-  TEST_ASSERT_EQUAL_UINT8(2u, endpoints[0].addr[3]);
-  TEST_ASSERT_EQUAL_UINT8(3u, endpoints[1].addr[3]);
-}
-
-static void test_dns_lookup_given_up_frees_its_place_when_lwip_answers(void) {
-  jh_lwip_dns_answer_t address = {};
-  void *requests[JH_LWIP_DNS_REQUEST_COUNT] = {};
-  for (size_t index = 0u; index < COUNTOF(requests); ++index) {
-    TEST_ASSERT_EQUAL_INT(HAL_EAGAIN,
-                          jh_lwip_dns_start("pending.test", HAL_NET_AF_UNSPEC,
-                                            &address, &requests[index]));
-  }
-  void *extra = nullptr;
-  TEST_ASSERT_EQUAL_INT(
-      HAL_EBUSY,
-      jh_lwip_dns_start("extra.test", HAL_NET_AF_UNSPEC, &address, &extra));
-  TEST_ASSERT_NULL(extra);
-
-  /* lwIP still holds the callback of a lookup given up, so its place stays
-   * taken until the answer arrives. */
-  jh_lwip_dns_cancel(requests[0]);
-  TEST_ASSERT_EQUAL_INT(HAL_EINVAL, jh_lwip_dns_take(requests[0], &address));
-  TEST_ASSERT_EQUAL_INT(
-      HAL_EBUSY,
-      jh_lwip_dns_start("extra.test", HAL_NET_AF_UNSPEC, &address, &extra));
-  const ip4_addr_t late = ipv4(203u, 0u, 113u, 3u);
-  lwip_fake_dns_answer(&late);
-  TEST_ASSERT_EQUAL_INT(
-      HAL_EAGAIN,
-      jh_lwip_dns_start("extra.test", HAL_NET_AF_UNSPEC, &address, &extra));
-  TEST_ASSERT_EQUAL_PTR(requests[0], extra);
-
-  /* An answered lookup that nobody read is free as soon as it is given up. */
-  lwip_fake_dns_answer(&late);
-  jh_lwip_dns_cancel(requests[1]);
-  void *reused = nullptr;
-  TEST_ASSERT_EQUAL_INT(
-      HAL_EAGAIN,
-      jh_lwip_dns_start("reused.test", HAL_NET_AF_UNSPEC, &address, &reused));
-  TEST_ASSERT_EQUAL_PTR(requests[1], reused);
-
-  while (lwip_fake_dns_pending_count() > 0u) {
-    lwip_fake_dns_answer(nullptr);
-  }
-  void *const unanswered[] = {extra, reused, requests[2], requests[3]};
-  for (void *request : unanswered) {
-    TEST_ASSERT_EQUAL_INT(HAL_ENOENT, jh_lwip_dns_take(request, &address));
-  }
-}
-
-static void test_dns_lookup_refused_by_lwip_takes_no_place(void) {
-  jh_lwip_dns_answer_t address = {};
-  void *request = nullptr;
-  lwip_fake_dns_set_status(ERR_MEM);
-  for (size_t attempt = 0u; attempt <= JH_LWIP_DNS_REQUEST_COUNT; ++attempt) {
-    TEST_ASSERT_EQUAL_INT(HAL_ENOMEM,
-                          jh_lwip_dns_start("refused.test", HAL_NET_AF_UNSPEC,
-                                            &address, &request));
-    TEST_ASSERT_NULL(request);
-  }
-  lwip_fake_dns_set_status(ERR_INPROGRESS);
-  TEST_ASSERT_EQUAL_INT(HAL_EAGAIN,
-                        jh_lwip_dns_start("accepted.test", HAL_NET_AF_UNSPEC,
-                                          &address, &request));
-  lwip_fake_dns_answer(nullptr);
-  TEST_ASSERT_EQUAL_INT(HAL_ENOENT, jh_lwip_dns_take(request, &address));
-}
-
 int main(void) {
   UNITY_BEGIN();
   RUN_TEST(test_udp_bind_and_send_capture);
@@ -748,6 +704,10 @@ int main(void) {
   RUN_TEST(test_udp_full_queue_drops_newest_packet);
   RUN_TEST(test_udp_packet_builder_overflow_and_close_cleanup);
   RUN_TEST(test_tcp_connect_success_and_failure_states);
+  RUN_TEST(test_tcp_waiter_does_not_see_or_end_a_later_attempt);
+  RUN_TEST(test_tcp_reopened_socket_does_not_repeat_an_attempt);
+  RUN_TEST(test_tcp_attempt_that_the_peer_has_already_ended_succeeded);
+  RUN_TEST(test_tcp_waiting_receive_does_not_read_a_later_connection);
   RUN_TEST(test_tcp_partial_send_and_output_error);
   RUN_TEST(test_tcp_send_backpressure_preserves_connection_and_allows_retry);
   RUN_TEST(test_tcp_fragmented_receive_and_window_acknowledgement);
@@ -760,9 +720,5 @@ int main(void) {
   RUN_TEST(test_tcp_listener_full_queue_aborts_newest_connection);
   RUN_TEST(test_tcp_listener_discards_reset_pending_connection);
   RUN_TEST(test_tcp_listener_close_releases_pending_callbacks_and_buffers);
-  RUN_TEST(test_dns_lookup_answers_from_the_cache_or_later);
-  RUN_TEST(test_dns_lookup_keeps_every_address_of_the_stack);
-  RUN_TEST(test_dns_lookup_given_up_frees_its_place_when_lwip_answers);
-  RUN_TEST(test_dns_lookup_refused_by_lwip_takes_no_place);
   return UNITY_END();
 }

@@ -63,7 +63,7 @@ Firmware sprawdza, w tej kolejności:
 - klienta TLS: poprawną sesję z wymianą HTTP, dziewięć kolejnych sesji, które
   oddają pamięć sterty, błędną nazwę hosta, obce CA, certyfikat wygasły
   i jeszcze nieważny (`HAL_EAUTH`), błąd entropii (`HAL_EHW`), anulowanie
-  (`HAL_ECANCELED`), serwer zrywający handshake (`HAL_EIO`) i serwer, który
+  (`HAL_ECANCELED`), serwer zrywający handshake (`HAL_EPROTO`) i serwer, który
   nie odpowiada (`HAL_ETIMEOUT`);
 - klientów HTTPS i zwykłego HTTP;
 - MQTT, dwa razy MQTTS, MQTTS do błędnej nazwy hosta (odrzucone) i MQTT po

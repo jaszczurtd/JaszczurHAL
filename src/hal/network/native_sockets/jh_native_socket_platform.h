@@ -21,7 +21,6 @@
 
 #if defined(HAL_NETWORK_BACKEND_ESP_IDF)
 #include <lwip/errno.h>
-#include <lwip/netdb.h>
 #include <lwip/sockets.h>
 
 #include <errno.h>
@@ -357,16 +356,6 @@ static inline int jh_native_socket_error(jh_native_fd_t fd, int *out_error) {
 #endif
 }
 
-static inline int jh_native_getpeername(jh_native_fd_t fd,
-                                        struct sockaddr *address,
-                                        jh_native_socklen_t *length) {
-#if defined(JH_NATIVE_SOCKETS_LWIP)
-  return lwip_getpeername(fd, address, length);
-#else
-  return getpeername(fd, address, length);
-#endif
-}
-
 static inline void jh_native_shutdown(jh_native_fd_t fd) {
 #if defined(JH_NATIVE_SOCKETS_LWIP)
   (void)lwip_shutdown(fd, JH_NATIVE_SHUT_RDWR);
@@ -529,23 +518,5 @@ static inline int jh_native_wait(jh_native_fd_t fd, bool read, bool write,
                                         FD_ISSET(fd, &read_set) != 0);
   }
   return status;
-#endif
-}
-
-static inline int jh_native_getaddrinfo(const char *hostname,
-                                        const struct addrinfo *hints,
-                                        struct addrinfo **out_result) {
-#if defined(JH_NATIVE_SOCKETS_LWIP)
-  return lwip_getaddrinfo(hostname, NULL, hints, out_result);
-#else
-  return getaddrinfo(hostname, NULL, hints, out_result);
-#endif
-}
-
-static inline void jh_native_freeaddrinfo(struct addrinfo *result) {
-#if defined(JH_NATIVE_SOCKETS_LWIP)
-  lwip_freeaddrinfo(result);
-#else
-  freeaddrinfo(result);
 #endif
 }

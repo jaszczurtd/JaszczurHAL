@@ -902,6 +902,88 @@ target_compile_definitions(test_lwip_raw_engines PRIVATE
 jh_enable_host_warnings(test_lwip_raw_engines ERRORS)
 add_test(NAME test_lwip_raw_engines COMMAND test_lwip_raw_engines)
 
+add_executable(test_rp2040_tcp_backend
+    test_rp2040_tcp_backend.cpp
+    fakes/lwip_fake.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../src/hal/impl/rp2040/hal_tcp.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../src/hal/network/jh_lwip_tcp.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../src/utils/unity.c
+)
+target_include_directories(test_rp2040_tcp_backend PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/fakes
+    ${CMAKE_CURRENT_SOURCE_DIR}/../src
+)
+target_compile_definitions(test_rp2040_tcp_backend PRIVATE
+    HAL_TARGET_RP2040=1
+    HAL_BOARD_PROFILE_RP_PICO_W=1
+    HAL_NETWORK_BACKEND_CYW43=1
+    HAL_CYW43_BUS_PICO_PIO=1
+    HAL_CYW43_STACK_LWIP=1
+    HAL_CYW43_MAX_TRANSACTION_BYTES=2048u
+    HAL_ENABLE_WIFI=1
+    HAL_ENABLE_TCP=1
+    HAL_ENABLE_UNITY
+    UNITY_INCLUDE_CONFIG_H
+)
+jh_enable_host_warnings(test_rp2040_tcp_backend ERRORS)
+add_test(NAME test_rp2040_tcp_backend COMMAND test_rp2040_tcp_backend)
+
+# The lookups of the lwIP backends, on a fake DNS client and on the one of
+# ESP-IDF. The HAL reads the DNS table of the latter, so an SDK update that
+# changes it fails here. The esp-idf stage of runalltests.sh runs the second
+# test after it has installed the SDK, so it cannot be skipped there.
+function(jh_add_lwip_dns_test TEST_NAME)
+    add_executable(${TEST_NAME}
+        test_lwip_dns.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src/utils/unity.c
+        ${ARGN}
+    )
+    target_include_directories(${TEST_NAME} PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src
+    )
+    target_compile_definitions(${TEST_NAME} PRIVATE
+        HAL_TARGET_MOCK=1
+        HAL_ENABLE_UNITY
+        UNITY_INCLUDE_CONFIG_H
+    )
+    target_link_libraries(${TEST_NAME} PRIVATE hal_mock)
+    jh_enable_host_warnings(${TEST_NAME} ERRORS)
+    add_test(NAME ${TEST_NAME} COMMAND ${TEST_NAME})
+endfunction()
+jh_add_lwip_dns_test(test_lwip_dns fakes/lwip_dns_fake.cpp)
+target_include_directories(test_lwip_dns BEFORE PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/fakes)
+set(_jh_idf_dir "$ENV{JH_ESP_IDF_DIR}")
+if(NOT _jh_idf_dir)
+    set(_jh_idf_dir "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/esp-idf")
+endif()
+set(_jh_idf_lwip_src "${_jh_idf_dir}/components/lwip/lwip/src")
+if(EXISTS "${_jh_idf_lwip_src}/core/dns.c")
+    add_library(lwip_esp_idf_dns STATIC
+        ${_jh_idf_lwip_src}/core/def.c
+        ${_jh_idf_lwip_src}/core/dns.c
+        ${_jh_idf_lwip_src}/core/ip.c
+        ${_jh_idf_lwip_src}/core/mem.c
+        ${_jh_idf_lwip_src}/core/memp.c
+        ${_jh_idf_lwip_src}/core/pbuf.c
+        ${_jh_idf_lwip_src}/core/ipv4/ip4_addr.c
+        ${_jh_idf_lwip_src}/core/ipv6/ip6_addr.c
+    )
+    target_include_directories(lwip_esp_idf_dns PUBLIC
+        ${CMAKE_CURRENT_SOURCE_DIR}/lwip_esp_idf
+        ${CMAKE_CURRENT_SOURCE_DIR}/lwip_host
+        ${_jh_idf_lwip_src}/include
+    )
+    jh_add_lwip_dns_test(test_lwip_dns_esp_idf fakes/lwip_dns_esp_idf.cpp)
+    target_link_libraries(test_lwip_dns_esp_idf PRIVATE lwip_esp_idf_dns)
+else()
+    add_test(NAME test_lwip_dns_esp_idf COMMAND ${CMAKE_COMMAND} -E echo
+        "Skipping the DNS client of ESP-IDF: its checkout is missing")
+    set_tests_properties(test_lwip_dns_esp_idf PROPERTIES
+        SKIP_REGULAR_EXPRESSION "Skipping the DNS client of ESP-IDF:")
+endif()
+
 add_executable(test_network_service
     test_network_service.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../src/hal/network/jh_network_service.cpp
@@ -2809,6 +2891,43 @@ target_compile_definitions(test_esp32_adc_scan_backend PRIVATE
 jh_enable_host_warnings(test_esp32_adc_scan_backend ERRORS)
 target_link_libraries(test_esp32_adc_scan_backend PRIVATE Threads::Threads)
 add_test(NAME test_esp32_adc_scan_backend COMMAND test_esp32_adc_scan_backend)
+
+# The ESP32 network backend on threads of the host, with and without core
+# locking in lwIP.
+set(_esp_idf_network ${CMAKE_CURRENT_BINARY_DIR}/esp_idf_network)
+foreach(_header IN ITEMS esp_event esp_netif esp_netif_net_stack esp_wifi
+        esp_wifi_default freertos/FreeRTOS freertos/event_groups freertos/semphr
+        freertos/task lwip/netifapi lwip/sockets lwip/tcpip ping/ping_sock)
+    file(CONFIGURE OUTPUT ${_esp_idf_network}/${_header}.h
+        CONTENT "#include \"esp_idf_network.h\"\n" @ONLY)
+endforeach()
+foreach(_core_locking IN ITEMS 1 0)
+    set(_test test_esp32_network_stack)
+    if(NOT _core_locking)
+        string(APPEND _test _without_core_locking)
+    endif()
+    add_executable(${_test}
+        test_esp32_network_stack.cpp
+        fakes/esp_idf_network/esp_idf_network.cpp
+        fakes/host_sync/hal_sync_host.cpp
+        fakes/lwip_dns_fake.cpp
+        ${_esp32_backend_dir}/esp32_network_backend.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src/utils/unity.c)
+    target_include_directories(${_test} PRIVATE
+        ${_esp_idf_network}
+        ${CMAKE_CURRENT_SOURCE_DIR}
+        ${CMAKE_CURRENT_SOURCE_DIR}/fakes
+        ${CMAKE_CURRENT_SOURCE_DIR}/fakes/esp_idf_network
+        ${CMAKE_CURRENT_SOURCE_DIR}/fakes/esp_idf
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src)
+    target_compile_definitions(${_test} PRIVATE
+        HAL_TARGET_ESP32_S3=1 HAL_BOARD_PROFILE_WAVESHARE_ESP32_S3_ZERO=1
+        HAL_ENABLE_WIFI LWIP_TCPIP_CORE_LOCKING=${_core_locking}
+        HAL_ENABLE_UNITY UNITY_INCLUDE_CONFIG_H)
+    jh_enable_host_warnings(${_test} ERRORS)
+    target_link_libraries(${_test} PRIVATE Threads::Threads)
+    add_test(NAME ${_test} COMMAND ${_test})
+endforeach()
 add_stm32_gpio_host_test(test_stm32_hal_gpio)
 # PWM pin timing; the second build reserves TIM3 for FDCAN timestamps.
 foreach(_jh_pwm_variant IN ITEMS "" _can_tim3)
@@ -3055,6 +3174,30 @@ jh_enable_host_warnings(test_hal_config_storage_flags)
 add_test(NAME test_hal_config_storage_flags COMMAND test_hal_config_storage_flags)
 add_hal_test(test_hal_udp)
 add_hal_test(test_hal_tcp)
+# The mock with the clock of the host instead of the simulated one.
+add_executable(test_hal_tcp_mock_real_time
+    test_hal_tcp_mock_real_time.cpp
+    ${CMAKE_SOURCE_DIR}/src/hal/core/hal_assert.cpp
+    ${CMAKE_SOURCE_DIR}/src/hal/debug/hal_debug_format.cpp
+    ${CMAKE_SOURCE_DIR}/src/hal/impl/.mock/hal_net.cpp
+    ${CMAKE_SOURCE_DIR}/src/hal/impl/.mock/hal_serial.cpp
+    ${CMAKE_SOURCE_DIR}/src/hal/impl/.mock/hal_sync.cpp
+    ${CMAKE_SOURCE_DIR}/src/hal/impl/.mock/hal_system.cpp
+    ${CMAKE_SOURCE_DIR}/src/hal/impl/.mock/hal_tcp.cpp
+    ${CMAKE_SOURCE_DIR}/src/hal/serial/hal_serial.cpp
+    ${CMAKE_SOURCE_DIR}/src/utils/unity.c
+)
+target_include_directories(test_hal_tcp_mock_real_time PRIVATE
+    ${CMAKE_SOURCE_DIR}/src)
+target_compile_definitions(test_hal_tcp_mock_real_time PRIVATE
+    HAL_TARGET_MOCK=1
+    HAL_HOST_REAL_TIME
+    HAL_ENABLE_TCP
+    HAL_ENABLE_UNITY
+    UNITY_INCLUDE_CONFIG_H
+)
+jh_enable_host_warnings(test_hal_tcp_mock_real_time ERRORS)
+add_test(NAME test_hal_tcp_mock_real_time COMMAND test_hal_tcp_mock_real_time)
 add_hal_test(test_hal_http_server)
 add_hal_test(test_hal_http_files)
 add_hal_test(test_hal_websocket)
@@ -3071,12 +3214,14 @@ target_compile_definitions(test_hal_host_network PRIVATE
 target_link_libraries(test_hal_host_network PRIVATE hal_host_network)
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     # The resolver tests hold getaddrinfo() back, answer test names and refuse
-    # a worker thread; a TCP test makes the system report a socket error.
+    # a worker thread; the TCP tests make the system report a socket error and
+    # check the socket from another thread before connect() returns.
     target_compile_definitions(test_hal_host_network PRIVATE
         JH_TEST_WRAPPED_SYSTEM_CALLS)
     target_link_options(test_hal_host_network PRIVATE
         "-Wl,--wrap=getaddrinfo" "-Wl,--wrap=freeaddrinfo"
-        "-Wl,--wrap=jb_thread_start" "-Wl,--wrap=poll" "-Wl,--wrap=getsockopt")
+        "-Wl,--wrap=jb_thread_start" "-Wl,--wrap=poll" "-Wl,--wrap=getsockopt"
+        "-Wl,--wrap=connect" "-Wl,--wrap=recv")
 endif()
 jh_enable_host_warnings(test_hal_host_network ERRORS)
 add_test(NAME test_hal_host_network COMMAND test_hal_host_network)
@@ -3092,8 +3237,24 @@ else()
     add_hal_test(test_bsd_sockets)
 endif()
 add_hal_test(test_hal_tls)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    # The deadline tests give the steps of the TLS engine themselves.
+    target_compile_definitions(test_hal_tls PRIVATE JH_TEST_WRAPPED_TLS_ENGINE)
+    target_link_options(test_hal_tls PRIVATE
+        "-Wl,--wrap=jh_bearssl_engine_poll" "-Wl,--wrap=hal_mutex_lock")
+endif()
 add_hal_test(test_hal_http_client)
 add_hal_test(test_bearssl_provider)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    # An optimizing compiler drops a plain memset() before free(), so the test
+    # builds the provider that way whatever the build type.
+    target_sources(test_bearssl_provider PRIVATE
+        ${CMAKE_SOURCE_DIR}/src/hal/network/tls/BearSSL/jh_bearssl_provider.cpp)
+    target_compile_options(test_bearssl_provider PRIVATE -O2)
+    target_compile_definitions(test_bearssl_provider PRIVATE
+        JH_TEST_WRAPPED_FREE)
+    target_link_options(test_bearssl_provider PRIVATE "-Wl,--wrap=free")
+endif()
 
 add_library(test_tls_without_bsd_compile OBJECT
     fixtures/tls_without_bsd_config_probe.cpp
@@ -3129,7 +3290,8 @@ if(JH_OPENSSL_EXECUTABLE AND NOT WIN32)
         test_bearssl_native_client.cpp
         ${CMAKE_SOURCE_DIR}/src/hal/network/tls/BearSSL/jh_bearssl_bsd_io.cpp
         ${CMAKE_SOURCE_DIR}/src/hal/network/tls/BearSSL/jh_bearssl_engine.cpp
-        ${CMAKE_SOURCE_DIR}/src/hal/network/tls/BearSSL/jh_bearssl_provider.cpp)
+        ${CMAKE_SOURCE_DIR}/src/hal/network/tls/BearSSL/jh_bearssl_provider.cpp
+        ${CMAKE_SOURCE_DIR}/src/hal/security/jh_secure_random.cpp)
     target_compile_definitions(test_bearssl_native_client PRIVATE
         HAL_ENABLE_TLS HAL_ENABLE_BSD_SOCKETS)
     target_include_directories(test_bearssl_native_client PRIVATE

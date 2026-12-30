@@ -89,17 +89,9 @@ hal_status_t jh_native_sockets_resolve_validate(
     const char *hostname, hal_net_family_t family_hint,
     const hal_net_endpoint_t *results, size_t capacity, size_t *out_count);
 
+#if defined(HAL_NETWORK_BACKEND_HOST)
 /**
- * @brief Tell whether two endpoints name the same address.
- *
- * Compares the family, the address bytes and, for IPv6, the scope; ports are
- * ignored. A NULL endpoint never equals anything.
- */
-bool jh_native_sockets_same_address(const hal_net_endpoint_t *first,
-                                    const hal_net_endpoint_t *second);
-
-/**
- * @brief Resolve @p hostname through the native getaddrinfo().
+ * @brief Resolve @p hostname through getaddrinfo() of the host.
  *
  * Call after jh_native_sockets_resolve_validate() and the backend's own
  * readiness checks. Results carry port 0 and hold each address once, also when
@@ -116,20 +108,7 @@ hal_status_t jh_native_sockets_resolve_lookup(const char *hostname,
                                               hal_net_endpoint_t *results,
                                               size_t capacity,
                                               size_t *out_count);
-
-/**
- * @brief resolve_poll of a resolver that offers no lookup in steps.
- *
- * Such a resolver never hands out a request, so every call is a caller error.
- * @return HAL_EINVAL; *out_count is set to zero when it is not NULL.
- */
-hal_status_t jh_native_sockets_resolve_poll_none(void *request,
-                                                 hal_net_endpoint_t *results,
-                                                 size_t capacity,
-                                                 size_t *out_count);
-
-/** @brief resolve_cancel of a resolver that offers no lookup in steps. */
-void jh_native_sockets_resolve_cancel_none(void *request);
+#endif
 
 #ifdef __cplusplus
 }

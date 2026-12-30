@@ -23,6 +23,14 @@
 extern "C" {
 #endif
 
+/** Most addresses, IPv4 and IPv6 together, that a lookup in steps, hal_tls and
+ * hal_net_resolve_ipv4_ex() take for one name. */
+#if defined(HAL_NETWORK_BACKEND_HOST)
+#define JH_NET_RESOLVE_MAX_RESULTS 16u
+#else
+#define JH_NET_RESOLVE_MAX_RESULTS 8u
+#endif
+
 /**
  * @brief Start a lookup of @p host_or_ip.
  *
@@ -32,8 +40,8 @@ extern "C" {
  * @param out_request Set to the pending request on HAL_EAGAIN, otherwise to
  *        NULL.
  * @return HAL_OK when @p results and @p out_count are filled, HAL_EAGAIN when
- *         the lookup is pending, HAL_EBUSY when the backend holds no further
- *         pending lookup, or the error of hal_net_resolve_ex().
+ *         the lookup is pending, HAL_EBUSY or, from lwIP, HAL_ENOMEM when no
+ *         further lookup fits, or the error of hal_net_resolve_ex().
  */
 hal_status_t jh_net_resolve_start(const char *host_or_ip,
                                   hal_net_family_t family_hint,
@@ -59,7 +67,8 @@ void jh_net_resolve_cancel(void *request);
 /**
  * @brief Start connecting @p socket to @p remote.
  *
- * Closing the socket gives up an attempt in progress.
+ * Closing the socket gives up an attempt in progress. One task owns the socket
+ * until the attempt ends: a poll reports whatever attempt the socket holds.
  *
  * @return HAL_OK when connected, HAL_EAGAIN while in progress, or the error of
  *         hal_tcp_socket_connect_ex() without its timeout.

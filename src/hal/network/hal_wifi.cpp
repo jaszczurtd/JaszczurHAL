@@ -409,9 +409,9 @@ hal_status_t hal_wifi_ping_status_ex(const char *host_or_ip,
     return runtime_status;
   }
   hal_net_endpoint_t remote = {};
-  size_t count = 0u;
-  hal_status_t status =
-      hal_net_resolve_ex(host_or_ip, HAL_NET_AF_INET, &remote, 1u, &count);
+  remote.family = HAL_NET_AF_INET;
+  remote.addr_len = HAL_NET_IPV4_ADDR_LEN;
+  hal_status_t status = hal_net_resolve_ipv4_ex(host_or_ip, remote.addr);
   const jh_network_wifi_ops_t *ops = wifi_ops();
   if (status == HAL_OK) {
     status = ops != nullptr && ops->ping != nullptr

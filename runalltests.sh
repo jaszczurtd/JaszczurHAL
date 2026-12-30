@@ -854,6 +854,18 @@ check_library_package() {
         -P "${SCRIPT_DIR}/tests/check_library_package.cmake"
 }
 
+# The HAL reads the DNS table of ESP-IDF, so its lookups run on the DNS client
+# of the pinned SDK. The host stage skips this test without the checkout.
+check_esp_idf_dns_client() {
+    local build="${GATE_BUILD_ROOT}/esp-idf/dns-host"
+    info "Running the lookups of the HAL on the DNS client of the pinned ESP-IDF..."
+    rm -rf -- "${build}"
+    with_minimum_cmake cmake -S . -B "${build}"
+    with_minimum_cmake cmake --build "${build}" --parallel "${JOBS}" \
+        --target test_lwip_dns_esp_idf
+    "${build}/tests/test_lwip_dns_esp_idf"
+}
+
 stage_esp_idf() {
     local phase3="${GATE_BUILD_ROOT}/esp-idf/esp32s3-phase3"
     local gamepad="${GATE_BUILD_ROOT}/esp-idf/esp32-gamepad"
@@ -878,6 +890,7 @@ stage_esp_idf() {
         exit 1
     fi
     rmdir "${phase3_tmp}"
+    check_esp_idf_dns_client
 
     info "Building the ESP32 Classic gamepad fixture with pinned ESP-IDF..."
     run_esp_build "${LOG_ROOT}/jh_esp32_gamepad.log" "${gamepad}" \

@@ -34,6 +34,7 @@ unsigned s_resolve_pending_polls;
 bool s_resolve_start_without_request;
 bool s_resolve_request_taken;
 unsigned s_resolve_cancel_calls;
+bool s_backend_without_dns;
 /* Polls a started connection stays in progress for. */
 unsigned s_tcp_connect_pending_polls;
 int s_resolve_request;
@@ -345,6 +346,12 @@ jh_network_backend_selected(void) {
       &kTcpOps,
       &kUdpOps,
   };
+  static jh_network_backend_descriptor_t without_dns;
+  if (s_backend_without_dns) {
+    without_dns = backend;
+    without_dns.capabilities &= ~JH_NET_CAP_DNS;
+    return &without_dns;
+  }
   return &backend;
 }
 
@@ -363,6 +370,7 @@ void setUp(void) {
   s_resolve_start_without_request = false;
   s_resolve_request_taken = false;
   s_resolve_cancel_calls = 0u;
+  s_backend_without_dns = false;
   s_tcp_connect_pending_polls = 0u;
   s_join_status = HAL_OK;
   s_tcp_handle = nullptr;
@@ -575,6 +583,24 @@ void test_stepwise_lookup_goes_through_the_facade(void) {
                                              &result, 1u, &count, nullptr));
 }
 
+void test_backend_without_dns_ends_a_lookup(void) {
+  TEST_ASSERT_EQUAL_INT(HAL_OK,
+                        hal_wifi_begin_station_ex("ssid", "password", false));
+  s_backend_without_dns = true;
+  hal_net_endpoint_t result{};
+  size_t count = 1u;
+  void *request = &count;
+  TEST_ASSERT_EQUAL_INT(
+      HAL_EUNSUPPORTED,
+      hal_net_resolve_ex("host.test", HAL_NET_AF_INET, &result, 1u, &count));
+  TEST_ASSERT_EQUAL_size_t(0u, count);
+  TEST_ASSERT_EQUAL_INT(HAL_EUNSUPPORTED,
+                        jh_net_resolve_start("host.test", HAL_NET_AF_INET,
+                                             &result, 1u, &count, &request));
+  TEST_ASSERT_NULL(request);
+  TEST_ASSERT_EQUAL_UINT32(0u, s_resolve_calls);
+}
+
 void test_lookup_is_given_up_after_the_network_went_away(void) {
   TEST_ASSERT_EQUAL_INT(HAL_OK,
                         hal_wifi_begin_station_ex("ssid", "password", false));
@@ -745,6 +771,7 @@ int main(void) {
   RUN_TEST(test_numeric_ipv4_parsing_does_not_require_radio_access);
 #if !defined(JH_TEST_NETWORK_BOARD_ABSENT)
   RUN_TEST(test_stepwise_lookup_goes_through_the_facade);
+  RUN_TEST(test_backend_without_dns_ends_a_lookup);
   RUN_TEST(test_lookup_is_given_up_after_the_network_went_away);
   RUN_TEST(test_stepwise_connection_goes_through_the_socket_handle);
 #endif

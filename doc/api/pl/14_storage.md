@@ -38,6 +38,16 @@ pamięci flash, albo zewnętrznego układu AT24C256 przez to samo API
 `hal_eeprom_*`. `hal_kv` opiera się na tym, który backend EEPROM został
 wybrany.
 
+**Wgrywanie UF2 na RP2350 A2:** z powodu erraty RP2350-E10 Pico SDK zleca
+picotool dodanie do pliku UF2 dodatkowego bloku, a ROM rewizji A2 kasuje sektor
+wskazany przez ten blok. Domyślny adres `0x10ffff00` wybiera ostatni sektor
+flash, który należy do wewnętrznej rezerwacji EEPROM, a także do banku `hal_kv`,
+jeśli sięga tam zakres podany w `hal_kv_init_ex()`. Buildy HAL wskazują zamiast
+niego pierwszy sektor obrazu, więc wgranie UF2 zachowuje zapisane dane. Pliki
+zbudowane starszym HAL przebuduj przed skopiowaniem na płytkę z A2.
+`picotool uf2 convert` dodaje ten blok tylko z opcją `--abs-block`; gdy sam jej
+używasz, podaj po niej adres początku obrazu.
+
 ```c
 #include <hal/storage/hal_eeprom.h>
 

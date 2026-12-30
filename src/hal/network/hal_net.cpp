@@ -4,6 +4,7 @@
                                  defined(HAL_NETWORK_BACKEND_ESP_IDF) ||       \
                                  defined(HAL_NETWORK_BACKEND_HOST))
 
+#include "hal/core/hal_array.h"
 #include "hal/network/hal_net.h"
 #include "hal/network/jh_net_address_utils.h"
 #include "hal/network/jh_net_nonblocking.h"
@@ -121,8 +122,9 @@ static hal_status_t resolver_ops(const jh_network_resolver_ops_t **out_ops) {
   return validation;
 }
 
-/* Everything a lookup does before it asks the resolver. HAL_EAGAIN: the name
- * needs the resolver in @p out_ops. */
+/* Everything a lookup does before it asks the resolver. Sets @p out_ops only
+ * for a name that the resolver has to look up; otherwise the returned status
+ * ends the lookup. */
 static hal_status_t resolve_prepare(const char *host_or_ip,
                                     hal_net_family_t family_hint,
                                     hal_net_endpoint_t *results,
@@ -139,15 +141,9 @@ static hal_status_t resolve_prepare(const char *host_or_ip,
       family_hint != HAL_NET_AF_INET6) {
     return HAL_EINVAL;
   }
-  hal_status_t status =
+  const hal_status_t status =
       resolve_literal(host_or_ip, family_hint, results, capacity, out_count);
-  if (status == HAL_EAGAIN) {
-    status = resolver_ops(out_ops);
-    if (status == HAL_OK) {
-      status = HAL_EAGAIN;
-    }
-  }
-  return status;
+  return status == HAL_EAGAIN ? resolver_ops(out_ops) : status;
 }
 
 hal_status_t hal_net_resolve_ex(const char *host_or_ip,
@@ -157,9 +153,9 @@ hal_status_t hal_net_resolve_ex(const char *host_or_ip,
   const jh_network_resolver_ops_t *ops = nullptr;
   const hal_status_t status = resolve_prepare(host_or_ip, family_hint, results,
                                               capacity, out_count, &ops);
-  return status == HAL_EAGAIN ? ops->resolve(host_or_ip, family_hint, results,
-                                             capacity, out_count)
-                              : status;
+  return ops != nullptr ? ops->resolve(host_or_ip, family_hint, results,
+                                       capacity, out_count)
+                        : status;
 }
 
 hal_status_t jh_net_resolve_start(const char *host_or_ip,
@@ -173,7 +169,7 @@ hal_status_t jh_net_resolve_start(const char *host_or_ip,
   const jh_network_resolver_ops_t *ops = nullptr;
   const hal_status_t status = resolve_prepare(host_or_ip, family_hint, results,
                                               capacity, out_count, &ops);
-  if (status != HAL_EAGAIN) {
+  if (ops == nullptr) {
     return status;
   }
   const hal_status_t started = ops->resolve_start(
@@ -218,12 +214,12 @@ hal_status_t hal_net_resolve_ipv4_ex(const char *host_or_ip,
     return HAL_EINVAL;
   }
   memset(out_addr, 0, HAL_NET_IPV4_ADDR_LEN);
-  hal_net_endpoint_t result = {};
+  hal_net_endpoint_t results[JH_NET_RESOLVE_MAX_RESULTS] = {};
   size_t count = 0u;
-  const hal_status_t status =
-      hal_net_resolve_ex(host_or_ip, HAL_NET_AF_INET, &result, 1u, &count);
-  if (status == HAL_OK && count == 1u) {
-    memcpy(out_addr, result.addr, HAL_NET_IPV4_ADDR_LEN);
+  const hal_status_t status = hal_net_resolve_ex(
+      host_or_ip, HAL_NET_AF_INET, results, COUNTOF(results), &count);
+  if (status == HAL_OK && count > 0u) {
+    memcpy(out_addr, results[0].addr, HAL_NET_IPV4_ADDR_LEN);
   }
   return status;
 }

@@ -37,6 +37,16 @@ Both RP2040 and STM32G474 can therefore use either their own internal flash or
 an external AT24C256 chip through the same `hal_eeprom_*` API. `hal_kv` sits on
 top of whichever EEPROM back-end was selected.
 
+**UF2 uploads on RP2350 A2:** for the RP2350-E10 erratum, the Pico SDK tells
+picotool to add an extra block to the UF2 file, and the ROM of the A2 revision
+erases the sector this block names. Its default address, `0x10ffff00`, selects
+the last flash sector, which belongs to the internal EEPROM reservation, and to
+a `hal_kv` bank when the range given to `hal_kv_init_ex()` reaches that far. HAL
+builds name the first sector of the image instead, so a UF2 upload keeps the
+stored data. Rebuild files made with an older HAL before copying them to an A2
+board. `picotool uf2 convert` adds the block only with `--abs-block`; when you
+use that option yourself, follow it with the start address of the image.
+
 ```c
 #include <hal/storage/hal_eeprom.h>
 

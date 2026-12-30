@@ -265,6 +265,26 @@ static inline bool jh_net_address_is_unspecified(const uint8_t *addr,
   return true;
 }
 
+/**
+ * @brief Tell whether two endpoints name the same address.
+ *
+ * Compares the family, the address bytes and, for IPv6, the scope; ports are
+ * ignored. A NULL endpoint never equals anything.
+ */
+static inline bool jh_net_same_address(const hal_net_endpoint_t *first,
+                                       const hal_net_endpoint_t *second) {
+  if (first == NULL || second == NULL || first->family != second->family ||
+      first->addr_len != second->addr_len ||
+      first->addr_len > sizeof(first->addr)) {
+    return false;
+  }
+  if (first->family == HAL_NET_AF_INET6 &&
+      first->scope_id != second->scope_id) {
+    return false;
+  }
+  return memcmp(first->addr, second->addr, first->addr_len) == 0;
+}
+
 static inline hal_status_t
 jh_net_validate_endpoint_shape(const hal_net_endpoint_t *endpoint,
                                bool require_port,

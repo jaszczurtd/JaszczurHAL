@@ -9,6 +9,7 @@
 #include "hal/network/hal_udp.h"
 #include "hal/network/hal_wifi.h"
 #include "hal/network/http/hal_http_server.h"
+#include "hal/network/jh_net_address_utils.h"
 #include "hal/network/jh_net_nonblocking.h"
 #include "hal/network/jh_network_backend.h"
 #include "hal/network/native_sockets/jh_native_sockets.h"
@@ -92,6 +93,15 @@ hal_net_endpoint_t loopback(uint16_t port) {
   endpoint.addr_len = HAL_NET_IPV4_ADDR_LEN;
   endpoint.addr[0] = 127u;
   endpoint.addr[3] = 1u;
+  endpoint.port = port;
+  return endpoint;
+}
+
+hal_net_endpoint_t loopback_v6(uint16_t port) {
+  hal_net_endpoint_t endpoint = {};
+  endpoint.family = HAL_NET_AF_INET6;
+  endpoint.addr_len = HAL_NET_IPV6_ADDR_LEN;
+  endpoint.addr[15] = 1u;
   endpoint.port = port;
   return endpoint;
 }
@@ -351,10 +361,10 @@ void test_tcp_round_trip_over_loopback(void) {
   TEST_ASSERT_TRUE(hal_tcp_socket_is_connected(client));
   TEST_ASSERT_TRUE(hal_tcp_socket_is_connected(server));
   TEST_ASSERT_TRUE(hal_tcp_socket_can_send(client));
-  // The connection stays connected for a later poll; an accepted socket made
-  // no attempt of its own and carries data all the same.
+  // Both ends stay connected for a later poll, also the accepted one, which
+  // made no attempt of its own.
   TEST_ASSERT_EQUAL_INT(HAL_OK, jh_tcp_socket_connect_poll(client));
-  TEST_ASSERT_EQUAL_INT(HAL_EINVAL, jh_tcp_socket_connect_poll(server));
+  TEST_ASSERT_EQUAL_INT(HAL_OK, jh_tcp_socket_connect_poll(server));
   TEST_ASSERT_TRUE(hal_tcp_socket_can_send(server));
 
   send_all(client, "ping");
@@ -405,8 +415,8 @@ void test_tcp_peer_close_reads_as_end_of_stream(void) {
       HAL_OK, hal_tcp_socket_recv_ex(server, &byte, 1u, kWaitMs, &received));
   TEST_ASSERT_EQUAL_UINT(0u, received);
   TEST_ASSERT_TRUE(hal_tcp_socket_can_recv(server));
-  // getpeername() still succeeds here; the end of stream ends the connection,
-  // as on the lwIP backend.
+  // The system still names the peer here; the end of stream ends the
+  // connection, as on the lwIP backend.
   TEST_ASSERT_FALSE(hal_tcp_socket_is_connected(server));
 
   // Writing to the closed peer fails with a status; the process gets no
@@ -453,14 +463,8 @@ void test_tcp_peer_close_keeps_unread_bytes_connected(void) {
 
 #if !defined(_WIN32)
 // A server that refuses a client answers and closes without reading the
-// request, which resets the connection. The answer stays readable; Winsock
-// alone drops it.
-void test_tcp_peer_reset_keeps_the_answer_readable(void) {
-  hal_tcp_listener_t listener = NULL;
-  hal_tcp_socket_t client = NULL;
-  hal_tcp_socket_t server = NULL;
-  connected_pair(&listener, &client, &server);
-
+// request, which resets the connection.
+void refuse_with_answer(hal_tcp_socket_t client, hal_tcp_socket_t server) {
   send_all(client, "request");
   const Clock::time_point start = Clock::now();
   while (!hal_tcp_socket_can_recv(server) && elapsed_ms(start) < kWaitMs) {
@@ -469,6 +473,16 @@ void test_tcp_peer_reset_keeps_the_answer_readable(void) {
   send_all(server, "busy");
   hal_tcp_socket_close(server);
   std::this_thread::sleep_for(std::chrono::milliseconds(20));
+}
+
+// The answer stays readable; Winsock alone drops it.
+void test_tcp_peer_reset_keeps_the_answer_readable(void) {
+  hal_tcp_listener_t listener = NULL;
+  hal_tcp_socket_t client = NULL;
+  hal_tcp_socket_t server = NULL;
+  connected_pair(&listener, &client, &server);
+  refuse_with_answer(client, server);
+  TEST_ASSERT_TRUE(hal_tcp_socket_is_connected(client));
 
   char buffer[8] = {};
   size_t received = 0u;
@@ -555,6 +569,224 @@ void test_tcp_connect_in_steps_keeps_a_refusal(void) {
   TEST_ASSERT_EQUAL_INT(HAL_OK, hal_tcp_socket_open_ex(&client));
   TEST_ASSERT_EQUAL_INT(HAL_EINVAL, jh_tcp_socket_connect_poll(client));
   hal_tcp_socket_close(client);
+}
+
+// A connected socket keeps its peer: a connect to another address or port is
+// refused, one to the same peer finds the connection it has.
+void test_tcp_repeated_connect_keeps_the_connection(void) {
+  uint16_t port = 0u;
+  hal_tcp_listener_t listener = open_listener(&port);
+  hal_tcp_socket_t client = connect_client(port);
+  hal_tcp_socket_t server = NULL;
+  TEST_ASSERT_EQUAL_INT(
+      HAL_OK, hal_tcp_listener_accept_ex(listener, NULL, kWaitMs, &server));
+  const hal_net_endpoint_t peer = loopback(port);
+  hal_net_endpoint_t other_address = peer;
+  other_address.addr[3] = 2u;
+  const hal_net_endpoint_t others[] = {loopback(closed_port()), other_address,
+                                       loopback_v6(port)};
+  // Linux itself answers the first of these calls with a success.
+  for (const hal_net_endpoint_t &other : others) {
+    TEST_ASSERT_EQUAL_INT(HAL_ESTATE,
+                          hal_tcp_socket_connect_ex(client, &other, 10u));
+    TEST_ASSERT_EQUAL_INT(HAL_ESTATE,
+                          jh_tcp_socket_connect_start(server, &other));
+  }
+  TEST_ASSERT_EQUAL_INT(HAL_OK, hal_tcp_socket_connect_ex(client, &peer, 10u));
+  TEST_ASSERT_EQUAL_INT(HAL_OK, jh_tcp_socket_connect_poll(client));
+  TEST_ASSERT_TRUE(hal_tcp_socket_is_connected(client));
+  TEST_ASSERT_TRUE(hal_tcp_socket_can_send(client));
+  TEST_ASSERT_TRUE(hal_tcp_socket_can_send(server));
+
+  char buffer[16];
+  size_t length = 0u;
+  send_all(client, "ping");
+  TEST_ASSERT_TRUE(
+      receive_until(server, "ping", buffer, sizeof(buffer), &length));
+  send_all(server, "pong");
+  TEST_ASSERT_TRUE(
+      receive_until(client, "pong", buffer, sizeof(buffer), &length));
+  hal_tcp_socket_close(client);
+  hal_tcp_socket_close(server);
+  hal_tcp_listener_close(listener);
+}
+
+// The peer has ended the connection, with a FIN or with a reset. connect() then
+// makes a new connection, to the same peer or to another one, or fails.
+void test_tcp_connect_after_the_peer_has_ended_the_connection(void) {
+  const struct {
+    bool reset;
+    bool elsewhere;
+  } cases[] = {{false, false}, {false, true}, {true, false}, {true, true}};
+  for (const auto &ending : cases) {
+    uint16_t port = 0u;
+    uint16_t other_port = 0u;
+    hal_tcp_listener_t listener = open_listener(&port);
+    hal_tcp_listener_t other_listener = open_listener(&other_port);
+    hal_tcp_socket_t client = connect_client(port);
+    hal_tcp_socket_t server = NULL;
+    TEST_ASSERT_EQUAL_INT(
+        HAL_OK, hal_tcp_listener_accept_ex(listener, NULL, kWaitMs, &server));
+    if (ending.reset) {
+      // A server that closes without reading what has arrived resets.
+      send_all(client, "unread");
+      const Clock::time_point start = Clock::now();
+      while (!hal_tcp_socket_can_recv(server) && elapsed_ms(start) < kWaitMs) {
+        hal_delay_ms(1u);
+      }
+    }
+    hal_tcp_socket_close(server);
+    char buffer[8];
+    size_t received = 1u;
+    TEST_ASSERT_EQUAL_INT(ending.reset ? HAL_EIO : HAL_OK,
+                          hal_tcp_socket_recv_ex(client, buffer, sizeof(buffer),
+                                                 kWaitMs, &received));
+    TEST_ASSERT_EQUAL_UINT(0u, received);
+    TEST_ASSERT_FALSE(hal_tcp_socket_is_connected(client));
+
+    const hal_net_endpoint_t next =
+        loopback(ending.elsewhere ? other_port : port);
+    for (int attempt = 0; attempt < 3; ++attempt) {
+      TEST_ASSERT_EQUAL_INT(HAL_OK,
+                            hal_tcp_socket_connect_ex(client, &next, kWaitMs));
+      TEST_ASSERT_TRUE(hal_tcp_socket_is_connected(client));
+    }
+    hal_tcp_listener_t next_listener =
+        ending.elsewhere ? other_listener : listener;
+    TEST_ASSERT_EQUAL_INT(HAL_OK, hal_tcp_listener_accept_ex(
+                                      next_listener, NULL, kWaitMs, &server));
+    send_all(client, "again");
+    TEST_ASSERT_TRUE(
+        receive_until(server, "again", buffer, sizeof(buffer), NULL));
+    hal_tcp_socket_t extra = NULL;
+    TEST_ASSERT_EQUAL_INT(HAL_ETIMEOUT, hal_tcp_listener_accept_ex(
+                                            next_listener, NULL, 20u, &extra));
+    hal_tcp_socket_close(server);
+    hal_tcp_listener_close(other_listener);
+    hal_tcp_listener_close(listener);
+
+    // Nobody listens any more, so the old success must not come back. Windows
+    // retries a refused loopback connection for about two seconds.
+    TEST_ASSERT_EQUAL_INT(HAL_EIO,
+                          hal_tcp_socket_connect_ex(client, &next, 10000u));
+    hal_tcp_socket_close(client);
+  }
+}
+
+// Received bytes keep a connection that the peer has closed until they are
+// read; connect() does not drop them.
+void test_tcp_connect_keeps_unread_bytes_of_a_closed_connection(void) {
+  hal_tcp_listener_t listener = NULL;
+  hal_tcp_socket_t client = NULL;
+  hal_tcp_socket_t server = NULL;
+  connected_pair(&listener, &client, &server);
+  uint16_t other_port = 0u;
+  hal_tcp_listener_t other_listener = open_listener(&other_port);
+  const hal_net_endpoint_t other = loopback(other_port);
+  send_all(server, "bye");
+  hal_tcp_socket_close(server);
+  const Clock::time_point start = Clock::now();
+  while (!hal_tcp_socket_can_recv(client) && elapsed_ms(start) < kWaitMs) {
+    hal_delay_ms(1u);
+  }
+  TEST_ASSERT_EQUAL_INT(HAL_ESTATE,
+                        hal_tcp_socket_connect_ex(client, &other, kWaitMs));
+  char buffer[8] = {};
+  size_t received = 0u;
+  TEST_ASSERT_EQUAL_INT(HAL_OK,
+                        hal_tcp_socket_recv_ex(client, buffer, sizeof(buffer),
+                                               kWaitMs, &received));
+  TEST_ASSERT_EQUAL_STRING("bye", buffer);
+  TEST_ASSERT_EQUAL_INT(HAL_OK,
+                        hal_tcp_socket_recv_ex(client, buffer, sizeof(buffer),
+                                               kWaitMs, &received));
+  TEST_ASSERT_EQUAL_UINT(0u, received);
+  TEST_ASSERT_EQUAL_INT(HAL_OK,
+                        hal_tcp_socket_connect_ex(client, &other, kWaitMs));
+  hal_tcp_socket_close(client);
+  hal_tcp_listener_close(other_listener);
+  hal_tcp_listener_close(listener);
+}
+
+#if !defined(_WIN32)
+// A reset does not cost the answer either, also when a readiness check has met
+// the reset first.
+void test_tcp_connect_keeps_the_answer_before_a_reset(void) {
+  for (const bool checked : {false, true}) {
+    hal_tcp_listener_t listener = NULL;
+    hal_tcp_socket_t client = NULL;
+    hal_tcp_socket_t server = NULL;
+    connected_pair(&listener, &client, &server);
+    uint16_t other_port = 0u;
+    hal_tcp_listener_t other_listener = open_listener(&other_port);
+    const hal_net_endpoint_t other = loopback(other_port);
+    refuse_with_answer(client, server);
+    if (checked) {
+      TEST_ASSERT_FALSE(hal_tcp_socket_can_send(client));
+    }
+    TEST_ASSERT_EQUAL_INT(HAL_ESTATE,
+                          hal_tcp_socket_connect_ex(client, &other, kWaitMs));
+    char buffer[8] = {};
+    size_t received = 0u;
+    TEST_ASSERT_EQUAL_INT(HAL_OK,
+                          hal_tcp_socket_recv_ex(client, buffer, sizeof(buffer),
+                                                 kWaitMs, &received));
+    TEST_ASSERT_EQUAL_STRING("busy", buffer);
+    TEST_ASSERT_EQUAL_INT(HAL_OK,
+                          hal_tcp_socket_connect_ex(client, &other, kWaitMs));
+    TEST_ASSERT_TRUE(hal_tcp_socket_is_connected(client));
+    hal_tcp_socket_close(client);
+    hal_tcp_listener_close(other_listener);
+    hal_tcp_listener_close(listener);
+  }
+}
+#endif
+
+// After hal_tcp_socket_shutdown() a connect makes a new connection, also when
+// received bytes were left unread.
+void test_tcp_connect_after_a_local_shutdown(void) {
+  uint16_t port = 0u;
+  uint16_t other_port = 0u;
+  hal_tcp_listener_t listener = open_listener(&port);
+  hal_tcp_listener_t other_listener = open_listener(&other_port);
+  const struct {
+    hal_net_endpoint_t remote;
+    hal_tcp_listener_t listener;
+  } next[] = {{loopback(port), listener},
+              {loopback(other_port), other_listener}};
+  for (const auto &target : next) {
+    hal_tcp_socket_t client = connect_client(port);
+    hal_tcp_socket_t first = NULL;
+    TEST_ASSERT_EQUAL_INT(
+        HAL_OK, hal_tcp_listener_accept_ex(listener, NULL, kWaitMs, &first));
+    send_all(first, "unread");
+    const Clock::time_point start = Clock::now();
+    while (!hal_tcp_socket_can_recv(client) && elapsed_ms(start) < kWaitMs) {
+      hal_delay_ms(1u);
+    }
+    TEST_ASSERT_TRUE(hal_tcp_socket_can_send(client));
+    hal_tcp_socket_shutdown(client);
+    TEST_ASSERT_FALSE(hal_tcp_socket_is_connected(client));
+    TEST_ASSERT_FALSE(hal_tcp_socket_can_send(client));
+
+    TEST_ASSERT_EQUAL_INT(
+        HAL_OK, hal_tcp_socket_connect_ex(client, &target.remote, kWaitMs));
+    TEST_ASSERT_TRUE(hal_tcp_socket_can_send(client));
+    TEST_ASSERT_TRUE(hal_tcp_socket_is_connected(client));
+    hal_tcp_socket_t second = NULL;
+    TEST_ASSERT_EQUAL_INT(HAL_OK, hal_tcp_listener_accept_ex(
+                                      target.listener, NULL, kWaitMs, &second));
+    send_all(second, "new");
+    char buffer[8];
+    TEST_ASSERT_TRUE(
+        receive_until(client, "new", buffer, sizeof(buffer), NULL));
+    TEST_ASSERT_EQUAL_STRING("new", buffer);
+    hal_tcp_socket_close(second);
+    hal_tcp_socket_close(first);
+    hal_tcp_socket_close(client);
+  }
+  hal_tcp_listener_close(other_listener);
+  hal_tcp_listener_close(listener);
 }
 
 void test_tcp_listener_address_in_use_and_rebind_after_close(void) {
@@ -780,8 +1012,7 @@ void test_resolver_steps_give_the_answer_of_the_waiting_lookup(void) {
   TEST_ASSERT_EQUAL_INT(HAL_OK, finish_lookup(request, results, 8u, &count));
   TEST_ASSERT_EQUAL_UINT(waited_count, count);
   for (size_t index = 0u; index < count; ++index) {
-    TEST_ASSERT_TRUE(
-        jh_native_sockets_same_address(&waited[index], &results[index]));
+    TEST_ASSERT_TRUE(jh_net_same_address(&waited[index], &results[index]));
     TEST_ASSERT_EQUAL_UINT16(0u, results[index].port);
   }
   // The answer released the request.
@@ -863,8 +1094,10 @@ namespace {
 const char kHeldName[] = "held.jaszczurhal-host-test.invalid";
 const char kRetryName[] = "retry.jaszczurhal-host-test.invalid";
 const char kManyName[] = "many.jaszczurhal-host-test.invalid";
-// One address more than a lookup that does not wait holds.
-constexpr size_t kManyAddresses = 17u;
+const char kSomeName[] = "some.jaszczurhal-host-test.invalid";
+// As many addresses as a lookup that does not wait holds, and one more.
+constexpr size_t kSomeAddresses = JH_NET_RESOLVE_MAX_RESULTS;
+constexpr size_t kManyAddresses = kSomeAddresses + 1u;
 // A lookup that waits for the held name fails its test after this time
 // instead of hanging.
 constexpr uint32_t kHeldLimitMs = 10000u;
@@ -874,11 +1107,28 @@ std::atomic<bool> s_thread_start_fails{false};
 // A socket error the system holds for a connection in progress: poll() flags
 // the descriptor and SO_ERROR returns the error once.
 std::atomic<int> s_pending_socket_error{0};
+// The system does not say yet how a connection in progress ended.
+std::atomic<bool> s_connect_held{false};
+// A thread that waits for a socket goes on only once this is cleared, although
+// its wait has ended.
+std::atomic<bool> s_wait_end_held{false};
+std::atomic<bool> s_wait_ended{false};
+// Calls of connect(), and a socket that another thread checks for readiness
+// before the call returns. The refusal of the connection is pending then.
+std::atomic<unsigned> s_connect_calls{0u};
+std::atomic<hal_tcp_socket_t> s_probed_socket{nullptr};
+std::atomic<bool> s_probe_ended{false};
+std::atomic<hal_status_t> s_probe_status{HAL_NONE};
+std::thread s_probe;
+// lwIP hands the end of a stream to one receive only, also to one that just
+// looks: the descriptor is not readable afterwards, and a receive fails.
+std::atomic<bool> s_stream_end_once{false};
+std::atomic<bool> s_stream_end_used{false};
 addrinfo s_many_nodes[kManyAddresses];
 sockaddr_in s_many_addresses[kManyAddresses];
 
-addrinfo *many_addresses(void) {
-  for (size_t index = 0u; index < kManyAddresses; ++index) {
+addrinfo *many_addresses(size_t count) {
+  for (size_t index = 0u; index < count; ++index) {
     s_many_addresses[index] = {};
     s_many_addresses[index].sin_family = AF_INET;
     // 192.0.2.1 and up, of the documentation range.
@@ -891,7 +1141,7 @@ addrinfo *many_addresses(void) {
     s_many_nodes[index].ai_addr =
         reinterpret_cast<sockaddr *>(&s_many_addresses[index]);
     s_many_nodes[index].ai_next =
-        index + 1u < kManyAddresses ? &s_many_nodes[index + 1u] : nullptr;
+        index + 1u < count ? &s_many_nodes[index + 1u] : nullptr;
   }
   return s_many_nodes;
 }
@@ -915,7 +1165,11 @@ extern "C" int __wrap_getaddrinfo(const char *node, const char *service,
     return EAI_AGAIN;
   }
   if (node != nullptr && strcmp(node, kManyName) == 0) {
-    *result = many_addresses();
+    *result = many_addresses(kManyAddresses);
+    return 0;
+  }
+  if (node != nullptr && strcmp(node, kSomeName) == 0) {
+    *result = many_addresses(kSomeAddresses);
     return 0;
   }
   return __real_getaddrinfo(node, service, hints, result);
@@ -942,7 +1196,24 @@ extern "C" int __real_getsockopt(int descriptor, int level, int name,
                                  void *value, socklen_t *length);
 
 extern "C" int __wrap_poll(struct pollfd *entries, nfds_t count, int timeout) {
+  if (s_connect_held.load() && count == 1u &&
+      (entries[0].events & POLLOUT) != 0) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(timeout));
+    return 0;
+  }
+  if (s_stream_end_used.load() && count == 1u &&
+      (entries[0].events & POLLIN) != 0) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(timeout));
+    return 0;
+  }
   const int ready = __real_poll(entries, count, timeout);
+  if (ready > 0 && timeout > 0 && s_wait_end_held.load()) {
+    s_wait_ended = true;
+    const Clock::time_point start = Clock::now();
+    while (s_wait_end_held.load() && elapsed_ms(start) < kHeldLimitMs) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+  }
   if (s_pending_socket_error.load() == 0 || count != 1u ||
       (entries[0].events & POLLOUT) == 0) {
     return ready;
@@ -963,6 +1234,433 @@ extern "C" int __wrap_getsockopt(int descriptor, int level, int name,
   *static_cast<int *>(value) = pending;
   *length = sizeof(int);
   return 0;
+}
+
+extern "C" ssize_t __real_recv(int descriptor, void *buffer, size_t length,
+                               int flags);
+
+extern "C" ssize_t __wrap_recv(int descriptor, void *buffer, size_t length,
+                               int flags) {
+  if (s_stream_end_used.load()) {
+    errno = ENOTCONN;
+    return -1;
+  }
+  const ssize_t received = __real_recv(descriptor, buffer, length, flags);
+  s_stream_end_used = s_stream_end_once.load() && received == 0;
+  return received;
+}
+
+extern "C" int __real_connect(int descriptor, const sockaddr *address,
+                              socklen_t length);
+
+extern "C" int __wrap_connect(int descriptor, const sockaddr *address,
+                              socklen_t length) {
+  ++s_connect_calls;
+  const int result = __real_connect(descriptor, address, length);
+  const int error = errno;
+  const hal_tcp_socket_t probed = s_probed_socket.exchange(nullptr);
+  if (probed != nullptr) {
+    s_pending_socket_error = ECONNREFUSED;
+    s_probe_ended = false;
+    s_probe = std::thread([probed] {
+      (void)hal_tcp_socket_can_send(probed);
+      s_probe_status = jh_tcp_socket_connect_poll(probed);
+      s_probe_ended = true;
+    });
+    // The check may have to wait until the state of the attempt is known.
+    const Clock::time_point start = Clock::now();
+    while (!s_probe_ended.load() && elapsed_ms(start) < 100u) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+  }
+  errno = error;
+  return result;
+}
+
+// Another thread can check the socket while the connection starts. It sees the
+// attempt and must not use up the refusal before that state is stored.
+void test_tcp_readiness_check_during_connect_keeps_the_refusal(void) {
+  uint16_t port = 0u;
+  hal_tcp_listener_t listener = open_listener(&port);
+  hal_tcp_socket_t client = NULL;
+  TEST_ASSERT_EQUAL_INT(HAL_OK, hal_tcp_socket_open_ex(&client));
+  const hal_net_endpoint_t remote = loopback(port);
+  s_probed_socket = client;
+  const hal_status_t started = jh_tcp_socket_connect_start(client, &remote);
+  s_probe.join();
+  const hal_status_t first = jh_tcp_socket_connect_poll(client);
+  const hal_status_t second = jh_tcp_socket_connect_poll(client);
+  s_pending_socket_error = 0;
+
+  TEST_ASSERT_EQUAL_INT(HAL_EAGAIN, started);
+  TEST_ASSERT_EQUAL_INT(HAL_EIO, s_probe_status);
+  TEST_ASSERT_EQUAL_INT(HAL_EIO, first);
+  TEST_ASSERT_EQUAL_INT(HAL_EIO, second);
+  hal_tcp_socket_close(client);
+  hal_tcp_listener_close(listener);
+}
+
+// A second connect during an attempt reports that attempt instead of starting
+// another one.
+void test_tcp_connect_during_an_attempt_reports_it(void) {
+  uint16_t port = 0u;
+  hal_tcp_listener_t listener = open_listener(&port);
+  hal_tcp_socket_t client = NULL;
+  TEST_ASSERT_EQUAL_INT(HAL_OK, hal_tcp_socket_open_ex(&client));
+  const hal_net_endpoint_t remote = loopback(port);
+  const hal_status_t started = jh_tcp_socket_connect_start(client, &remote);
+  const unsigned calls = s_connect_calls;
+  s_pending_socket_error = ETIMEDOUT;
+  const hal_status_t repeated = jh_tcp_socket_connect_start(client, &remote);
+  const hal_status_t polled = jh_tcp_socket_connect_poll(client);
+  s_pending_socket_error = 0;
+
+  TEST_ASSERT_EQUAL_INT(HAL_EAGAIN, started);
+  TEST_ASSERT_EQUAL_INT(HAL_ETIMEOUT, repeated);
+  TEST_ASSERT_EQUAL_INT(HAL_ETIMEOUT, polled);
+  TEST_ASSERT_EQUAL_UINT(calls, s_connect_calls);
+  hal_tcp_socket_close(client);
+  hal_tcp_listener_close(listener);
+}
+
+// The wait for a connection can end before the attempt does. The socket still
+// belongs to that attempt, so its outcome must not pass for a connection to
+// another address, port or family.
+void test_tcp_connect_elsewhere_during_an_attempt_is_refused(void) {
+  uint16_t port = 0u;
+  uint16_t other_port = 0u;
+  hal_tcp_listener_t listener = open_listener(&port);
+  hal_tcp_listener_t other_listener = open_listener(&other_port);
+  hal_tcp_socket_t client = NULL;
+  TEST_ASSERT_EQUAL_INT(HAL_OK, hal_tcp_socket_open_ex(&client));
+  const hal_net_endpoint_t remote = loopback(port);
+  const hal_net_endpoint_t others[] = {loopback(other_port), loopback_v6(port)};
+  hal_status_t refused[2][COUNTOF(others)] = {};
+  s_connect_held = true;
+  const hal_status_t started = hal_tcp_socket_connect_ex(client, &remote, 30u);
+  for (size_t index = 0u; index < COUNTOF(others); ++index) {
+    refused[0][index] = hal_tcp_socket_connect_ex(client, &others[index], 30u);
+  }
+  const hal_status_t pending = jh_tcp_socket_connect_poll(client);
+  s_connect_held = false;
+  // The attempt has succeeded meanwhile, and nobody has asked for that yet.
+  for (size_t index = 0u; index < COUNTOF(others); ++index) {
+    refused[1][index] = hal_tcp_socket_connect_ex(client, &others[index], 30u);
+  }
+  TEST_ASSERT_EQUAL_INT(HAL_ETIMEOUT, started);
+  TEST_ASSERT_EQUAL_INT(HAL_EAGAIN, pending);
+  for (size_t index = 0u; index < COUNTOF(others); ++index) {
+    TEST_ASSERT_EQUAL_INT(HAL_ESTATE, refused[0][index]);
+    TEST_ASSERT_EQUAL_INT(HAL_ESTATE, refused[1][index]);
+  }
+
+  TEST_ASSERT_EQUAL_INT(HAL_OK,
+                        hal_tcp_socket_connect_ex(client, &remote, kWaitMs));
+  send_all(client, "A");
+  hal_tcp_socket_t server = NULL;
+  TEST_ASSERT_EQUAL_INT(
+      HAL_OK, hal_tcp_listener_accept_ex(listener, NULL, kWaitMs, &server));
+  char buffer[4];
+  TEST_ASSERT_TRUE(receive_until(server, "A", buffer, sizeof(buffer), NULL));
+  hal_tcp_socket_t stray = NULL;
+  TEST_ASSERT_EQUAL_INT(HAL_ETIMEOUT, hal_tcp_listener_accept_ex(
+                                          other_listener, NULL, 20u, &stray));
+  hal_tcp_socket_close(server);
+  hal_tcp_socket_close(client);
+  hal_tcp_listener_close(other_listener);
+  hal_tcp_listener_close(listener);
+}
+
+// A failed attempt leaves the socket free for the next address of either
+// family, also when nobody has read the failure.
+void test_tcp_connect_elsewhere_after_a_failed_attempt(void) {
+  uint16_t port = 0u;
+  hal_tcp_listener_t listener = open_listener(&port);
+  const hal_net_endpoint_t remote = loopback(port);
+  const uint16_t unused_port = closed_port();
+  const struct {
+    bool read_failure;
+    hal_net_endpoint_t closed;
+  } cases[] = {{true, loopback(unused_port)},
+               {false, loopback(unused_port)},
+               {true, loopback_v6(unused_port)}};
+  for (const auto &attempt : cases) {
+    hal_tcp_socket_t client = NULL;
+    TEST_ASSERT_EQUAL_INT(HAL_OK, hal_tcp_socket_open_ex(&client));
+    s_connect_held = true;
+    const hal_status_t started =
+        jh_tcp_socket_connect_start(client, &attempt.closed);
+    s_connect_held = false;
+    // Without IPv6 in the system the attempt fails at once.
+    TEST_ASSERT_NOT_EQUAL(HAL_OK, started);
+    if (attempt.read_failure) {
+      TEST_ASSERT_NOT_EQUAL(HAL_OK, jh_tcp_socket_connect_poll(client));
+    }
+    TEST_ASSERT_EQUAL_INT(HAL_OK,
+                          hal_tcp_socket_connect_ex(client, &remote, kWaitMs));
+    hal_tcp_socket_t server = NULL;
+    TEST_ASSERT_EQUAL_INT(
+        HAL_OK, hal_tcp_listener_accept_ex(listener, NULL, kWaitMs, &server));
+    hal_tcp_socket_close(server);
+    hal_tcp_socket_close(client);
+  }
+  hal_tcp_listener_close(listener);
+}
+
+bool wait_until_held(void) {
+  const Clock::time_point start = Clock::now();
+  while (!s_wait_ended.load() && elapsed_ms(start) < kWaitMs) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  return s_wait_ended.exchange(false);
+}
+
+// A thread waits for its connection. Until it has read how that ended, another
+// thread cannot start the next attempt and leave it with the wrong outcome.
+void test_tcp_waiting_connect_gets_the_outcome_of_its_own_attempt(void) {
+  uint16_t port = 0u;
+  hal_tcp_listener_t listener = open_listener(&port);
+  const hal_net_endpoint_t remote = loopback(port);
+  const hal_net_endpoint_t closed = loopback(closed_port());
+  hal_tcp_socket_t client = NULL;
+  TEST_ASSERT_EQUAL_INT(HAL_OK, hal_tcp_socket_open_ex(&client));
+  hal_status_t refused = HAL_NONE;
+  size_t stray_bytes = 0u;
+  s_wait_end_held = true;
+  std::thread waiting([&] {
+    refused = hal_tcp_socket_connect_ex(client, &closed, kWaitMs);
+    if (refused == HAL_OK) {
+      (void)hal_tcp_socket_send_ex(client, "A", 1u, &stray_bytes);
+    }
+  });
+  const bool held = wait_until_held();
+  hal_status_t elsewhere[2] = {};
+  hal_status_t repeated[2] = {};
+  for (size_t call = 0u; call < COUNTOF(elsewhere); ++call) {
+    elsewhere[call] = jh_tcp_socket_connect_start(client, &remote);
+    repeated[call] = jh_tcp_socket_connect_start(client, &closed);
+  }
+  s_wait_end_held = false;
+  waiting.join();
+  TEST_ASSERT_TRUE(held);
+  TEST_ASSERT_EQUAL_INT(HAL_EIO, refused);
+  TEST_ASSERT_EQUAL_UINT(0u, stray_bytes);
+  for (size_t call = 0u; call < COUNTOF(elsewhere); ++call) {
+    TEST_ASSERT_EQUAL_INT(HAL_ESTATE, elsewhere[call]);
+    TEST_ASSERT_EQUAL_INT(HAL_EIO, repeated[call]);
+  }
+
+  // Nobody waits any more, so the socket is free for the next address.
+  TEST_ASSERT_EQUAL_INT(HAL_OK,
+                        hal_tcp_socket_connect_ex(client, &remote, kWaitMs));
+  hal_tcp_socket_t server = NULL;
+  TEST_ASSERT_EQUAL_INT(
+      HAL_OK, hal_tcp_listener_accept_ex(listener, NULL, kWaitMs, &server));
+  hal_tcp_socket_close(server);
+  hal_tcp_socket_close(client);
+  hal_tcp_listener_close(listener);
+}
+
+// The same for a thread that waits for data: it reads the end of its own
+// connection, never the bytes of the next one.
+void test_tcp_waiting_receive_stays_with_its_connection(void) {
+  hal_tcp_listener_t listener = NULL;
+  hal_tcp_socket_t client = NULL;
+  hal_tcp_socket_t server = NULL;
+  connected_pair(&listener, &client, &server);
+  uint16_t other_port = 0u;
+  hal_tcp_listener_t other_listener = open_listener(&other_port);
+  const hal_net_endpoint_t other = loopback(other_port);
+  hal_status_t status = HAL_NONE;
+  size_t received = 1u;
+  char byte = 0;
+  s_wait_end_held = true;
+  std::thread waiting([&] {
+    status = hal_tcp_socket_recv_ex(client, &byte, 1u, kWaitMs, &received);
+  });
+  hal_tcp_socket_close(server);
+  const bool held = wait_until_held();
+  const hal_status_t elsewhere = jh_tcp_socket_connect_start(client, &other);
+  s_wait_end_held = false;
+  waiting.join();
+  TEST_ASSERT_TRUE(held);
+  TEST_ASSERT_EQUAL_INT(HAL_OK, status);
+  TEST_ASSERT_EQUAL_UINT(0u, received);
+  TEST_ASSERT_EQUAL_INT(HAL_ESTATE, elsewhere);
+  TEST_ASSERT_EQUAL_INT(HAL_OK,
+                        hal_tcp_socket_connect_ex(client, &other, kWaitMs));
+  hal_tcp_socket_close(client);
+  hal_tcp_listener_close(other_listener);
+  hal_tcp_listener_close(listener);
+}
+
+// connect() looks at the connection while another thread waits for its data.
+// That thread still reads the end the peer sent, and so does a later call.
+void test_tcp_end_of_stream_met_by_another_call_reaches_the_receiver(void) {
+  hal_tcp_listener_t listener = NULL;
+  hal_tcp_socket_t client = NULL;
+  hal_tcp_socket_t server = NULL;
+  connected_pair(&listener, &client, &server);
+  uint16_t other_port = 0u;
+  hal_tcp_listener_t other_listener = open_listener(&other_port);
+  const hal_net_endpoint_t other = loopback(other_port);
+  hal_status_t status = HAL_NONE;
+  size_t received = 1u;
+  char byte = 0;
+  s_stream_end_once = true;
+  s_wait_end_held = true;
+  std::thread waiting([&] {
+    status = hal_tcp_socket_recv_ex(client, &byte, 1u, kWaitMs, &received);
+  });
+  hal_tcp_socket_close(server);
+  const bool held = wait_until_held();
+  const hal_status_t elsewhere = jh_tcp_socket_connect_start(client, &other);
+  s_wait_end_held = false;
+  waiting.join();
+  const Clock::time_point start = Clock::now();
+  size_t later = 1u;
+  const bool readable = hal_tcp_socket_can_recv(client);
+  const hal_status_t repeated =
+      hal_tcp_socket_recv_ex(client, &byte, 1u, kWaitMs, &later);
+  const uint32_t repeated_ms = elapsed_ms(start);
+  const bool connected = hal_tcp_socket_is_connected(client);
+  s_stream_end_once = false;
+  s_stream_end_used = false;
+
+  TEST_ASSERT_TRUE(held);
+  TEST_ASSERT_EQUAL_INT(HAL_ESTATE, elsewhere);
+  TEST_ASSERT_EQUAL_INT(HAL_OK, status);
+  TEST_ASSERT_EQUAL_UINT(0u, received);
+  TEST_ASSERT_TRUE(readable);
+  TEST_ASSERT_EQUAL_INT(HAL_OK, repeated);
+  TEST_ASSERT_EQUAL_UINT(0u, later);
+  TEST_ASSERT_LESS_THAN_UINT32(kWaitMs, repeated_ms);
+  TEST_ASSERT_FALSE(connected);
+  TEST_ASSERT_EQUAL_INT(HAL_OK,
+                        hal_tcp_socket_connect_ex(client, &other, kWaitMs));
+  hal_tcp_socket_close(client);
+  hal_tcp_listener_close(other_listener);
+  hal_tcp_listener_close(listener);
+}
+
+// The system reports a broken connection once. A readiness check that meets
+// the error first must not turn the lost connection into a clean end.
+void test_tcp_error_met_by_a_readiness_check_reaches_the_receiver(void) {
+  hal_tcp_listener_t listener = NULL;
+  hal_tcp_socket_t client = NULL;
+  hal_tcp_socket_t server = NULL;
+  connected_pair(&listener, &client, &server);
+  send_all(server, "ab");
+  hal_tcp_socket_close(server);
+  s_pending_socket_error = ECONNRESET;
+  const bool sendable = hal_tcp_socket_can_send(client);
+  s_pending_socket_error = 0;
+
+  TEST_ASSERT_FALSE(sendable);
+  TEST_ASSERT_TRUE(hal_tcp_socket_is_connected(client));
+  char buffer[8] = {};
+  size_t received = 0u;
+  TEST_ASSERT_EQUAL_INT(HAL_OK,
+                        hal_tcp_socket_recv_ex(client, buffer, sizeof(buffer),
+                                               kWaitMs, &received));
+  TEST_ASSERT_EQUAL_STRING("ab", buffer);
+  TEST_ASSERT_FALSE(hal_tcp_socket_is_connected(client));
+  for (int call = 0; call < 2; ++call) {
+    TEST_ASSERT_EQUAL_INT(HAL_EIO,
+                          hal_tcp_socket_recv_ex(client, buffer, sizeof(buffer),
+                                                 kWaitMs, &received));
+    TEST_ASSERT_EQUAL_UINT(0u, received);
+  }
+  hal_tcp_socket_close(client);
+  hal_tcp_listener_close(listener);
+}
+
+// A wait that ends with its own time limit leaves the socket free for another
+// address once the connection has ended.
+void test_tcp_calls_that_time_out_do_not_hold_the_socket(void) {
+  uint16_t port = 0u;
+  uint16_t other_port = 0u;
+  hal_tcp_listener_t listener = open_listener(&port);
+  hal_tcp_listener_t other_listener = open_listener(&other_port);
+  const hal_net_endpoint_t remote = loopback(port);
+  const hal_net_endpoint_t other = loopback(other_port);
+  hal_tcp_socket_t client = NULL;
+  TEST_ASSERT_EQUAL_INT(HAL_OK, hal_tcp_socket_open_ex(&client));
+  s_connect_held = true;
+  const hal_status_t started = hal_tcp_socket_connect_ex(client, &remote, 30u);
+  const bool connected = hal_tcp_socket_is_connected(client);
+  s_connect_held = false;
+  TEST_ASSERT_EQUAL_INT(HAL_ETIMEOUT, started);
+  TEST_ASSERT_FALSE(connected);
+  TEST_ASSERT_EQUAL_INT(HAL_OK,
+                        hal_tcp_socket_connect_ex(client, &remote, kWaitMs));
+  TEST_ASSERT_TRUE(hal_tcp_socket_is_connected(client));
+
+  char byte = 0;
+  size_t received = 1u;
+  TEST_ASSERT_EQUAL_INT(
+      HAL_ETIMEOUT, hal_tcp_socket_recv_ex(client, &byte, 1u, 10u, &received));
+  hal_tcp_socket_t server = NULL;
+  TEST_ASSERT_EQUAL_INT(
+      HAL_OK, hal_tcp_listener_accept_ex(listener, NULL, kWaitMs, &server));
+  hal_tcp_socket_close(server);
+  TEST_ASSERT_EQUAL_INT(
+      HAL_OK, hal_tcp_socket_recv_ex(client, &byte, 1u, kWaitMs, &received));
+  TEST_ASSERT_EQUAL_UINT(0u, received);
+  TEST_ASSERT_EQUAL_INT(HAL_OK,
+                        hal_tcp_socket_connect_ex(client, &other, kWaitMs));
+  hal_tcp_socket_close(client);
+  hal_tcp_listener_close(other_listener);
+  hal_tcp_listener_close(listener);
+}
+
+// lwIP goes on with an attempt that shutdown() should end, so the socket gives
+// it up itself, also for a call that waits.
+void test_tcp_shutdown_ends_an_attempt_in_progress(void) {
+  uint16_t port = 0u;
+  hal_tcp_listener_t listener = open_listener(&port);
+  const hal_net_endpoint_t remote = loopback(port);
+  hal_tcp_socket_t client = NULL;
+  TEST_ASSERT_EQUAL_INT(HAL_OK, hal_tcp_socket_open_ex(&client));
+  hal_status_t waited = HAL_NONE;
+  s_connect_held = true;
+  const hal_status_t started = jh_tcp_socket_connect_start(client, &remote);
+  std::thread waiting(
+      [&] { waited = hal_tcp_socket_connect_ex(client, &remote, kWaitMs); });
+  hal_delay_ms(20u);
+  hal_tcp_socket_shutdown(client);
+  waiting.join();
+  s_connect_held = false;
+  TEST_ASSERT_EQUAL_INT(HAL_EAGAIN, started);
+  TEST_ASSERT_EQUAL_INT(HAL_ECANCELED, waited);
+  TEST_ASSERT_EQUAL_INT(HAL_ECANCELED, jh_tcp_socket_connect_poll(client));
+  TEST_ASSERT_FALSE(hal_tcp_socket_is_connected(client));
+
+  TEST_ASSERT_EQUAL_INT(HAL_OK,
+                        hal_tcp_socket_connect_ex(client, &remote, kWaitMs));
+  TEST_ASSERT_TRUE(hal_tcp_socket_is_connected(client));
+  hal_tcp_socket_close(client);
+  hal_tcp_listener_close(listener);
+}
+
+void test_teardown_ends_a_waiting_connect(void) {
+  uint16_t port = 0u;
+  hal_tcp_listener_t listener = open_listener(&port);
+  const hal_net_endpoint_t remote = loopback(port);
+  hal_tcp_socket_t client = NULL;
+  TEST_ASSERT_EQUAL_INT(HAL_OK, hal_tcp_socket_open_ex(&client));
+  hal_status_t waited = HAL_NONE;
+  s_connect_held = true;
+  std::thread waiting(
+      [&] { waited = hal_tcp_socket_connect_ex(client, &remote, kWaitMs); });
+  hal_delay_ms(20u);
+  const hal_status_t ended = jh_native_sockets_shutdown_all();
+  waiting.join();
+  s_connect_held = false;
+  TEST_ASSERT_EQUAL_INT(HAL_OK, ended);
+  TEST_ASSERT_EQUAL_INT(HAL_ECANCELED, waited);
+  hal_tcp_socket_close(client);
+  hal_tcp_listener_close(listener);
 }
 
 // The system gave a connection in progress up with its own timeout. That is
@@ -1082,8 +1780,14 @@ void test_resolver_steps_report_a_temporary_failure_and_the_address_limit(
                                              results, 32u, &count, &request));
   TEST_ASSERT_EQUAL_INT(HAL_EIO, finish_lookup(request, results, 32u, &count));
 
-  // The waiting lookup returns every address; one that does not wait holds
-  // 16 and reports how many the name has.
+  TEST_ASSERT_EQUAL_INT(HAL_EAGAIN,
+                        jh_net_resolve_start(kSomeName, HAL_NET_AF_INET,
+                                             results, 32u, &count, &request));
+  TEST_ASSERT_EQUAL_INT(HAL_OK, finish_lookup(request, results, 32u, &count));
+  TEST_ASSERT_EQUAL_UINT(kSomeAddresses, count);
+
+  // The waiting lookup returns every address; one that does not wait reports
+  // how many the name has.
   TEST_ASSERT_EQUAL_INT(HAL_OK, hal_net_resolve_ex(kManyName, HAL_NET_AF_INET,
                                                    results, 32u, &count));
   TEST_ASSERT_EQUAL_UINT(kManyAddresses, count);
@@ -1093,6 +1797,18 @@ void test_resolver_steps_report_a_temporary_failure_and_the_address_limit(
   TEST_ASSERT_EQUAL_INT(HAL_EOVERFLOW,
                         finish_lookup(request, results, 32u, &count));
   TEST_ASSERT_EQUAL_UINT(kManyAddresses, count);
+}
+
+void test_a_name_with_several_addresses_gives_its_first_one(void) {
+  uint8_t address[HAL_NET_IPV4_ADDR_LEN] = {};
+  const uint8_t expected[HAL_NET_IPV4_ADDR_LEN] = {192u, 0u, 2u, 1u};
+  TEST_ASSERT_EQUAL_INT(HAL_OK, hal_net_resolve_ipv4_ex(kSomeName, address));
+  TEST_ASSERT_EQUAL_UINT8_ARRAY(expected, address, sizeof(address));
+
+  const uint8_t none[HAL_NET_IPV4_ADDR_LEN] = {};
+  TEST_ASSERT_EQUAL_INT(HAL_EOVERFLOW,
+                        hal_net_resolve_ipv4_ex(kManyName, address));
+  TEST_ASSERT_EQUAL_UINT8_ARRAY(none, address, sizeof(address));
 }
 #endif
 
@@ -1424,20 +2140,20 @@ void test_same_address_compares_family_bytes_and_scope(void) {
   hal_net_endpoint_t second = first;
   second.port = 8080u;
   // The port is not part of the address: duplicate lookups differ only there.
-  TEST_ASSERT_TRUE(jh_native_sockets_same_address(&first, &second));
+  TEST_ASSERT_TRUE(jh_net_same_address(&first, &second));
   second.addr[3] = 2u;
-  TEST_ASSERT_FALSE(jh_native_sockets_same_address(&first, &second));
+  TEST_ASSERT_FALSE(jh_net_same_address(&first, &second));
   // The same leading bytes in another family are another address.
   hal_net_endpoint_t mapped = first;
   mapped.family = HAL_NET_AF_INET6;
   mapped.addr_len = HAL_NET_IPV6_ADDR_LEN;
-  TEST_ASSERT_FALSE(jh_native_sockets_same_address(&first, &mapped));
+  TEST_ASSERT_FALSE(jh_net_same_address(&first, &mapped));
   hal_net_endpoint_t scoped = mapped;
-  TEST_ASSERT_TRUE(jh_native_sockets_same_address(&mapped, &scoped));
+  TEST_ASSERT_TRUE(jh_net_same_address(&mapped, &scoped));
   scoped.scope_id = 2u;
-  TEST_ASSERT_FALSE(jh_native_sockets_same_address(&mapped, &scoped));
-  TEST_ASSERT_FALSE(jh_native_sockets_same_address(&first, NULL));
-  TEST_ASSERT_FALSE(jh_native_sockets_same_address(NULL, &first));
+  TEST_ASSERT_FALSE(jh_net_same_address(&mapped, &scoped));
+  TEST_ASSERT_FALSE(jh_net_same_address(&first, NULL));
+  TEST_ASSERT_FALSE(jh_net_same_address(NULL, &first));
 }
 
 int main(void) {
@@ -1457,9 +2173,26 @@ int main(void) {
   RUN_TEST(test_tcp_send_to_a_peer_that_stops_reading_does_not_block);
   RUN_TEST(test_tcp_connect_to_closed_port_is_refused);
   RUN_TEST(test_tcp_connect_in_steps_keeps_a_refusal);
+  RUN_TEST(test_tcp_repeated_connect_keeps_the_connection);
+  RUN_TEST(test_tcp_connect_after_the_peer_has_ended_the_connection);
 #if defined(JH_TEST_WRAPPED_SYSTEM_CALLS)
   RUN_TEST(test_tcp_connect_in_steps_keeps_a_timeout_of_the_system);
+  RUN_TEST(test_tcp_readiness_check_during_connect_keeps_the_refusal);
+  RUN_TEST(test_tcp_connect_during_an_attempt_reports_it);
+  RUN_TEST(test_tcp_connect_elsewhere_during_an_attempt_is_refused);
+  RUN_TEST(test_tcp_connect_elsewhere_after_a_failed_attempt);
+  RUN_TEST(test_tcp_waiting_connect_gets_the_outcome_of_its_own_attempt);
+  RUN_TEST(test_tcp_waiting_receive_stays_with_its_connection);
+  RUN_TEST(test_tcp_end_of_stream_met_by_another_call_reaches_the_receiver);
+  RUN_TEST(test_tcp_error_met_by_a_readiness_check_reaches_the_receiver);
+  RUN_TEST(test_tcp_calls_that_time_out_do_not_hold_the_socket);
+  RUN_TEST(test_tcp_shutdown_ends_an_attempt_in_progress);
 #endif
+  RUN_TEST(test_tcp_connect_keeps_unread_bytes_of_a_closed_connection);
+#if !defined(_WIN32)
+  RUN_TEST(test_tcp_connect_keeps_the_answer_before_a_reset);
+#endif
+  RUN_TEST(test_tcp_connect_after_a_local_shutdown);
   RUN_TEST(test_tcp_listener_address_in_use_and_rebind_after_close);
   RUN_TEST(test_udp_datagram_round_trip_reports_sender);
   RUN_TEST(test_host_ipv4_interfaces);
@@ -1476,11 +2209,15 @@ int main(void) {
   RUN_TEST(test_resolver_start_without_a_thread_keeps_its_place_free);
   RUN_TEST(
       test_resolver_steps_report_a_temporary_failure_and_the_address_limit);
+  RUN_TEST(test_a_name_with_several_addresses_gives_its_first_one);
 #endif
   RUN_TEST(test_http_server_answers_on_loopback_address);
   RUN_TEST(test_websocket_broadcast_reaches_loopback_client);
   RUN_TEST(test_websocket_server_drops_a_client_whose_tcp_closes);
   RUN_TEST(test_sockets_are_not_inherited_by_child_processes);
+#if defined(JH_TEST_WRAPPED_SYSTEM_CALLS)
+  RUN_TEST(test_teardown_ends_a_waiting_connect);
+#endif
   // Last: the teardown invalidates every open handle.
   RUN_TEST(test_teardown_ends_blocked_waits_in_other_threads);
   return UNITY_END();

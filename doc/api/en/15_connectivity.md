@@ -185,7 +185,10 @@ field is in host byte order; POSIX adapters perform their own `htons()` /
   hint, and a bounded caller-owned result array. `HAL_EOVERFLOW` reports the
   required result count without writing a partial result.
 - `hal_net_resolve_ipv4(...)` accepts a dotted IPv4 literal or hostname and
-  writes four IPv4 octets. The caller keeps the transport port separately.
+  writes the four octets of its first IPv4 address. The caller keeps the
+  transport port separately. A name may have up to 8 IPv4 addresses, 16 on the
+  host backend; `hal_net_resolve_ipv4_ex(...)` reports more as
+  `HAL_EOVERFLOW`.
 - The host backend returns each address once, also when the host database
   lists it several times or the C library repeats it per socket type.
 - The mock backend resolves IPv4 literals, `localhost`, and test entries added
@@ -195,9 +198,9 @@ field is in host byte order; POSIX adapters perform their own `htons()` /
   literal parsing does not.
 - ESP32-S3 asks the DNS client of ESP-IDF lwIP once the WiFi/`esp_netif`
   lifecycle reaches a usable state, and returns every address the stack holds
-  for the name (`CONFIG_LWIP_DNS_MAX_HOST_IP`). Without
-  `CONFIG_LWIP_TCPIP_CORE_LOCKING` the lookup goes through `getaddrinfo()` and
-  waits for the answer; `HAL_ENABLE_TLS` does not build in that profile.
+  for the name (`CONFIG_LWIP_DNS_MAX_HOST_IP`). A resolver of your own behind
+  `LWIP_HOOK_DNS_EXTERNAL_RESOLVE` can return as many at once, but passes only
+  one through its later callback.
 - The host backend parses IPv4 and IPv6 literals itself and resolves hostnames
   through the operating system's `getaddrinfo()`.
 
@@ -1729,6 +1732,16 @@ void hal_tcp_listener_close(hal_tcp_listener_t listener);
   `hal_tcp_socket_close()`.
 - `hal_tcp_socket_connect(...)` connects to an IPv4 endpoint. The address
   family must be `HAL_NET_AF_INET` and the port must be non-zero.
+- Close the socket and open another one to connect to a different endpoint. On
+  a PC and on the ESP32, such a call returns `HAL_ESTATE` and changes nothing
+  during an attempt, on a connected socket or while another call still waits
+  for the outcome. There a timeout ends only the wait: repeat the call with the
+  same endpoint to go on with the attempt. After `hal_tcp_socket_shutdown()`,
+  a call makes a new connection. It does so too once the peer has ended the old
+  one and you have read its last bytes.
+- RP2040, RP2350 and STM32G474 drop the previous attempt or connection on every
+  call. A connect that still waits for the dropped attempt and a receive that
+  waits for data of the dropped connection return `HAL_ECANCELED`.
 - `timeout_ms == 0` means an immediate/non-blocking receive poll.
   `HAL_NET_TIMEOUT_FOREVER` requests a blocking receive without a fixed
   deadline.
@@ -1747,7 +1760,9 @@ void hal_tcp_listener_close(hal_tcp_listener_t listener);
 - `hal_tcp_socket_can_recv(...)` and `hal_tcp_socket_can_send(...)` are
   non-consuming readiness probes for compatibility layers such as BSD
   `select()`.
-- `hal_tcp_socket_shutdown(...)` stops I/O but keeps the handle allocated.
+- `hal_tcp_socket_shutdown(...)` stops I/O but keeps the handle allocated. It
+  also ends an attempt in progress; a connect that waits for it returns
+  `HAL_ECANCELED`.
 - `hal_tcp_socket_close(...)` stops the backend client and returns the handle
   to the static pool.
 - `hal_tcp_listener_open()` allocates a listener from
@@ -1796,6 +1811,9 @@ pool mutexes.
 ```c
 void        hal_mock_tcp_reset(void);
 void        hal_mock_tcp_set_connect_result(bool result);
+void        hal_mock_tcp_set_connect_pending_polls(uint32_t polls);
+void        hal_mock_tcp_set_connect_step_ms(uint32_t ms);
+bool        hal_mock_tcp_queue_connect_status(hal_status_t status);
 void        hal_mock_tcp_inject_rx(hal_tcp_socket_t socket,
                                    const uint8_t *payload,
                                    uint16_t len);
@@ -1876,7 +1894,8 @@ cancel the connection, which the connecting task ends with `HAL_ECANCELED`.
 `operation_timeout_ms` covers the whole setup, from the connect call to the
 connected state. `transport_timeout_ms` limits one TCP attempt; when it passes,
 the client tries the next resolved address, also when the connection completes
-just after the limit. `hal_tls_client_cancel_ex()` ends
+just after the limit. A connection or a handshake that completes after
+`operation_timeout_ms` gives `HAL_ETIMEOUT`. `hal_tls_client_cancel_ex()` ends
 the setup at any step and releases the pending lookup, the socket and the
 BearSSL state.
 
@@ -1899,6 +1918,14 @@ remain alive until the client closes. `hal_tls_default_time()` requires a
 plausible synchronized clock, and `hal_tls_default_entropy()` uses the selected
 target's secure entropy provider.
 
+A handshake with an RSA-2048 certificate uses about 4.3 KB of the stack of the
+task that polls the client, so give that task at least 6 KB. In FreeRTOS builds
+and on ESP32 `HAL_FREERTOS_TASK0_STACK` sets it. On RP2040 and RP2350 without
+FreeRTOS the stack of core 0 is limited to 4 KB, and the rest goes to the stack
+memory of core 1. TLS works there only while core 1 is unused and
+`HAL_ENABLE_STACK_GUARD` is off. An application that needs TLS and both cores
+should use FreeRTOS.
+
 BearSSL receives the configured hostname for SNI and certificate identity
 verification. It validates the chain, certificate validity period, and
 hostname. An optional `server_public_key_sha256` adds a SHA-256 public-key pin
@@ -1907,8 +1934,9 @@ operations to stop cooperatively and keep the network/watchdog progressing.
 Client handles are generation-checked; close releases the pool slot and stale
 copies remain invalid.
 
-The core TLS path resolves through `hal_net_resolve_ex()` and owns a native
-`hal_tcp_socket_t`. BearSSL record progression uses a small private transport
+The core TLS path looks the hostname up in steps that do not wait and owns a
+native `hal_tcp_socket_t`. A name with more than 8 addresses, IPv4 and IPv6
+together (16 on the host backend), ends with `HAL_EOVERFLOW`. BearSSL record progression uses a small private transport
 interface rather than POSIX descriptors. This keeps TLS usable when
 `HAL_ENABLE_BSD_SOCKETS` is disabled.
 

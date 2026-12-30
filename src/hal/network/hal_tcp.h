@@ -32,6 +32,22 @@ typedef struct hal_tcp_socket_impl_t *hal_tcp_socket_t;
 typedef struct hal_tcp_listener_impl_t *hal_tcp_listener_t;
 
 hal_status_t hal_tcp_socket_open_ex(hal_tcp_socket_t *out_socket);
+
+/**
+ * @brief Connect @p socket to @p remote and wait at most @p timeout_ms.
+ *
+ * After HAL_ETIMEOUT the call can be repeated with the same endpoint. Close the
+ * socket and open another one to connect elsewhere.
+ *
+ * On the PC and the ESP32 a timeout does not end the attempt. A call with
+ * another endpoint during it, on a connected socket or while another call still
+ * waits for the outcome returns HAL_ESTATE and changes nothing. A call makes a
+ * new connection after hal_tcp_socket_shutdown(), or once the peer has ended
+ * the old one and its bytes have been read.
+ *
+ * The other backends drop the attempt or the connection, and a call that still
+ * waits for the dropped attempt returns HAL_ECANCELED.
+ */
 hal_status_t hal_tcp_socket_connect_ex(hal_tcp_socket_t socket,
                                        const hal_net_endpoint_t *remote,
                                        uint32_t timeout_ms);
@@ -141,6 +157,9 @@ bool hal_tcp_socket_is_connected(hal_tcp_socket_t socket);
 
 /**
  * @brief Stop I/O on a TCP client socket while keeping its handle allocated.
+ *
+ * It ends an attempt in progress as well; a call that waits for that attempt
+ * returns HAL_ECANCELED.
  * @param socket Socket handle. Passing NULL is ignored.
  */
 void hal_tcp_socket_shutdown(hal_tcp_socket_t socket);

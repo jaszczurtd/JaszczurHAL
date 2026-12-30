@@ -1,23 +1,12 @@
 /* Build each assembly in one worker so that its variants run in sequence. */
-#ifndef _WIN32
-#define _POSIX_C_SOURCE 200809L
-#endif
 #include "jh_example_runner.h"
 #include "jh_esp_internal.h"
 #include "jh_process_support.h"
 #include <jb/filesystem.h>
+#include <jb/thread.h>
 #include <limits.h>
 #include <stdlib.h>
 #include <string.h>
-#ifdef _WIN32
-#include <process.h>
-#include <windows.h>
-typedef CRITICAL_SECTION example_mutex_t;
-#else
-#include <pthread.h>
-#include <time.h>
-typedef pthread_mutex_t example_mutex_t;
-#endif
 
 typedef struct {
   size_t start, end;
@@ -30,21 +19,11 @@ typedef struct {
   const jb_vector_t *builds;
   const char *const *environment;
   jb_vector_t groups;
-  example_mutex_t mutex;
+  jb_mutex_t lock; /* guards the fields down to first_failed */
   FILE *summary;
   size_t next, first_failed;
   bool verbose;
 } example_runner_t;
-
-static uint64_t now_ms(void) {
-#ifdef _WIN32
-  return GetTickCount64();
-#else
-  struct timespec value = {0};
-  (void)clock_gettime(CLOCK_MONOTONIC, &value);
-  return (uint64_t)value.tv_sec * 1000 + (uint64_t)value.tv_nsec / 1000000;
-#endif
-}
 
 static FILE *open_log(const char *path, bool write) {
 #ifdef _WIN32
@@ -142,37 +121,22 @@ static bool build_group(const example_runner_t *runner,
   return fclose(log) == 0 && success;
 }
 
-static void lock_queue(example_runner_t *runner) {
-#ifdef _WIN32
-  EnterCriticalSection(&runner->mutex);
-#else
-  (void)pthread_mutex_lock(&runner->mutex);
-#endif
-}
-
-static void unlock_queue(example_runner_t *runner) {
-#ifdef _WIN32
-  LeaveCriticalSection(&runner->mutex);
-#else
-  (void)pthread_mutex_unlock(&runner->mutex);
-#endif
-}
-
-static void work(example_runner_t *runner) {
+static void work(void *context) {
+  example_runner_t *runner = context;
   const size_t count = jb_vector_size(&runner->groups);
   while (!jh_cli_canceled(NULL)) {
-    lock_queue(runner);
+    jb_mutex_lock(&runner->lock);
     const size_t index = runner->next++;
-    unlock_queue(runner);
+    jb_mutex_unlock(&runner->lock);
     if (index >= count)
       break;
     example_group_t *group = jb_vector_at(&runner->groups, index);
     const example_build_t *build =
         jb_vector_const_at(runner->builds, group->start);
-    const uint64_t started = now_ms();
+    const uint64_t started = jb_monotonic_ms();
     const bool success = build_group(runner, group);
-    const double seconds = (double)(now_ms() - started) / 1000.0;
-    lock_queue(runner);
+    const double seconds = (double)(jb_monotonic_ms() - started) / 1000.0;
+    jb_mutex_lock(&runner->lock);
     if (success) {
       fprintf(runner->summary, "pass %s@%s (%.1fs)\n", build->example,
               group->where, seconds);
@@ -185,56 +149,23 @@ static void work(example_runner_t *runner) {
         runner->first_failed = index;
     }
     fflush(runner->summary);
-    unlock_queue(runner);
+    jb_mutex_unlock(&runner->lock);
   }
 }
 
-#ifdef _WIN32
-static unsigned __stdcall worker_entry(void *context) {
-  work(context);
-  return 0;
-}
-#else
-static void *worker_entry(void *context) {
-  work(context);
-  return NULL;
-}
-#endif
-
-static bool run_workers(example_runner_t *runner, size_t workers) {
-  bool started = true;
-#ifdef _WIN32
-  if (!InitializeCriticalSectionAndSpinCount(&runner->mutex, 0))
-    return false;
-  if (workers == 2) {
-    HANDLE worker =
-        (HANDLE)_beginthreadex(NULL, 0, worker_entry, runner, 0, NULL);
-    started = worker != NULL;
-    if (started) {
-      work(runner);
-      (void)WaitForSingleObject(worker, INFINITE);
-      (void)CloseHandle(worker);
-    }
-  } else {
-    work(runner);
+/* The calling thread is the first worker. */
+static hal_status_t run_workers(example_runner_t *runner, size_t workers) {
+  const bool parallel = workers == 2;
+  jb_thread_t second;
+  if (parallel) {
+    const hal_status_t status = jb_thread_start(&second, work, runner);
+    if (status != HAL_OK)
+      return status;
   }
-  DeleteCriticalSection(&runner->mutex);
-#else
-  if (pthread_mutex_init(&runner->mutex, NULL) != 0)
-    return false;
-  if (workers == 2) {
-    pthread_t worker;
-    started = pthread_create(&worker, NULL, worker_entry, runner) == 0;
-    if (started) {
-      work(runner);
-      (void)pthread_join(worker, NULL);
-    }
-  } else {
-    work(runner);
-  }
-  (void)pthread_mutex_destroy(&runner->mutex);
-#endif
-  return started;
+  work(runner);
+  if (parallel)
+    jb_thread_join(&second);
+  return HAL_OK;
 }
 
 static void collect_groups(jh_cli_t *ctx, example_runner_t *runner,
@@ -323,6 +254,7 @@ void jh_example_build(jh_cli_t *ctx, const char *root, const char *examples,
                              .builds = builds,
                              .tool = jh_cli_executable(ctx, root),
                              .python = ctx->args.values[opt_python],
+                             .lock = JB_MUTEX_INIT,
                              .summary = ctx->json ? stderr : stdout,
                              .first_failed = SIZE_MAX,
                              .verbose = ctx->args.present[opt_verbose]};
@@ -345,8 +277,9 @@ void jh_example_build(jh_cli_t *ctx, const char *root, const char *examples,
               "scheduler: %zu project worker(s), %zu compiler job(s) each\n",
               workers, jobs);
       fflush(runner.summary);
-      if (!run_workers(&runner, workers)) {
-        (void)jh_cli_require(ctx, HAL_EIO, 1, "cannot start example workers");
+      const hal_status_t started = run_workers(&runner, workers);
+      if (started != HAL_OK) {
+        (void)jh_cli_require(ctx, started, 1, "cannot start example workers");
       } else if (jh_cli_canceled(NULL)) {
         (void)jh_cli_require(ctx, HAL_ECANCELED, 130, "canceled");
       } else if (runner.first_failed != SIZE_MAX) {

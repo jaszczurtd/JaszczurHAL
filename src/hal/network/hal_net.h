@@ -209,6 +209,14 @@ hal_status_t hal_net_resolve_ex(const char *host_or_ip,
                                 hal_net_endpoint_t *results, size_t capacity,
                                 size_t *out_count);
 
+/**
+ * @brief Resolve a hostname or dotted IPv4 literal to its first IPv4 address.
+ * @param host_or_ip Null-terminated hostname or dotted IPv4 literal.
+ * @param out_addr Destination for four IPv4 octets in network order; zero after
+ *        an error.
+ * @return HAL_OK, HAL_EOVERFLOW for a name with more than 8 IPv4 addresses, 16
+ *         on the host backend, or another error of hal_net_resolve_ex().
+ */
 hal_status_t hal_net_resolve_ipv4_ex(const char *host_or_ip,
                                      uint8_t out_addr[HAL_NET_IPV4_ADDR_LEN]);
 /**

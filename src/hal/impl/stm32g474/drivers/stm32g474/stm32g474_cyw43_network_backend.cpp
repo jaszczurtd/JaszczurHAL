@@ -545,8 +545,8 @@ hal_status_t tcp_socket_open(void **out_socket) {
   return *out_socket == nullptr ? HAL_ENOMEM : HAL_OK;
 }
 
-hal_status_t tcp_socket_connect_start(void *token,
-                                      const hal_net_endpoint_t *remote) {
+hal_status_t start_attempt(void *token, const hal_net_endpoint_t *remote,
+                           uint32_t *out_attempt) {
   const hal_status_t endpoint_status = validate_ipv4_endpoint(remote, false);
   if (endpoint_status != HAL_OK) {
     return endpoint_status;
@@ -562,6 +562,7 @@ hal_status_t tcp_socket_connect_start(void *token,
   if (status == HAL_OK) {
     jh_lwip_tcp_socket_close(&slot->socket);
     status = jh_lwip_tcp_socket_connect(&slot->socket, &address, remote->port);
+    *out_attempt = slot->socket.attempt;
     stack_leave();
   }
   hal_mutex_unlock(s_pool_mutex);
@@ -569,7 +570,8 @@ hal_status_t tcp_socket_connect_start(void *token,
   return status == HAL_OK ? HAL_EAGAIN : status;
 }
 
-hal_status_t tcp_socket_connect_poll(void *token) {
+// @p attempt as for jh_lwip_tcp_socket_attempt_status().
+hal_status_t poll_attempt(void *token, uint32_t attempt) {
   hal_mutex_lock(s_pool_mutex);
   const bool valid = valid_tcp_socket(token);
   hal_mutex_unlock(s_pool_mutex);
@@ -586,38 +588,48 @@ hal_status_t tcp_socket_connect_poll(void *token) {
   hal_mutex_lock(s_pool_mutex);
   status = valid_tcp_socket(token) ? stack_enter(false) : HAL_EINVAL;
   if (status == HAL_OK) {
-    status = jh_lwip_tcp_socket_connection_status(
-        &static_cast<tcp_socket_slot_t *>(token)->socket);
+    status = jh_lwip_tcp_socket_attempt_status(
+        &static_cast<tcp_socket_slot_t *>(token)->socket, attempt);
     stack_leave();
   }
   hal_mutex_unlock(s_pool_mutex);
   return status;
 }
 
-void tcp_socket_connect_abandon(void *token) {
+void end_attempt(void *token, uint32_t attempt) {
   hal_mutex_lock(s_pool_mutex);
   if (valid_tcp_socket(token) && stack_enter(false) == HAL_OK) {
-    jh_lwip_tcp_socket_close(&static_cast<tcp_socket_slot_t *>(token)->socket);
+    jh_lwip_tcp_socket_end_attempt(
+        &static_cast<tcp_socket_slot_t *>(token)->socket, attempt);
     stack_leave();
   }
   hal_mutex_unlock(s_pool_mutex);
 }
 
+hal_status_t tcp_socket_connect_start(void *token,
+                                      const hal_net_endpoint_t *remote) {
+  uint32_t attempt = 0u;
+  return start_attempt(token, remote, &attempt);
+}
+
+hal_status_t tcp_socket_connect_poll(void *token) {
+  return poll_attempt(token, 0u);
+}
+
 hal_status_t tcp_socket_connect(void *token, const hal_net_endpoint_t *remote,
                                 uint32_t timeout_ms) {
-  hal_status_t status = tcp_socket_connect_start(token, remote);
+  uint32_t attempt = 0u;
+  hal_status_t status = start_attempt(token, remote, &attempt);
   const uint32_t started = hal_millis();
   while (status == HAL_EAGAIN) {
-    status = tcp_socket_connect_poll(token);
-    if (status != HAL_EAGAIN) {
-      break;
+    status = jh_lwip_tcp_within_limit(poll_attempt(token, attempt), started,
+                                      timeout_ms);
+    if (status == HAL_ETIMEOUT) {
+      end_attempt(token, attempt);
+    } else if (status == HAL_EAGAIN) {
+      hal_idle();
+      hal_delay_ms(1u);
     }
-    if (deadline_expired(started, timeout_ms)) {
-      tcp_socket_connect_abandon(token);
-      return HAL_ETIMEOUT;
-    }
-    hal_idle();
-    hal_delay_ms(1u);
   }
   return status;
 }
@@ -654,6 +666,7 @@ hal_status_t tcp_socket_recv(void *token, void *buffer, size_t max_length,
     return HAL_EINVAL;
   }
   const uint32_t started = hal_millis();
+  uint32_t attempt = 0u;
   for (;;) {
     hal_mutex_lock(s_pool_mutex);
     if (!valid_tcp_socket(token)) {
@@ -663,22 +676,12 @@ hal_status_t tcp_socket_recv(void *token, void *buffer, size_t max_length,
     auto *slot = static_cast<tcp_socket_slot_t *>(token);
     hal_status_t status = stack_enter(false);
     if (status == HAL_OK) {
-      if (jh_lwip_tcp_socket_available(&slot->socket) > 0u) {
-        status = jh_lwip_tcp_socket_receive(&slot->socket, buffer, max_length,
-                                            out_received);
-        stack_leave();
-        hal_mutex_unlock(s_pool_mutex);
-        return status;
-      }
-      const bool connected = jh_lwip_tcp_socket_is_connected(&slot->socket);
+      status = jh_lwip_tcp_socket_receive_step(&slot->socket, &attempt, buffer,
+                                               max_length, out_received);
       stack_leave();
-      if (!connected) {
-        hal_mutex_unlock(s_pool_mutex);
-        return HAL_OK;
-      }
     }
     hal_mutex_unlock(s_pool_mutex);
-    if (status != HAL_OK) {
+    if (status != HAL_EAGAIN) {
       return status;
     }
     if (timeout_ms == 0u || deadline_expired(started, timeout_ms)) {

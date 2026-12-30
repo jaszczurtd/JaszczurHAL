@@ -2210,6 +2210,23 @@ invoke(2 example build --root "${JH_HAL_SOURCE}" --input-root
   "${dispatcher_hal}/examples" --target rp2040 --jobs 0 --json)
 status(HAL_EINVAL)
 lacks("${stdout}" "\"source\"" "source of an argument error")
+# Two workers build both examples at once and report each of them once.
+set(ENV{JH_EXECUTABLE} "${JH_TEST_COMPILE}")
+invoke(0 example build --root "${dispatcher_hal}" --target rp2040 --jobs 4)
+contains("${stdout}" "scheduler: 2 project worker(s), 2 compiler job(s) each" "two example workers")
+contains("${stdout}" "built 4 configuration(s) from 2 example project(s) for rp2040" "built examples")
+string(REGEX MATCHALL "pass [0-9a-z_]+@rp2040/pico " passed "${stdout}")
+list(SORT passed)
+if(NOT passed STREQUAL "pass 01_core_runtime@rp2040/pico ;pass 13_adc@rp2040/pico ")
+  message(FATAL_ERROR "Expected one result of each example: ${stdout}")
+endif()
+file(REMOVE_RECURSE "${dispatcher_hal}/example-calls")
+set(ENV{JH_TEST_FAIL_EXAMPLE} "13_adc")
+invoke(1 example build --root "${dispatcher_hal}" --target rp2040 --jobs 2)
+unset(ENV{JH_TEST_FAIL_EXAMPLE})
+contains("${stdout}" "pass 01_core_runtime@rp2040/pico " "example next to a failing one")
+contains("${stdout}" "fail 13_adc:SCAN@rp2040/pico " "failing example variant")
+contains("${stderr}" "broken 13_adc" "log of the failing example")
 if(UNIX)
   # An interrupt must end a compiler that ignores SIGINT and reap it before
   # the native scheduler returns. Use a disposable checkout for its log.

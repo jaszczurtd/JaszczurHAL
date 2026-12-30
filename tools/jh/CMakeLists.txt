@@ -220,6 +220,7 @@ target_link_libraries(jh_build PUBLIC jh_host jh_device PRIVATE pcre2-8-static)
 if(WIN32)
   target_link_libraries(jh_build PRIVATE shell32)
 endif()
+# jb::host names Threads::Threads, so this directory has to know the target.
 find_package(Threads REQUIRED)
 add_executable(jh src/main.c src/jh_cli_result.c src/jh_cli_json.c
   src/jh_cli_repository.c src/jh_cli_release.c src/jh_cli_docs.c src/jh_cli_features.c src/jh_cli_boards.c
@@ -241,8 +242,7 @@ add_executable(jh src/main.c src/jh_cli_result.c src/jh_cli_json.c
 set_source_files_properties(src/jh_cli_image.c PROPERTIES
   COMPILE_DEFINITIONS HAL_ENABLE_CRYPTO
   INCLUDE_DIRECTORIES "${_jh_hal_source_root}")
-target_link_libraries(jh PRIVATE jh_host jh_device jh_build jh_verify Threads::Threads
-  pcre2-8-static)
+target_link_libraries(jh PRIVATE jh_host jh_device jh_build jh_verify pcre2-8-static)
 if(WIN32)
   target_link_libraries(jh PRIVATE advapi32 shell32)
 endif()
@@ -455,10 +455,11 @@ if(BUILD_TESTING)
     src/jh_component_archive.c)
   add_library(jh_failure_objects OBJECT ${_jh_failure_sources} json/jh_json_file.c
     build/jh_compile_run.c)
-  target_link_libraries(jh_failure_objects PRIVATE jh_host jh_device jh_build jh_verify Threads::Threads
+  target_link_libraries(jh_failure_objects PRIVATE jh_host jh_device jh_build jh_verify
     pcre2-8-static)
   target_compile_definitions(jh_failure_objects PRIVATE
     jb_fs_status=jh_test_fs_status jb_fs_mkdir=jh_test_fs_mkdir
+    jb_thread_start=jh_test_thread_start
     jh_serial_check=jh_test_serial_check jh_serial_list=jh_test_serial_list
     jh_bootsel_scan=jh_test_bootsel_scan jh_bootsel_upload=jh_test_bootsel_upload
     jh_ota_discover=jh_test_ota_discover jh_ota_upload=jh_test_ota_upload
@@ -472,7 +473,7 @@ if(BUILD_TESTING)
   add_executable(jh_cli_failures_test tests/test_cli_failures.c
     $<TARGET_OBJECTS:jh_failure_objects>)
   target_link_libraries(jh_cli_failures_test PRIVATE jh_host jh_device jh_build jh_verify
-    Threads::Threads pcre2-8-static)
+    pcre2-8-static)
   if(WIN32)
     target_link_libraries(jh_cli_failures_test PRIVATE advapi32 shell32)
   endif()
@@ -534,6 +535,9 @@ if(BUILD_TESTING)
     jh_library_api PROPERTIES LABELS memcheck)
   add_executable(jh_cpd_scanner_fixture tests/cpd_scanner_fixture.c)
   jh_tool_target(jh_cpd_scanner_fixture)
+  add_executable(jh_example_compile_fixture tests/example_compile_fixture.c)
+  target_link_libraries(jh_example_compile_fixture PRIVATE jh_build)
+  jh_tool_target(jh_example_compile_fixture)
   if(UNIX)
     add_executable(jh_interrupt_fixture tests/interrupt_fixture.c)
     jh_tool_target(jh_interrupt_fixture)
@@ -542,6 +546,7 @@ if(BUILD_TESTING)
   add_test(NAME jh_cli COMMAND "${CMAKE_COMMAND}" "-DJH=$<TARGET_FILE:jh>"
     "-DJH_INTERRUPT=${jh_interrupt_fixture}"
     "-DJH_TEST_PMD=$<TARGET_FILE:jh_cpd_scanner_fixture>"
+    "-DJH_TEST_COMPILE=$<TARGET_FILE:jh_example_compile_fixture>"
     "-DJH_BUILD=${CMAKE_CURRENT_BINARY_DIR}" "-DJH_CONFIG=$<CONFIG>"
     "-DJH_SUFFIX=${CMAKE_EXECUTABLE_SUFFIX}"
     "-DJH_HAL_SOURCE=${CMAKE_CURRENT_SOURCE_DIR}/../.."

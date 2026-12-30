@@ -10,6 +10,7 @@
 #include "hal/network/jh_net_nonblocking.h"
 #include "hal/network/jh_net_validation.h"
 #include "hal/serial/hal_serial.h"
+#include "hal/system/hal_system.h"
 #include "hal_mock.h"
 
 #include <string.h>
@@ -52,6 +53,7 @@ static hal_tcp_listener_impl_t
     s_tcp_listener_pool[HAL_TCP_LISTENER_MAX_INSTANCES];
 static bool s_connect_result = true;
 static uint32_t s_connect_pending_polls = 0u;
+static uint32_t s_connect_step_ms = 0u;
 static hal_status_t s_connect_statuses[MOCK_TCP_CONNECT_STATUS_MAX];
 static uint8_t s_connect_status_head = 0u;
 static uint8_t s_connect_status_count = 0u;
@@ -170,6 +172,7 @@ void hal_mock_tcp_reset(void) {
   }
   s_connect_result = true;
   s_connect_pending_polls = 0u;
+  s_connect_step_ms = 0u;
   s_connect_status_head = 0u;
   s_connect_status_count = 0u;
   s_last_accepted_socket = NULL;
@@ -183,6 +186,8 @@ void hal_mock_tcp_set_connect_result(bool result) { s_connect_result = result; }
 void hal_mock_tcp_set_connect_pending_polls(uint32_t polls) {
   s_connect_pending_polls = polls;
 }
+
+void hal_mock_tcp_set_connect_step_ms(uint32_t ms) { s_connect_step_ms = ms; }
 
 bool hal_mock_tcp_queue_connect_status(hal_status_t status) {
   if (status == HAL_EAGAIN ||
@@ -279,6 +284,7 @@ hal_status_t hal_tcp_socket_connect_ex(hal_tcp_socket_t socket,
 hal_status_t jh_tcp_socket_connect_start(hal_tcp_socket_t socket,
                                          const hal_net_endpoint_t *remote) {
   const hal_status_t status = begin_connect(socket, remote);
+  hal_delay_ms(s_connect_step_ms);
   if (status != HAL_OK) {
     return status;
   }
@@ -298,6 +304,7 @@ hal_status_t jh_tcp_socket_connect_poll(hal_tcp_socket_t socket) {
   if (!socket->connecting) {
     return socket->connected ? HAL_OK : HAL_ESTATE;
   }
+  hal_delay_ms(s_connect_step_ms);
   if (socket->connect_polls_left > 0u) {
     --socket->connect_polls_left;
     return HAL_EAGAIN;

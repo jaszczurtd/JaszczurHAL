@@ -27,15 +27,12 @@
 #include <freertos/semphr.h>
 #include <freertos/task.h>
 #include <lwip/ip_addr.h>
-#include <lwip/netdb.h>
 #include <lwip/netifapi.h>
 #include <lwip/sockets.h>
 #include <lwip/tcpip.h>
 #include <ping/ping_sock.h>
 
-#if LWIP_TCPIP_CORE_LOCKING
 #include "hal/network/jh_lwip_dns.h"
-#endif
 
 #include <limits.h>
 #include <new>
@@ -43,12 +40,6 @@
 
 #if defined(HAL_ENABLE_WIREGUARD) && !LWIP_TCPIP_CORE_LOCKING
 #error "HAL_ENABLE_WIREGUARD requires CONFIG_LWIP_TCPIP_CORE_LOCKING"
-#endif
-
-/* A TLS connection looks its host up in steps that do not wait, and only a
- * caller holding the lwIP core lock may start such a lookup. */
-#if defined(HAL_ENABLE_TLS) && !LWIP_TCPIP_CORE_LOCKING
-#error "HAL_ENABLE_TLS requires CONFIG_LWIP_TCPIP_CORE_LOCKING"
 #endif
 
 namespace {
@@ -68,7 +59,9 @@ esp_event_handler_instance_t s_wifi_event_handler;
 esp_event_handler_instance_t s_ip_event_handler;
 hal_wifi_scan_result_t *s_scan_results;
 size_t s_scan_count;
+#if LWIP_TCPIP_CORE_LOCKING
 TaskHandle_t s_stack_owner;
+#endif
 uint32_t s_stack_depth;
 uint32_t s_stack_acquirers;
 hal_wifi_state_t s_wifi_state = HAL_WIFI_STATE_OFF;
@@ -519,17 +512,25 @@ hal_status_t service_initialize(void) {
   return status;
 }
 
+/* Refuse every further entry to the stack, unless a task is inside. */
+bool begin_stopping(void) {
+  portENTER_CRITICAL(&s_state_mux);
+  const bool idle = s_stack_depth == 0u && s_stack_acquirers == 0u;
+  if (idle) {
+    s_stopping = true;
+    s_connect_requested = false;
+    s_got_ipv4 = false;
+  }
+  portEXIT_CRITICAL(&s_state_mux);
+  return idle;
+}
+
 hal_status_t service_deinitialize(void) {
   const hal_status_t primitive_status = ensure_primitives();
   if (primitive_status != HAL_OK) {
     return primitive_status;
   }
   hal_mutex_lock(s_lifecycle_mutex);
-
-  if (stack_access_busy()) {
-    hal_mutex_unlock(s_lifecycle_mutex);
-    return HAL_EBUSY;
-  }
   if (!s_wifi_driver_initialized && s_station_netif == nullptr &&
       !s_wifi_handler_registered && !s_ip_handler_registered &&
       !s_station_attached && !s_station_started &&
@@ -538,11 +539,10 @@ hal_status_t service_deinitialize(void) {
     return HAL_OK;
   }
 
-  portENTER_CRITICAL(&s_state_mux);
-  s_stopping = true;
-  s_connect_requested = false;
-  s_got_ipv4 = false;
-  portEXIT_CRITICAL(&s_state_mux);
+  if (!begin_stopping()) {
+    hal_mutex_unlock(s_lifecycle_mutex);
+    return HAL_EBUSY;
+  }
   const hal_status_t socket_status = shutdown_transport_sockets();
   if (socket_status != HAL_OK) {
     const hal_status_t status = teardown_failure(socket_status);
@@ -1064,6 +1064,26 @@ hal_status_t wifi_get_scan_result(size_t index,
   return status;
 }
 
+/* Under s_state_mux. */
+bool stack_ready_locked(bool require_ipv4) {
+  return s_wifi_driver_initialized && s_station_started &&
+         s_station_netif != nullptr && !s_stopping &&
+         (!require_ipv4 || s_got_ipv4);
+}
+
+/* Count a task on its way into the stack; a deinitialization is refused until
+ * the task is out again. Under s_state_mux. */
+hal_status_t reserve_stack_locked(bool require_ipv4) {
+  if (!stack_ready_locked(require_ipv4)) {
+    return require_ipv4 ? HAL_ESTATE : HAL_EUNINIT;
+  }
+  if (s_stack_acquirers == UINT32_MAX || s_stack_depth == UINT32_MAX) {
+    return HAL_EOVERFLOW;
+  }
+  ++s_stack_acquirers;
+  return HAL_OK;
+}
+
 /* Arguments and state a lookup needs before it reaches lwIP. */
 hal_status_t resolver_ready(const char *hostname, hal_net_family_t family_hint,
                             const hal_net_endpoint_t *results, size_t capacity,
@@ -1085,6 +1105,38 @@ hal_status_t resolver_ready(const char *hostname, hal_net_family_t family_hint,
 }
 
 #if LWIP_TCPIP_CORE_LOCKING
+constexpr jh_lwip_run_fn run_in_stack = jh_lwip_enter_and_run;
+#else
+struct StackStep {
+  jh_lwip_step_fn run;
+  void *context;
+};
+
+esp_err_t run_stack_step(void *context) {
+  const auto *step = static_cast<const StackStep *>(context);
+  step->run(step->context);
+  return ESP_OK;
+}
+
+/* Without core locking only the lwIP task may call the DNS client, so the step
+ * goes there and the caller waits for its end. */
+hal_status_t run_in_stack(bool require_ipv4, jh_lwip_step_fn run,
+                          void *context) {
+  portENTER_CRITICAL(&s_state_mux);
+  const hal_status_t reserved = reserve_stack_locked(require_ipv4);
+  portEXIT_CRITICAL(&s_state_mux);
+  if (reserved != HAL_OK) {
+    return reserved;
+  }
+  StackStep step = {run, context};
+  const esp_err_t status = esp_netif_tcpip_exec(run_stack_step, &step);
+  portENTER_CRITICAL(&s_state_mux);
+  --s_stack_acquirers;
+  portEXIT_CRITICAL(&s_state_mux);
+  return jh_esp32_status_from_esp_err(status);
+}
+#endif
+
 /* Longer than the retries of the lwIP DNS client, which end a lookup of an
  * unreachable server on their own. */
 constexpr uint32_t kResolveTimeoutMs = 30000u;
@@ -1096,8 +1148,8 @@ hal_status_t resolver_resolve(const char *hostname,
   const hal_status_t ready =
       resolver_ready(hostname, family_hint, results, capacity, out_count);
   return ready == HAL_OK
-             ? jh_lwip_resolver_resolve(hostname, family_hint, results,
-                                        capacity, out_count, nullptr,
+             ? jh_lwip_resolver_resolve(run_in_stack, hostname, family_hint,
+                                        results, capacity, out_count, nullptr,
                                         kResolveTimeoutMs)
              : ready;
 }
@@ -1114,59 +1166,28 @@ hal_status_t resolver_resolve_start(const char *hostname,
   const hal_status_t ready =
       resolver_ready(hostname, family_hint, results, capacity, out_count);
   return ready == HAL_OK
-             ? jh_lwip_resolver_start(hostname, family_hint, results, capacity,
-                                      out_count, out_request)
+             ? jh_lwip_resolver_start(run_in_stack, hostname, family_hint,
+                                      results, capacity, out_count, out_request)
              : ready;
 }
 
 /* lwIP answers in its own task, so a poll only reads the request. */
 hal_status_t resolver_resolve_poll(void *request, hal_net_endpoint_t *results,
                                    size_t capacity, size_t *out_count) {
-  return jh_lwip_resolver_poll(request, results, capacity, out_count, nullptr);
+  return jh_lwip_resolver_poll(run_in_stack, request, results, capacity,
+                               out_count, nullptr);
+}
+
+void resolver_resolve_cancel(void *request) {
+  jh_lwip_resolver_cancel(run_in_stack, request);
 }
 
 const jh_network_resolver_ops_t s_resolver_ops = {
     resolver_resolve,
     resolver_resolve_start,
     resolver_resolve_poll,
-    jh_lwip_resolver_cancel,
+    resolver_resolve_cancel,
 };
-#else
-/* Without core locking nothing outside the lwIP task may call its DNS client,
- * so a lookup goes through the socket API and waits for the answer. A lookup
- * in steps is not available. */
-hal_status_t resolver_resolve(const char *hostname,
-                              hal_net_family_t family_hint,
-                              hal_net_endpoint_t *results, size_t capacity,
-                              size_t *out_count) {
-  const hal_status_t ready =
-      resolver_ready(hostname, family_hint, results, capacity, out_count);
-  return ready == HAL_OK
-             ? jh_native_sockets_resolve_lookup(hostname, family_hint, results,
-                                                capacity, out_count)
-             : ready;
-}
-
-hal_status_t resolver_resolve_start(const char *, hal_net_family_t,
-                                    hal_net_endpoint_t *, size_t,
-                                    size_t *out_count, void **out_request) {
-  if (out_count != nullptr) {
-    *out_count = 0u;
-  }
-  if (out_request == nullptr) {
-    return HAL_EINVAL;
-  }
-  *out_request = nullptr;
-  return HAL_EUNSUPPORTED;
-}
-
-const jh_network_resolver_ops_t s_resolver_ops = {
-    resolver_resolve,
-    resolver_resolve_start,
-    jh_native_sockets_resolve_poll_none,
-    jh_native_sockets_resolve_cancel_none,
-};
-#endif
 
 const jh_network_service_ops_t s_service_ops = {
     service_initialize,  service_deinitialize, service_service,
@@ -1196,62 +1217,39 @@ extern "C" hal_status_t jh_native_sockets_require_ready(void) {
 
 extern "C" hal_status_t jh_esp32_network_require_ready(void) {
   portENTER_CRITICAL(&s_state_mux);
-  const bool initialized = s_wifi_driver_initialized && s_station_started &&
-                           s_station_netif != nullptr && !s_stopping;
+  const bool initialized = stack_ready_locked(false);
   portEXIT_CRITICAL(&s_state_mux);
   return initialized ? HAL_OK : HAL_EUNINIT;
 }
 
+/* Entering and leaving never take s_lifecycle_mutex. A scan, a ping or a join
+ * holds it for as long as it waits, and the task that holds it can wait for the
+ * core lock of lwIP, which the caller here holds. */
 extern "C" hal_status_t jh_esp32_network_stack_enter(bool require_ipv4) {
 #if !LWIP_TCPIP_CORE_LOCKING
   (void)require_ipv4;
   return HAL_EUNSUPPORTED;
 #else
-  const hal_status_t primitive_status = ensure_primitives();
-  if (primitive_status != HAL_OK) {
-    return primitive_status;
-  }
-  hal_mutex_lock(s_lifecycle_mutex);
   const TaskHandle_t current = xTaskGetCurrentTaskHandle();
   if (current == nullptr) {
-    hal_mutex_unlock(s_lifecycle_mutex);
     return HAL_ESTATE;
   }
 
   portENTER_CRITICAL(&s_state_mux);
-  const bool ready = s_wifi_driver_initialized && s_station_started &&
-                     s_station_netif != nullptr && !s_stopping &&
-                     (!require_ipv4 || s_got_ipv4);
-  if (!ready) {
-    portEXIT_CRITICAL(&s_state_mux);
-    hal_mutex_unlock(s_lifecycle_mutex);
-    return require_ipv4 ? HAL_ESTATE : HAL_EUNINIT;
-  }
-  if (s_stack_owner == current) {
-    if (s_stack_depth == UINT32_MAX) {
-      portEXIT_CRITICAL(&s_state_mux);
-      hal_mutex_unlock(s_lifecycle_mutex);
-      return HAL_EOVERFLOW;
-    }
+  const hal_status_t reserved = reserve_stack_locked(require_ipv4);
+  const bool nested = reserved == HAL_OK && s_stack_owner == current;
+  if (nested) {
+    --s_stack_acquirers;
     ++s_stack_depth;
-    portEXIT_CRITICAL(&s_state_mux);
-    hal_mutex_unlock(s_lifecycle_mutex);
-    return HAL_OK;
   }
-  if (s_stack_acquirers == UINT32_MAX) {
-    portEXIT_CRITICAL(&s_state_mux);
-    hal_mutex_unlock(s_lifecycle_mutex);
-    return HAL_EOVERFLOW;
-  }
-  ++s_stack_acquirers;
   portEXIT_CRITICAL(&s_state_mux);
-  hal_mutex_unlock(s_lifecycle_mutex);
+  if (reserved != HAL_OK || nested) {
+    return reserved;
+  }
 
   LOCK_TCPIP_CORE();
   portENTER_CRITICAL(&s_state_mux);
-  const bool still_ready = s_wifi_driver_initialized && s_station_started &&
-                           s_station_netif != nullptr && !s_stopping &&
-                           (!require_ipv4 || s_got_ipv4);
+  const bool still_ready = stack_ready_locked(require_ipv4);
   if (!still_ready || s_stack_owner != nullptr) {
     portEXIT_CRITICAL(&s_state_mux);
     UNLOCK_TCPIP_CORE();
@@ -1270,10 +1268,6 @@ extern "C" hal_status_t jh_esp32_network_stack_enter(bool require_ipv4) {
 
 extern "C" void jh_esp32_network_stack_leave(void) {
 #if LWIP_TCPIP_CORE_LOCKING
-  if (ensure_primitives() != HAL_OK) {
-    return;
-  }
-  hal_mutex_lock(s_lifecycle_mutex);
   const TaskHandle_t current = xTaskGetCurrentTaskHandle();
   bool unlock = false;
   portENTER_CRITICAL(&s_state_mux);
@@ -1288,7 +1282,6 @@ extern "C" void jh_esp32_network_stack_leave(void) {
   if (unlock) {
     UNLOCK_TCPIP_CORE();
   }
-  hal_mutex_unlock(s_lifecycle_mutex);
 #endif
 }
 

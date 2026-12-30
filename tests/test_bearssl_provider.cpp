@@ -202,8 +202,41 @@ void test_secure_client_requires_complete_anchor_time_and_entropy(void) {
   TEST_ASSERT_EQUAL_UINT32(719528u + 19723u, provider.x509.days);
 }
 
+#if defined(JH_TEST_WRAPPED_FREE)
+static const void *s_watched;
+static size_t s_bytes_left;
+
+extern "C" void __real_free(void *memory);
+
+extern "C" void __wrap_free(void *memory) {
+  if (memory != nullptr && memory == s_watched) {
+    const uint8_t *bytes = static_cast<const uint8_t *>(memory);
+    for (size_t index = 0u; index < sizeof(jh_bearssl_client_t); ++index) {
+      s_bytes_left += bytes[index] != 0u ? 1u : 0u;
+    }
+    s_watched = nullptr;
+  }
+  __real_free(memory);
+}
+
+/* The memory held keys of the session. */
+void test_released_client_is_wiped_before_it_is_freed(void) {
+  jh_bearssl_client_t *provider = jh_bearssl_client_allocate();
+  TEST_ASSERT_NOT_NULL(provider);
+  memset(static_cast<void *>(provider), 0xA5, sizeof(*provider));
+  s_bytes_left = 0u;
+  s_watched = provider;
+  jh_bearssl_client_release(provider);
+  TEST_ASSERT_NULL(s_watched);
+  TEST_ASSERT_EQUAL_size_t(0u, s_bytes_left);
+}
+#endif
+
 int main(void) {
   UNITY_BEGIN();
+#if defined(JH_TEST_WRAPPED_FREE)
+  RUN_TEST(test_released_client_is_wiped_before_it_is_freed);
+#endif
   RUN_TEST(test_blocking_callbacks_preserve_partial_io_and_cancellation);
   RUN_TEST(test_blocking_callback_timeout_is_finite_and_services_runtime);
   RUN_TEST(test_poll_engine_honours_step_budget_and_partial_send);

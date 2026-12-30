@@ -1,7 +1,10 @@
 #include "hal/impl/.mock/hal_mock.h"
 #include "hal/network/hal_net.h"
+#include "hal/network/tls/BearSSL/jh_bearssl_engine.h"
+#include "hal/network/tls/BearSSL/jh_bearssl_provider.h"
 #include "hal/network/tls/hal_tls.h"
 #include "hal/network/tls/jh_tls_timeout_policy.h"
+#include "hal/system/hal_sync.h"
 #include "support/tls_test_helpers.h"
 #include "utils/unity.h"
 
@@ -773,6 +776,296 @@ void test_tcp_answer_after_the_attempt_limit_is_dropped(void) {
   assert_no_socket_is_held();
 }
 
+/* A task can be held up inside the call that starts or polls the attempt. The
+ * connection it brings back is late as well, and no TLS byte may leave on it.
+ */
+void test_tcp_connection_that_arrives_late_inside_a_step_is_dropped(void) {
+  const uint32_t pending_polls[] = {0u, 1u};
+  for (const uint32_t polls : pending_polls) {
+    setUp();
+    TEST_ASSERT_TRUE(hal_mock_net_add_dns_entry("tls.test", "203.0.113.11"));
+    setup_context_t setup = {};
+    hal_tls_client_t client =
+        open_setup_client(&setup, HAL_TLS_EXECUTION_POLL, 100u, 1000u);
+    hal_mock_tcp_set_connect_pending_polls(polls);
+    TEST_ASSERT_EQUAL_INT(HAL_EAGAIN, hal_tls_client_connect_ex(client));
+    /* Sources, lookup, and the steps before the one that completes. */
+    for (uint32_t poll = 0u; poll < 2u + polls * 2u; ++poll) {
+      TEST_ASSERT_EQUAL_INT(HAL_EAGAIN, hal_tls_client_poll_ex(client));
+    }
+
+    hal_mock_tcp_set_connect_step_ms(150u);
+    TEST_ASSERT_EQUAL_INT(HAL_EAGAIN, hal_tls_client_poll_ex(client));
+    hal_mock_tcp_set_connect_step_ms(0u);
+    hal_net_endpoint_t closed = {};
+    TEST_ASSERT_FALSE(hal_mock_tcp_get_remote_endpoint(
+        hal_mock_tcp_get_last_opened_socket(), &closed));
+
+    TEST_ASSERT_EQUAL_INT(HAL_EAGAIN, hal_tls_client_poll_ex(client));
+    assert_last_remote(11u);
+    assert_tls_state(client, HAL_TLS_STATE_CONNECTING);
+    TEST_ASSERT_EQUAL_INT(HAL_OK, hal_tls_client_close_ex(client));
+    assert_no_socket_is_held();
+  }
+}
+
+/* An error names what happened to the attempt, also when it comes late: from
+ * the call that starts the attempt or from one that polls it. */
+void test_late_tcp_error_keeps_its_status(void) {
+  const uint32_t pending_polls[] = {0u, 1u};
+  for (const uint32_t polls : pending_polls) {
+    setUp();
+    setup_context_t setup = {};
+    hal_tls_client_t client =
+        open_setup_client(&setup, HAL_TLS_EXECUTION_POLL, 100u, 1000u);
+    TEST_ASSERT_TRUE(hal_mock_tcp_queue_connect_status(HAL_EIO));
+    hal_mock_tcp_set_connect_pending_polls(polls);
+    TEST_ASSERT_EQUAL_INT(HAL_EAGAIN, hal_tls_client_connect_ex(client));
+    /* Sources, lookup, and the steps before the one that fails. */
+    for (uint32_t poll = 0u; poll < 2u + polls * 2u; ++poll) {
+      TEST_ASSERT_EQUAL_INT(HAL_EAGAIN, hal_tls_client_poll_ex(client));
+    }
+    hal_mock_tcp_set_connect_step_ms(150u);
+    TEST_ASSERT_EQUAL_INT(HAL_EIO, hal_tls_client_poll_ex(client));
+    assert_tls_state(client, HAL_TLS_STATE_FAILED);
+    TEST_ASSERT_EQUAL_INT(HAL_OK, hal_tls_client_close_ex(client));
+  }
+}
+
+/* The limit of the whole operation covers the step that reaches it as well.
+ * The step starts at start_ms and takes 2 ms. */
+void test_tcp_connection_after_the_operation_limit_is_dropped(void) {
+  static const struct {
+    uint32_t start_ms;
+    uint32_t pending_polls;
+    hal_status_t expected;
+  } cases[] = {{97u, 0u, HAL_EAGAIN},   {98u, 0u, HAL_ETIMEOUT},
+               {99u, 0u, HAL_ETIMEOUT}, {97u, 1u, HAL_EAGAIN},
+               {98u, 1u, HAL_ETIMEOUT}, {99u, 1u, HAL_ETIMEOUT}};
+  for (const auto &step : cases) {
+    setUp();
+    setup_context_t setup = {};
+    hal_tls_client_t client =
+        open_setup_client(&setup, HAL_TLS_EXECUTION_POLL, 1000u, 100u);
+    hal_mock_tcp_set_connect_pending_polls(step.pending_polls);
+    TEST_ASSERT_EQUAL_INT(HAL_EAGAIN, hal_tls_client_connect_ex(client));
+    /* Sources, lookup, and the steps before the one that completes. */
+    for (uint32_t poll = 0u; poll < 2u + step.pending_polls * 2u; ++poll) {
+      TEST_ASSERT_EQUAL_INT(HAL_EAGAIN, hal_tls_client_poll_ex(client));
+    }
+    hal_mock_set_millis(step.start_ms);
+    hal_mock_tcp_set_connect_step_ms(2u);
+    TEST_ASSERT_EQUAL_INT(step.expected, hal_tls_client_poll_ex(client));
+    if (step.expected == HAL_EAGAIN) {
+      assert_tls_state(client, HAL_TLS_STATE_CONNECTING);
+      TEST_ASSERT_TRUE(
+          hal_tcp_socket_is_connected(hal_mock_tcp_get_last_opened_socket()));
+    } else {
+      assert_tls_state(client, HAL_TLS_STATE_FAILED);
+      assert_no_socket_is_held();
+    }
+    TEST_ASSERT_EQUAL_INT(HAL_OK, hal_tls_client_close_ex(client));
+  }
+}
+
+#if defined(JH_TEST_WRAPPED_TLS_ENGINE)
+/* What the next step of the TLS engine returns and how long it takes. */
+typedef struct {
+  bool scripted;
+  uint32_t step_ms;
+  hal_status_t status;
+  jh_bearssl_event_t event;
+  int32_t engine_error;
+} engine_step_t;
+static engine_step_t s_engine_step;
+
+extern "C" hal_status_t __real_jh_bearssl_engine_poll(
+    void *engine, const jh_bearssl_transport_t *transport, uint16_t step_budget,
+    jh_bearssl_poll_result_t *out_result);
+
+extern "C" hal_status_t __wrap_jh_bearssl_engine_poll(
+    void *engine, const jh_bearssl_transport_t *transport, uint16_t step_budget,
+    jh_bearssl_poll_result_t *out_result) {
+  if (!s_engine_step.scripted) {
+    return __real_jh_bearssl_engine_poll(engine, transport, step_budget,
+                                         out_result);
+  }
+  hal_mock_advance_millis(s_engine_step.step_ms);
+  *out_result = {};
+  out_result->event = s_engine_step.event;
+  out_result->engine_error = s_engine_step.engine_error;
+  return s_engine_step.status;
+}
+
+/* Poll @p client once at @p start_ms with the given step of the engine. */
+static hal_status_t poll_engine_step(hal_tls_client_t client, uint32_t start_ms,
+                                     const engine_step_t *step) {
+  hal_mock_set_millis(start_ms);
+  s_engine_step = *step;
+  const hal_status_t status = hal_tls_client_poll_ex(client);
+  s_engine_step = {};
+  return status;
+}
+
+/* A client with a limit of 100 ms whose handshake is under way. */
+static hal_tls_client_t open_handshake_client(setup_context_t *setup) {
+  setUp();
+  hal_tls_client_t client =
+      open_setup_client(setup, HAL_TLS_EXECUTION_POLL, 1000u, 100u);
+  TEST_ASSERT_EQUAL_INT(HAL_EAGAIN, hal_tls_client_connect_ex(client));
+  /* Sources, lookup, connection, session. */
+  for (uint32_t poll = 0u; poll < 4u; ++poll) {
+    TEST_ASSERT_EQUAL_INT(HAL_EAGAIN, hal_tls_client_poll_ex(client));
+  }
+  return client;
+}
+
+void test_handshake_that_ends_after_the_limit_is_dropped(void) {
+  const engine_step_t done = {true, 2u, HAL_OK,
+                              JH_BEARSSL_EVENT_APPLICATION_WRITABLE, 0};
+  const engine_step_t goes_on = {true, 2u, HAL_EAGAIN, JH_BEARSSL_EVENT_NONE,
+                                 0};
+  const engine_step_t refused = {true, 2u, HAL_OK, JH_BEARSSL_EVENT_FAILED,
+                                 BR_ERR_X509_NOT_TRUSTED};
+  const struct {
+    uint32_t start_ms;
+    const engine_step_t *step;
+    hal_status_t expected;
+    hal_tls_state_t state;
+  } cases[] = {
+      {97u, &done, HAL_OK, HAL_TLS_STATE_CONNECTED},
+      {98u, &done, HAL_ETIMEOUT, HAL_TLS_STATE_FAILED},
+      {99u, &done, HAL_ETIMEOUT, HAL_TLS_STATE_FAILED},
+      {97u, &goes_on, HAL_EAGAIN, HAL_TLS_STATE_CONNECTING},
+      {99u, &goes_on, HAL_ETIMEOUT, HAL_TLS_STATE_FAILED},
+      /* An error names what happened, also when it comes late. */
+      {99u, &refused, HAL_EAUTH, HAL_TLS_STATE_FAILED},
+  };
+  for (const auto &example : cases) {
+    setup_context_t setup = {};
+    hal_tls_client_t client = open_handshake_client(&setup);
+    TEST_ASSERT_EQUAL_INT(
+        example.expected,
+        poll_engine_step(client, example.start_ms, example.step));
+    assert_tls_state(client, example.state);
+    if (example.state == HAL_TLS_STATE_FAILED) {
+      assert_no_socket_is_held();
+    }
+    TEST_ASSERT_EQUAL_INT(HAL_OK, hal_tls_client_close_ex(client));
+  }
+}
+
+/* A cancel meets a running callback, and the callback returns before the cancel
+ * is recorded. Nobody looks for a recorded cancel then, so the call has to
+ * cancel the client itself. */
+static std::atomic<bool> s_callback_runs{false};
+static std::atomic<bool> s_cancel_is_held{false};
+static std::atomic<bool> s_operation_ended{false};
+static thread_local unsigned s_locks_before_hold = 0u;
+
+extern "C" void __real_hal_mutex_lock(hal_mutex_t mutex);
+
+extern "C" void __wrap_hal_mutex_lock(hal_mutex_t mutex) {
+  if (s_locks_before_hold > 0u && --s_locks_before_hold == 0u) {
+    s_cancel_is_held = true;
+    while (!s_operation_ended.load()) {
+      std::this_thread::yield();
+    }
+  }
+  __real_hal_mutex_lock(mutex);
+}
+
+static void wait_for_the_cancel(void *) {
+  if (!s_callback_runs.load()) {
+    s_callback_runs = true;
+    while (!s_cancel_is_held.load()) {
+      std::this_thread::yield();
+    }
+  }
+}
+
+void test_cancel_that_outlives_the_callback_ends_the_client(void) {
+  setup_context_t setup = {};
+  hal_tls_trust_anchor_t anchor = jh_test_tls_rsa_anchor();
+  hal_tls_client_t client = nullptr;
+  hal_tls_client_config_t config = {};
+  TEST_ASSERT_EQUAL_INT(HAL_OK, hal_tls_client_config_init(&config));
+  TEST_ASSERT_EQUAL_INT(HAL_OK, hal_tls_client_create_ex(&config, &client));
+  hal_tls_security_config_t security =
+      jh_test_tls_security_config(&anchor, setup_time, setup_entropy, &setup);
+  s_callback_runs = true;
+  security.service = wait_for_the_cancel;
+  TEST_ASSERT_EQUAL_INT(
+      HAL_OK, hal_tls_client_configure_security_ex(client, &security));
+  TEST_ASSERT_EQUAL_INT(
+      HAL_OK, hal_tls_client_configure_server_ex(client, "tls.test", 443u));
+  TEST_ASSERT_EQUAL_INT(HAL_EAGAIN, hal_tls_client_connect_ex(client));
+  for (uint32_t poll = 0u; poll < 4u; ++poll) {
+    TEST_ASSERT_EQUAL_INT(HAL_EAGAIN, hal_tls_client_poll_ex(client));
+  }
+
+  s_callback_runs = false;
+  s_cancel_is_held = false;
+  s_operation_ended = false;
+  hal_status_t canceled = HAL_NONE;
+  std::thread other([&] {
+    while (!s_callback_runs.load()) {
+      std::this_thread::yield();
+    }
+    /* The first lock finds the callback running, the second one records. */
+    s_locks_before_hold = 2u;
+    canceled = hal_tls_client_cancel_ex(client);
+  });
+  const engine_step_t done = {true, 2u, HAL_OK,
+                              JH_BEARSSL_EVENT_APPLICATION_WRITABLE, 0};
+  const hal_status_t polled = poll_engine_step(client, 10u, &done);
+  s_operation_ended = true;
+  other.join();
+
+  TEST_ASSERT_EQUAL_INT(HAL_OK, polled);
+  TEST_ASSERT_EQUAL_INT(HAL_ECANCELED, canceled);
+  assert_tls_state(client, HAL_TLS_STATE_FAILED);
+  assert_no_socket_is_held();
+  TEST_ASSERT_EQUAL_INT(HAL_OK, hal_tls_client_close_ex(client));
+}
+
+/* The limit is not for the session between the setup and the close. The close
+ * has its own, and one that is finished stays finished. */
+void test_session_and_finished_close_outlive_the_limit(void) {
+  const engine_step_t ready = {true, 2u, HAL_OK,
+                               JH_BEARSSL_EVENT_APPLICATION_WRITABLE, 0};
+  const engine_step_t closing = {true, 2u, HAL_EAGAIN, JH_BEARSSL_EVENT_NONE,
+                                 0};
+  const engine_step_t closed = {true, 2u, HAL_OK, JH_BEARSSL_EVENT_CLOSED, 0};
+  const struct {
+    const engine_step_t *step;
+    hal_status_t expected;
+    hal_tls_state_t state;
+  } cases[] = {{&closing, HAL_ETIMEOUT, HAL_TLS_STATE_FAILED},
+               {&closed, HAL_OK, HAL_TLS_STATE_CLOSED}};
+  for (const auto &example : cases) {
+    setup_context_t setup = {};
+    hal_tls_client_t client = open_handshake_client(&setup);
+    TEST_ASSERT_EQUAL_INT(HAL_OK, poll_engine_step(client, 10u, &ready));
+    hal_mock_set_millis(1000u);
+    size_t written = 1u;
+    s_engine_step = ready;
+    TEST_ASSERT_EQUAL_INT(HAL_EAGAIN,
+                          hal_tls_client_write_ex(client, "x", 1u, &written));
+    s_engine_step = {};
+    TEST_ASSERT_EQUAL_size_t(0u, written);
+    assert_tls_state(client, HAL_TLS_STATE_CONNECTED);
+    hal_mock_set_millis(2000u);
+    TEST_ASSERT_EQUAL_INT(HAL_EAGAIN, hal_tls_client_shutdown_ex(client));
+    TEST_ASSERT_EQUAL_INT(example.expected,
+                          poll_engine_step(client, 2099u, example.step));
+    assert_tls_state(client, example.state);
+    assert_no_socket_is_held();
+    TEST_ASSERT_EQUAL_INT(HAL_OK, hal_tls_client_close_ex(client));
+  }
+}
+#endif
+
 /* The mock clock gains a millisecond in every wait of a connecting task. With
  * this limit the task waits for as long as another thread needs, however
  * the two are scheduled. */
@@ -885,6 +1178,14 @@ int main(void) {
   RUN_TEST(test_cancel_or_deadline_in_the_service_callback_starts_no_lookup);
   RUN_TEST(test_a_failing_time_or_entropy_source_ends_the_setup);
   RUN_TEST(test_tcp_answer_after_the_attempt_limit_is_dropped);
+  RUN_TEST(test_tcp_connection_that_arrives_late_inside_a_step_is_dropped);
+  RUN_TEST(test_late_tcp_error_keeps_its_status);
+  RUN_TEST(test_tcp_connection_after_the_operation_limit_is_dropped);
+#if defined(JH_TEST_WRAPPED_TLS_ENGINE)
+  RUN_TEST(test_handshake_that_ends_after_the_limit_is_dropped);
+  RUN_TEST(test_session_and_finished_close_outlive_the_limit);
+  RUN_TEST(test_cancel_that_outlives_the_callback_ends_the_client);
+#endif
   RUN_TEST(test_worker_connect_is_the_only_task_that_advances_the_client);
   RUN_TEST(test_close_from_another_task_ends_a_worker_connect);
   RUN_TEST(test_setup_deadline_ends_a_client_without_step_callbacks);

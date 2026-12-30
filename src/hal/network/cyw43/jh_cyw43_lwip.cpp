@@ -228,20 +228,20 @@ extern "C" hal_status_t
 jh_cyw43_lwip_resolver_start(const char *hostname, hal_net_family_t family_hint,
                              hal_net_endpoint_t *results, size_t capacity,
                              size_t *out_count, void **out_request) {
-  return jh_lwip_resolver_start(hostname, family_hint, results, capacity,
-                                out_count, out_request);
+  return jh_lwip_resolver_start(jh_lwip_enter_and_run, hostname, family_hint,
+                                results, capacity, out_count, out_request);
 }
 
 extern "C" hal_status_t jh_cyw43_lwip_resolver_poll(void *request,
                                                     hal_net_endpoint_t *results,
                                                     size_t capacity,
                                                     size_t *out_count) {
-  return jh_lwip_resolver_poll(request, results, capacity, out_count,
-                               jh_cyw43_lwip_service);
+  return jh_lwip_resolver_poll(jh_lwip_enter_and_run, request, results,
+                               capacity, out_count, jh_cyw43_lwip_service);
 }
 
 extern "C" void jh_cyw43_lwip_resolver_cancel(void *request) {
-  jh_lwip_resolver_cancel(request);
+  jh_lwip_resolver_cancel(jh_lwip_enter_and_run, request);
 }
 #endif /* HAL_ENABLE_NETWORK_CORE */
 

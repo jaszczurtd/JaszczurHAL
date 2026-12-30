@@ -22,13 +22,15 @@
 #include "jh_project_config.h"
 #include "jh_verify.h"
 #include <jb/filesystem.h>
+#include <jb/thread.h>
 
 static enum {
   no_fault,
   read_fault,
   mkdir_fault,
   stat_fault,
-  cache_fault
+  cache_fault,
+  thread_fault
 } fault;
 static hal_status_t stat_error;
 static bool stat_follow, stat_link;
@@ -220,7 +222,18 @@ hal_status_t jh_test_fs_status(const char *path, bool follow,
   return jb_fs_status(path, follow, info);
 }
 
+hal_status_t jh_test_thread_start(jb_thread_t *thread, jb_thread_fn entry,
+                                  void *context) {
+  if (fault == thread_fault) {
+    ++hits;
+    return HAL_EAGAIN;
+  }
+  return jb_thread_start(thread, entry, context);
+}
+
 hal_status_t jh_test_fs_mkdir(const char *path, bool parents) {
+  if (fault == thread_fault)
+    return HAL_OK; /* keeps the checkout free of a log directory */
   if (fault == mkdir_fault) {
     ++hits;
     return HAL_ENOMEM;
@@ -1625,6 +1638,24 @@ done:
   jb_string_destroy(&output);
 }
 
+static void check_example_workers(const char *root) {
+  const char *build[] = {
+      "jh",       "example", "build",     "--root",          root,
+      "--target", "rp2040",  "--example", "01_core_runtime", "--example",
+      "13_adc",   "--jobs",  "2"};
+  jh_cli_t ctx = {.json = true};
+  fault = thread_fault;
+  hits = 0;
+  (void)cli_dispatch(&ctx, COUNTOF(build), build);
+  expect(hits == 1 && ctx.failure.status == HAL_EAGAIN &&
+             ctx.failure.exit_code == 1 &&
+             strcmp(jb_string_data(&ctx.failure.message),
+                    "cannot start example workers") == 0,
+         "report why no second example worker started");
+  fault = no_fault;
+  cli_destroy(&ctx);
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strstr(argv[1], "custom-flash.py"))
     return argc >= 7 && !strcmp(argv[2], "flash") &&
@@ -1799,6 +1830,7 @@ int main(int argc, char **argv) {
   } else
     expect(false, "allocate editor serial fixture path");
   jb_string_destroy(&editor);
+  check_example_workers(argv[1]);
   check_cross_volume(argv[1], argv[2]);
   if (join_path(argv[2], "cli-failures gamepad", &output)) {
     check_gamepad_report(argv[1], jb_string_data(&output));

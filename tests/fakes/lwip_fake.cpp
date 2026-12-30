@@ -36,15 +36,6 @@ size_t tcp_backlog_delayed_count = 0u;
 size_t tcp_backlog_accepted_count = 0u;
 std::vector<uint8_t> tcp_last_write;
 
-struct dns_lookup {
-  dns_found_callback found;
-  void *argument;
-};
-std::vector<dns_lookup> dns_pending;
-err_t dns_status = ERR_INPROGRESS;
-size_t dns_cached_count = 0u;
-ip4_addr_t dns_cached[DNS_MAX_HOST_IP] = {};
-
 uint16_t recompute_total_lengths(pbuf *packet) {
   if (packet == nullptr) {
     return 0u;
@@ -339,57 +330,7 @@ void tcp_recved(struct tcp_pcb *, uint16_t length) {
   tcp_recved_count += length;
 }
 
-err_t dns_gethostbyname(const char *, ip_addr_t *address,
-                        dns_found_callback found, void *argument) {
-  if (dns_cached_count > 0u) {
-    for (size_t index = 0u; index < dns_cached_count; ++index) {
-      ip_addr_copy_from_ip4(address[index], dns_cached[index]);
-    }
-    return ERR_OK;
-  }
-  if (dns_status == ERR_INPROGRESS) {
-    dns_pending.push_back({found, argument});
-  }
-  return dns_status;
-}
-
-void lwip_fake_dns_set_status(err_t status) { dns_status = status; }
-
-void lwip_fake_dns_set_cached_list(const ip4_addr_t *addresses, size_t count) {
-  dns_cached_count = count < DNS_MAX_HOST_IP ? count : DNS_MAX_HOST_IP;
-  for (size_t index = 0u; index < dns_cached_count; ++index) {
-    dns_cached[index] = addresses[index];
-  }
-}
-
-void lwip_fake_dns_set_cached(const ip4_addr_t *address) {
-  lwip_fake_dns_set_cached_list(address, address != nullptr ? 1u : 0u);
-}
-
-size_t lwip_fake_dns_pending_count(void) { return dns_pending.size(); }
-
-void lwip_fake_dns_answer_list(const ip4_addr_t *addresses, size_t count) {
-  if (dns_pending.empty()) {
-    return;
-  }
-  const dns_lookup lookup = dns_pending.front();
-  dns_pending.erase(dns_pending.begin());
-  ip_addr_t answer[DNS_MAX_HOST_IP] = {};
-  for (size_t index = 0u; index < count && index < DNS_MAX_HOST_IP; ++index) {
-    ip_addr_copy_from_ip4(answer[index], addresses[index]);
-  }
-  lookup.found("", count > 0u ? answer : nullptr, lookup.argument);
-}
-
-void lwip_fake_dns_answer(const ip4_addr_t *address) {
-  lwip_fake_dns_answer_list(address, address != nullptr ? 1u : 0u);
-}
-
 void lwip_fake_reset(void) {
-  dns_pending.clear();
-  dns_status = ERR_INPROGRESS;
-  dns_cached_count = 0u;
-
   for (udp_pcb *pcb : udp_pcbs) {
     delete pcb;
   }
