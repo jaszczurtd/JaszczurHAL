@@ -88,3 +88,13 @@ reason = "2026-12-11: OpenThread TCPlp TCP input, compiled on no target; not_aff
 [[IgnoredVulns]]
 id = "OSV-2020-1611"
 reason = "2026-12-18: YAML emitter; the host test only parses ci.yml; not_affected"
+
+# BTstack in the Pico SDK's lib/btstack (eb0bb8b), a submodule that no build checks out;
+# the HAL compiles the pinned third_party/BTstack.
+[[IgnoredVulns]]
+id = "CVE-2026-162575"
+reason = "2026-12-31: Bluetooth Mesh, compiled on no target; not_affected"
+
+[[IgnoredVulns]]
+id = "CVE-2026-162576"
+reason = "2026-12-31: SDP records of the HAL cannot fill the response buffer; not_affected"
