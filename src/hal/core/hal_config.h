@@ -345,9 +345,9 @@
        code. With HAL_PROVIDE_APP_ENTRY, app_task0() and optional app_task1()
        are created as FreeRTOS tasks before vTaskStartScheduler().
    HAL-provided native FreeRTOS entry defaults:
-     - HAL_FREERTOS_TASK0_STACK: 512 FreeRTOS stack words
+     - HAL_FREERTOS_TASK0_STACK, HAL_FREERTOS_TASK1_STACK: RP 512 words,
+       STM32G474 768 words, ESP32 3072 bytes
      - HAL_FREERTOS_HEAP_SIZE: target-specific FreeRTOS heap size in bytes
-     - HAL_FREERTOS_TASK1_STACK: 512 FreeRTOS stack words
      - HAL_FREERTOS_TASK0_PRIORITY: tskIDLE_PRIORITY + 1
      - HAL_FREERTOS_TASK1_PRIORITY: tskIDLE_PRIORITY + 1
 

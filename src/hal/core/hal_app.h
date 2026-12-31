@@ -56,7 +56,8 @@
  *                  -> return to the already-running ESP-IDF scheduler.
  *       HAL_FREERTOS_TASK0_CORE / HAL_FREERTOS_TASK1_CORE may select a valid
  *       target core or -1 for no affinity. Stack and priority overrides use
- *       the same HAL_FREERTOS_TASK* macros as the other RTOS backends.
+ *       the same HAL_FREERTOS_TASK* macros as the other RTOS backends, with
+ *       the stack in bytes instead of 32-bit words.
  *
  *   Mock / host:
  *       main() { app_start(); for(;;) { app_task0(); optional app_task1(); } }

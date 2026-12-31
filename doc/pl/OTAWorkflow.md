@@ -424,6 +424,7 @@ testów regresyjnych używa 2048 słów stosu FreeRTOS, czyli 8 KiB na RP:
 #endif
 ```
 
+ESP-IDF liczy stos w bajtach, więc na ESP32-S3 te same 8 KiB to `8192u`.
 Zmierz rzeczywiste maksymalne wykorzystanie stosu w gotowym produkcie zamiast
 zakładać, że ta wartość wystarczy w każdym zastosowaniu.
 

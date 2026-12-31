@@ -10,9 +10,9 @@ było sprawdzić ich współpracę w jednym programie.
 Używa muteksów HAL oraz FreeRTOS, opóźnień, obsługi bezczynności i GPIO.
 Jest to podstawowy test działania, dostępny także dla RP2350 RISC-V.
 
-Wariant `NETWORK` kompiluje `network_app.c` dla RP2040/RP2350 ARM z WiFi
-oraz STM32G474 z PIM730. Udostępnia serwer HTTP, WebSocket, pliki w RAM,
-polecenia i konsolę sieciową. Osobne zadania obsługują gniazda BSD TCP/UDP
+Wariant `NETWORK` kompiluje `network_app.c` dla RP2040/RP2350 ARM z WiFi,
+ESP32-S3 oraz STM32G474 z PIM730. Udostępnia serwer HTTP, WebSocket, pliki
+w RAM, polecenia i konsolę sieciową. Osobne zadania obsługują gniazda BSD TCP/UDP
 oraz klienta HTTP/HTTPS. Nadal działają dwa zadania aplikacji. W programie
 uwzględniono też cJSON oraz obsługę Telegram, ale **kompilacja modułu Telegram
 nie oznacza wysłania wiadomości**: przykład nie ma żadnych danych dostępowych
@@ -54,9 +54,10 @@ serwera HTTPS.
 
 Konfiguracja ogranicza zasoby do 4 gniazd nasłuchujących TCP, 6 gniazd TCP,
 2 oczekujących połączeń w kolejce, jednego uchwytu TLS i po jednym kliencie
-HTTP, WebSocket oraz konsoli. Stosy FreeRTOS mają 1536 słów dla zadania
-serwera/aplikacji, 384 dla drugiego zadania aplikacji, 768 dla zadania BSD
-oraz 1536 dla klienta HTTP/HTTPS. Są to słowa stosu, nie bajty.
+HTTP, WebSocket oraz konsoli. Stosy FreeRTOS mają 6 KB dla zadania
+serwera/aplikacji, 1,5 KB dla drugiego zadania aplikacji, 3 KB dla zadania BSD
+oraz 6 KB dla klienta HTTP/HTTPS. Na ESP32-S3 mają 8, 3, 4 i 8 KB. FreeRTOS
+przyjmuje rozmiar stosu w słowach 32-bitowych, a ESP-IDF w bajtach.
 
 ## Włączenie klienta HTTPS
 

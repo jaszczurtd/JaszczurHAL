@@ -36,8 +36,13 @@
 #define HAL_ENABLE_TLS
 #define HAL_ENABLE_WEBSOCKET
 #define HAL_ENABLE_WIFI
+/* ESP-IDF counts a task stack in bytes, the other kernels in 32-bit words. */
+#if defined(HAL_TARGET_ESP32_S3)
+#define HAL_FREERTOS_TASK0_STACK 8192
+#else
 #define HAL_FREERTOS_TASK0_STACK 1536
 #define HAL_FREERTOS_TASK1_STACK 384
+#endif
 #define HAL_HTTP_SERVER_MAX_CLIENTS 1
 #define HAL_NET_CONSOLE_MAX_CLIENTS 1
 #define HAL_TCP_LISTENER_MAX_INSTANCES 4

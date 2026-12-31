@@ -121,7 +121,7 @@ The runtime `_sbrk` heap starts at `end`, grows upward, and refuses to cross
 
 FreeRTOS builds link `heap_4.c`; its `configTOTAL_HEAP_SIZE` defaults to 24 KiB
 and the backing array resides in `.bss`. The HAL-provided `app_task0()` and
-optional `app_task1()` stacks default to 512 FreeRTOS stack words each and are
+optional `app_task1()` stacks default to 768 FreeRTOS stack words each and are
 allocated from that heap. The linker `_Min_Stack_Size` reservation remains the
 exception/boot stack guard rather than the FreeRTOS task-stack pool.
 

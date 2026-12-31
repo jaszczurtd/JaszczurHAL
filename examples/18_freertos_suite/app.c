@@ -38,6 +38,8 @@
 #error "18_freertos_suite on RP targets requires FreeRTOS mode (__FREERTOS)"
 #endif
 
+static const uint32_t kWorkerStackBytes = 3072u;
+
 static hal_mutex_t s_smoke_mutex;
 static SemaphoreHandle_t s_table_mutex;
 static uint32_t s_shared_table[6];
@@ -128,15 +130,16 @@ void app_start(void) {
     return;
   }
 
-  BaseType_t created =
-      xTaskCreate(smoke_table_worker, "jh_tbl_a", 768, (void *)&s_worker_a,
-                  tskIDLE_PRIORITY + 1, NULL);
+  BaseType_t created = xTaskCreate(
+      smoke_table_worker, "jh_tbl_a", kWorkerStackBytes / sizeof(StackType_t),
+      (void *)&s_worker_a, tskIDLE_PRIORITY + 1, NULL);
   if (created != pdPASS) {
     derr("18_freertos_suite: xTaskCreate worker_a failed");
     return;
   }
 
-  created = xTaskCreate(smoke_table_worker, "jh_tbl_b", 768,
+  created = xTaskCreate(smoke_table_worker, "jh_tbl_b",
+                        kWorkerStackBytes / sizeof(StackType_t),
                         (void *)&s_worker_b, tskIDLE_PRIORITY + 1, NULL);
   if (created != pdPASS) {
     derr("18_freertos_suite: xTaskCreate worker_b failed");

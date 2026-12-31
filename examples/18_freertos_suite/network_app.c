@@ -32,10 +32,6 @@
 #error "18_freertos_suite network variant requires RP FreeRTOS mode"
 #endif
 
-#if !defined(HAL_FREERTOS_TASK0_STACK) || HAL_FREERTOS_TASK0_STACK < 1536u
-#error "network server polling requires HAL_FREERTOS_TASK0_STACK >= 1536 words"
-#endif
-
 #if HAL_TCP_LISTENER_MAX_INSTANCES < 4u
 #error "network suite requires at least four TCP listener slots"
 #endif
@@ -135,6 +131,9 @@
 #define NETWORK_SUITE_BSD_UDP_PORT 9000u
 #endif
 
+_Static_assert(HAL_FREERTOS_TASK0_STACK * sizeof(StackType_t) >= 6144u,
+               "network server polling needs at least 6 KB of stack");
+
 static const uint16_t kHttpPort = 80u;
 static const uint16_t kWebSocketPort = 81u;
 static const uint32_t kWifiRetryMs = 5000u;
@@ -142,8 +141,13 @@ static const uint32_t kStatusIntervalMs = 5000u;
 static const uint32_t kBsdClientIntervalMs = 15000u;
 static const uint32_t kSocketTimeoutMs = 750u;
 static const uint32_t kHttpTimeoutMs = 5000u;
-static const uint16_t kBsdWorkerStackWords = 768u;
-static const uint16_t kHttpWorkerStackWords = 1536u;
+#if HAL_TARGET_IS_ESP32_FAMILY
+static const uint32_t kBsdWorkerStackBytes = 4096u;
+static const uint32_t kHttpWorkerStackBytes = 8192u;
+#else
+static const uint32_t kBsdWorkerStackBytes = 3072u;
+static const uint32_t kHttpWorkerStackBytes = 6144u;
+#endif
 
 typedef struct {
   uint32_t app_task0_ticks;
@@ -1134,14 +1138,15 @@ void app_start(void) {
   }
   s_services_configured = configure_services();
 
-  BaseType_t created = xTaskCreate(bsd_worker, "jh_bsd", kBsdWorkerStackWords,
+  BaseType_t created = xTaskCreate(bsd_worker, "jh_bsd",
+                                   kBsdWorkerStackBytes / sizeof(StackType_t),
                                    NULL, tskIDLE_PRIORITY + 1u, NULL);
   if (created != pdPASS) {
     derr("network suite: BSD worker allocation failed");
   }
-  created =
-      xTaskCreate(http_client_worker, "jh_http_cli", kHttpWorkerStackWords,
-                  NULL, tskIDLE_PRIORITY + 1u, NULL);
+  created = xTaskCreate(http_client_worker, "jh_http_cli",
+                        kHttpWorkerStackBytes / sizeof(StackType_t), NULL,
+                        tskIDLE_PRIORITY + 1u, NULL);
   if (created != pdPASS) {
     derr("network suite: HTTP/HTTPS worker allocation failed");
   }

@@ -411,8 +411,9 @@ uses 2048 FreeRTOS stack words, or 8 KiB on RP:
 #endif
 ```
 
-Measure the final product's high-water mark rather than assuming this value is
-universally sufficient.
+ESP-IDF counts the stack in bytes, so on the ESP32-S3 the same 8 KiB is
+`8192u`. Measure the final product's high-water mark rather than assuming this
+value is universally sufficient.
 
 <a id="rp-build-artifacts-and-first-installation"></a>
 

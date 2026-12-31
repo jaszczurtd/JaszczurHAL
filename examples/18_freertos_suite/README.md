@@ -11,10 +11,10 @@ and native FreeRTOS mutexes, delays, idle processing, and GPIO. This basic
 runtime test is also available for RP2350 RISC-V.
 
 The `NETWORK` variant builds `network_app.c` for WiFi-capable RP2040/RP2350
-ARM boards and STM32G474 with PIM730. It provides an HTTP server, WebSocket,
-RAM-backed files, commands, and a network console. Separate workers handle
-BSD TCP/UDP sockets and an HTTP/HTTPS client, while two application tasks
-remain active. cJSON and Telegram support are included, but **compiling
+ARM boards, ESP32-S3, and STM32G474 with PIM730. It provides an HTTP server,
+WebSocket, RAM-backed files, commands, and a network console. Separate workers
+handle BSD TCP/UDP sockets and an HTTP/HTTPS client, while two application
+tasks remain active. cJSON and Telegram support are included, but **compiling
 Telegram support does not send a notification**: the application contains
 neither any credentials nor a send probe.
 
@@ -54,9 +54,10 @@ server here.
 
 Resource limits are 4 TCP listeners, 6 TCP sockets, a listener backlog of 2,
 one TLS handle, and one client for each HTTP, WebSocket, and console service.
-FreeRTOS stacks contain 1536 words for the server/application task, 384 for
-the second application task, 768 for the BSD worker, and 1536 for the
-HTTP/HTTPS client. These sizes are stack words, not bytes.
+FreeRTOS stacks have 6 KB for the server/application task, 1.5 KB for the
+second application task, 3 KB for the BSD worker, and 6 KB for the HTTP/HTTPS
+client. On the ESP32-S3 they have 8, 3, 4, and 8 KB. FreeRTOS takes a stack
+size in 32-bit words, ESP-IDF takes it in bytes.
 
 ## Enabling the HTTPS client
 
