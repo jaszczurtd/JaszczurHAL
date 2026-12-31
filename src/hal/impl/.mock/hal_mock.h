@@ -954,12 +954,22 @@ bool hal_mock_tcp_queue_next_rx(const uint8_t *payload, uint16_t len);
 const uint8_t *hal_mock_tcp_get_last_tx_payload(hal_tcp_socket_t socket);
 /** @brief Return captured payload length for a specific mock TCP socket. */
 uint16_t hal_mock_tcp_get_last_tx_len(hal_tcp_socket_t socket);
+/**
+ * @brief Return how many received bytes a socket held when it was closed.
+ *
+ * A network stack resets a connection that is closed with such bytes, and the
+ * peer can lose the last answer.
+ */
+uint16_t hal_mock_tcp_get_unread_len(hal_tcp_socket_t socket);
 /** @brief Return the remote endpoint used by hal_tcp_socket_connect(). */
 bool hal_mock_tcp_get_remote_endpoint(hal_tcp_socket_t socket,
                                       hal_net_endpoint_t *out);
 /** @brief Inject one pending inbound client into a mock TCP listener. */
 bool hal_mock_tcp_listener_inject_client(hal_tcp_listener_t listener,
                                          const hal_net_endpoint_t *remote);
+/** @brief Inject a client that ends its connection before the accept. */
+bool hal_mock_tcp_listener_inject_ended_client(
+    hal_tcp_listener_t listener, const hal_net_endpoint_t *remote);
 /** @brief Return the local port bound on a specific mock TCP listener. */
 uint16_t hal_mock_tcp_listener_get_local_port(hal_tcp_listener_t listener);
 /**

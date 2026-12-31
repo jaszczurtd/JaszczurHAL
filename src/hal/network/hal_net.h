@@ -15,6 +15,7 @@
  * TCP imply through the configuration. */
 #include "hal/core/hal_config.h"
 #include "hal/core/hal_status.h"
+#include <jb/net.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -27,57 +28,45 @@ extern "C" {
  * @def HAL_NET_IPV4_ADDR_LEN
  * @brief Number of octets in an IPv4 address stored in HAL network structs.
  */
-#ifndef HAL_NET_IPV4_ADDR_LEN
-#define HAL_NET_IPV4_ADDR_LEN 4u
-#endif
+#define HAL_NET_IPV4_ADDR_LEN JB_NET_IPV4_BYTES
 
 /** @brief Number of octets in an IPv6 address. */
-#ifndef HAL_NET_IPV6_ADDR_LEN
-#define HAL_NET_IPV6_ADDR_LEN 16u
-#endif
+#define HAL_NET_IPV6_ADDR_LEN JB_NET_IPV6_BYTES
 
 /** @brief Storage capacity of the address field in a HAL endpoint. */
-#ifndef HAL_NET_MAX_ADDR_LEN
 #define HAL_NET_MAX_ADDR_LEN HAL_NET_IPV6_ADDR_LEN
-#endif
-
-#if HAL_NET_MAX_ADDR_LEN < HAL_NET_IPV6_ADDR_LEN
-#error "HAL_NET_MAX_ADDR_LEN must hold a complete IPv6 address"
-#endif
 
 /**
  * @def HAL_NET_TIMEOUT_FOREVER
  * @brief Timeout value used by transport APIs to request blocking without a
  *        fixed deadline.
  */
-#ifndef HAL_NET_TIMEOUT_FOREVER
-#define HAL_NET_TIMEOUT_FOREVER UINT32_MAX
-#endif
+#define HAL_NET_TIMEOUT_FOREVER JB_NET_TIMEOUT_FOREVER
 
 /**
- * @brief Address family used by HAL transport endpoints.
+ * @brief Address family used by HAL transport endpoints: one of the
+ *        HAL_NET_AF_* values below.
  */
-typedef enum {
-  HAL_NET_AF_UNSPEC = 0, /**< Unspecified or not-yet-bound endpoint. */
-  HAL_NET_AF_INET = 2,   /**< IPv4 endpoint. */
-  HAL_NET_AF_INET6 = 10  /**< IPv6 endpoint. */
-} hal_net_family_t;
+typedef jb_net_family_t hal_net_family_t;
+
+/** @brief Unspecified or not-yet-bound endpoint. */
+#define HAL_NET_AF_UNSPEC JB_NET_AF_UNSPEC
+/** @brief IPv4 endpoint. */
+#define HAL_NET_AF_INET JB_NET_AF_INET
+/** @brief IPv6 endpoint. */
+#define HAL_NET_AF_INET6 JB_NET_AF_INET6
 
 /**
- * @brief Family-tagged transport endpoint.
+ * @brief Family-tagged transport endpoint with the fields family, addr,
+ *        addr_len, port and scope_id.
  *
- * IPv4 addresses use the first four bytes and set @ref addr_len to
+ * IPv4 addresses use the first four bytes of addr and set addr_len to
  * HAL_NET_IPV4_ADDR_LEN. IPv6 addresses use all sixteen bytes and may carry an
- * interface scope identifier. Address bytes are always in network byte order;
- * the port is stored in host byte order.
+ * interface scope identifier in scope_id, which is zero otherwise. Address
+ * bytes are always in network byte order; the port is stored in host byte
+ * order.
  */
-typedef struct {
-  hal_net_family_t family;            /**< Address family. */
-  uint8_t addr[HAL_NET_MAX_ADDR_LEN]; /**< Address bytes in network order. */
-  uint8_t addr_len;                   /**< Meaningful bytes in @ref addr. */
-  uint16_t port;                      /**< Transport port in host order. */
-  uint32_t scope_id;                  /**< IPv6 interface scope, else zero. */
-} hal_net_endpoint_t;
+typedef jb_net_endpoint_t hal_net_endpoint_t;
 
 /** @brief Portable network address-family capability bits. */
 typedef uint32_t hal_net_capabilities_t;
@@ -201,8 +190,9 @@ hal_status_t hal_net_service(void);
  * Numeric literals are parsed without requiring initialized radio hardware.
  * Hostname lookup requires the backend to be ready and may additionally
  * return HAL_EUNINIT or HAL_EHW.
- * @return HAL_OK, HAL_EOVERFLOW, HAL_ENOENT, HAL_EUNSUPPORTED, HAL_EUNINIT,
- *         HAL_EHW or HAL_EINVAL.
+ * @return HAL_OK, HAL_EOVERFLOW, HAL_ENOENT for an unknown name or one without
+ *         an address of the family, HAL_EUNSUPPORTED, HAL_EUNINIT, HAL_EHW or
+ *         HAL_EINVAL.
  */
 hal_status_t hal_net_resolve_ex(const char *host_or_ip,
                                 hal_net_family_t family_hint,

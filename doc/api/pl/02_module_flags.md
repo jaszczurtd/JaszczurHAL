@@ -89,8 +89,8 @@ Ochronę stosu włączają dwie niezależne opcje:
 | `HAL_ENABLE_MQTT` | `hal_mqtt.h` | `hal_mqtt.cpp` | PubSubClient przez HAL TCP lub BearSSL TLS (propaguje TCP + WIFI) |
 | `HAL_ENABLE_UDP` | `hal_udp.h` | `hal_udp.cpp` | Transport UDP oparty na uchwytach (propaguje WIFI) |
 | `HAL_ENABLE_TCP` | `hal_tcp.h` | `hal_tcp.cpp` | Transport klienta i serwera nasłuchującego TCP (propaguje WIFI) |
-| `HAL_ENABLE_HTTP_SERVER` | `hal_http_server.h` | `hal/network/http/hal_http_server.cpp` | Mały, sterowany odpytywaniem serwer HTTP/1.1 w formie jawnego tekstu przez HAL TCP (propaguje TCP + WIFI); brak API serwera HTTPS |
-| `HAL_ENABLE_HTTP_FILES` | `hal_http_files.h` | `hal/network/http/hal_http_files.cpp` | Serwowanie plików oparte na callbackach i ETag oraz funkcje pomocnicze do wysyłania plików przez trasy HAL HTTP (propaguje HTTP_SERVER + TCP + WIFI) |
+| `HAL_ENABLE_HTTP_SERVER` | `hal_http_server.h` | `hal/network/http/hal_http_server.c` | Mały, sterowany odpytywaniem serwer HTTP/1.1 w formie jawnego tekstu przez HAL TCP (propaguje TCP + WIFI); brak API serwera HTTPS |
+| `HAL_ENABLE_HTTP_FILES` | `hal_http_files.h` | `hal/network/http/hal_http_files.c` | Serwowanie plików oparte na callbackach i ETag oraz funkcje pomocnicze do wysyłania plików przez trasy HAL HTTP (propaguje HTTP_SERVER + TCP + WIFI) |
 | `HAL_ENABLE_WEBSOCKET` | `hal_websocket.h` | `hal/network/websocket/hal_websocket.cpp` | Mały, sterowany odpytywaniem serwer WebSocket w formie jawnego tekstu przez HAL TCP (propaguje TCP + WIFI); brak WSS ani API klienta WebSocket |
 | `HAL_ENABLE_NET_CONSOLE` | `hal_net_console.h` | `hal/network/net_console/hal_net_console.cpp` | Chronione hasłem przekazywanie wyjścia serial/debug oraz strumień komend przez HAL TCP (propaguje TCP + WIFI) |
 | `HAL_ENABLE_NET_COMMANDS` | `hal_net_commands.h` | `hal/network/net_commands/hal_net_commands.cpp` | Adapter text/JSON HTTP i WebSocket oparty na cJSON, działający na współdzielonym domyślnym routerze (propaguje COMMAND_ROUTER + HTTP_SERVER + WEBSOCKET + CJSON + TCP + WIFI) |
@@ -400,8 +400,8 @@ Domyślne parametry zadań tworzonych przez HAL w integracji FreeRTOS:
 | Makro | Domyślnie | Jednostka / znaczenie |
 |---|---|---|
 | `HAL_FREERTOS_CORE_COUNT` | `2` | Liczba rdzeni schedulera natywnego RP; dozwolone wartości to `1` i `2`. Konfiguracja jednordzeniowa nie może włączać `HAL_ENABLE_APP_TASK1`. |
-| `HAL_FREERTOS_TASK0_STACK` | `512` | Słowa stosu FreeRTOS dla `app_task0()` |
-| `HAL_FREERTOS_TASK1_STACK` | `512` | Słowa stosu FreeRTOS dla `app_task1()` |
+| `HAL_FREERTOS_TASK0_STACK` | RP `512`, STM32G474 `768`, ESP32-S3 `3072` | Stos `app_task0()` w słowach 32-bitowych, na ESP32-S3 w bajtach |
+| `HAL_FREERTOS_TASK1_STACK` | RP `512`, STM32G474 `768`, ESP32-S3 `3072` | Stos `app_task1()` w słowach 32-bitowych, na ESP32-S3 w bajtach |
 | `HAL_FREERTOS_TASK0_PRIORITY` | `tskIDLE_PRIORITY + 1` | Priorytet FreeRTOS dla `app_task0()` |
 | `HAL_FREERTOS_TASK1_PRIORITY` | `tskIDLE_PRIORITY + 1` | Priorytet FreeRTOS dla `app_task1()` |
 | `HAL_FREERTOS_HEAP_SIZE` | RP `164 * 1024`, STM32G474 `24 * 1024` | Rozmiar puli `heap_4` w bajtach; kernel czyta go z `hal_project_config.h` |
@@ -409,16 +409,15 @@ Domyślne parametry zadań tworzonych przez HAL w integracji FreeRTOS:
 | `HAL_USB_FREERTOS_TASK_STACK` | `512` | Stos zadania USB rdzenia 0 RP w słowach FreeRTOS |
 | `HAL_USB_FREERTOS_TASK_PRIORITY` | `tskIDLE_PRIORITY + 2` | Priorytet zadania USB rdzenia 0 RP |
 
-ESP32-S3 zmienia oba domyślne rozmiary stosu aplikacji na `3072` bajty, zgodnie
-z jednostką używaną przez ESP-IDF, i ustawia domyślne wartości rdzenia
-`HAL_FREERTOS_TASK0_CORE=0` oraz `HAL_FREERTOS_TASK1_CORE=1`. Zadania aplikacji
-nadal używają wspólnych domyślnych priorytetów
-`tskIDLE_PRIORITY + 1`.
+ESP-IDF liczy każdy stos zadania w bajtach. Kod wspólny z innymi targetami może
+przekazać do `xTaskCreate()` wartość `bajty / sizeof(StackType_t)`. ESP32-S3
+ustawia też domyślne wartości rdzenia `HAL_FREERTOS_TASK0_CORE=0` oraz
+`HAL_FREERTOS_TASK1_CORE=1`. Zadania aplikacji nadal używają wspólnych
+domyślnych priorytetów `tskIDLE_PRIORITY + 1`.
 
 STM32G474 używa puli `heap_4` o rozmiarze 24 KiB z pliku
-`FreeRTOSConfig.h` właściwego dla tego targetu. Stosy zadań aplikacji używają tych samych
-domyślnych 512 słów; `_Min_Stack_Size` linkera pozostaje rezerwacją stosu
-rozruchu/wyjątków.
+`FreeRTOSConfig.h` właściwego dla tego targetu. `_Min_Stack_Size` linkera
+pozostaje rezerwacją stosu rozruchu/wyjątków.
 
 Nadpisania rozmiaru stosu platformy:
 

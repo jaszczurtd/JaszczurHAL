@@ -65,13 +65,13 @@ function(jh_collect_rp_hal_sources OUT_VAR SRC_DIR)
         "${SRC_DIR}/utils/draw7Segment.cpp"
         "${SRC_DIR}/utils/pidController.cpp"
     )
-    jh_jhbase_sha256_sources(_jhbase_sha256_sources)
+    jh_jhbase_sources(_jhbase_sources)
     set(${OUT_VAR}
         ${_rp_impl_sources}
         ${_driver_sources}
         ${_common_sources}
         ${_utility_sources}
-        ${_jhbase_sha256_sources}
+        ${_jhbase_sources}
         PARENT_SCOPE
     )
 endfunction()

@@ -57,7 +57,7 @@
     "HAL_ENABLE_NETWORK_CORE": [
       "src/hal/impl/esp32/jh_esp32_nvs_runtime.cpp",
       "src/hal/impl/esp32/esp32_network_backend.cpp",
-      "src/hal/network/native_sockets/jh_native_sockets.cpp"
+      "src/hal/network/native_sockets/jh_native_sockets.c"
     ],
     "HAL_ENABLE_OTA": [
       "src/hal/impl/esp32/esp32_secure_random.cpp",

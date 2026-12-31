@@ -504,14 +504,14 @@
       "version": "{JHBASE_VERSION}",
       "commit": "{JHBASE_REF}",
       "type": "library",
-      "scope": "development",
+      "scope": "required",
       "supplier": "jaszczurtd",
       "licenses": ["LicenseRef-JaszczurHAL-Attribution"],
       "purl": "pkg:github/jaszczurtd/jhbase@{JHBASE_REF}",
       "paths": ["third_party/jhbase", "third_party/jhbase_version.conf"],
       "upstream": "https://github.com/jaszczurtd/jhbase",
       "feature_flags": [],
-      "notes": "Basics library of the C tooling plan (UTF-8, JSON, exact numbers, C literals, writer) pinned as a clean exact-commit checkout; its third_party/*_version.conf files are the only pins of utf8proc, Unity, cppcheck, PMD and the RISC-V toolchain. Not linked into firmware yet."
+      "notes": "Basics library of the C tooling plan (UTF-8, JSON, exact numbers, C literals, writer) pinned as a clean exact-commit checkout; its third_party/*_version.conf files are the only pins of utf8proc, Unity, cppcheck, PMD and the RISC-V toolchain. Every HAL library compiles its SHA-256 core, HTTP server and HTTP file service; ESP32 also its sockets."
     },
     {
       "name": "utf8proc",

@@ -1,11 +1,10 @@
 /* Build each assembly in one worker so that its variants run in sequence. */
 #include "jh_example_runner.h"
 #include "jh_esp_internal.h"
-#include "jh_process_support.h"
 #include <jb/filesystem.h>
+#include <jb/process.h>
 #include <jb/thread.h>
 #include <limits.h>
-#include <stdlib.h>
 #include <string.h>
 
 typedef struct {
@@ -25,22 +24,9 @@ typedef struct {
   bool verbose;
 } example_runner_t;
 
-static FILE *open_log(const char *path, bool write) {
-#ifdef _WIN32
-  wchar_t *wide = NULL;
-  if (jh_win_wide_path(path, &wide) != HAL_OK)
-    return NULL;
-  FILE *log = _wfopen(wide, write ? L"wb" : L"rb");
-  free(wide);
-  return log;
-#else
-  return fopen(path, write ? "wb" : "rb");
-#endif
-}
-
 static void show_log_tail(const char *path) {
-  FILE *log = open_log(path, false);
-  if (log == NULL)
+  FILE *log = NULL;
+  if (jb_fs_open(path, false, &log) != HAL_OK)
     return;
   unsigned char buffer[65536];
   if (fseek(log, -(long)sizeof buffer, SEEK_END) != 0)
@@ -106,8 +92,8 @@ static bool compile(const example_runner_t *runner, example_group_t *group,
 
 static bool build_group(const example_runner_t *runner,
                         example_group_t *group) {
-  FILE *log = open_log(group->log, true);
-  if (log == NULL) {
+  FILE *log = NULL;
+  if (jb_fs_open(group->log, true, &log) != HAL_OK) {
     fprintf(stderr, "Cannot open example log %s\n", group->log);
     return false;
   }

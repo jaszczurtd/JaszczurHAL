@@ -38,10 +38,6 @@ cognitive	src/hal/modem/hal_simcom_a76xx.cpp	hal_simcom_a76xx_mqtt_connect	30
 cognitive	src/hal/network/adapters/bsd/hal_bsd_sockets.cpp	getaddrinfo	28
 cognitive	src/hal/network/adapters/bsd/hal_bsd_sockets.cpp	resolve_addrinfo_results	32
 cognitive	src/hal/network/http/hal_http_client.cpp	hal_http_client_perform_ex	62
-cognitive	src/hal/network/http/hal_http_files.cpp	copy_header_value	28
-cognitive	src/hal/network/http/hal_http_files.cpp	handle_multipart_upload	35
-cognitive	src/hal/network/http/hal_http_server.cpp	hal_http_server_poll	40
-cognitive	src/hal/network/http/hal_http_server.cpp	parse_message_length	42
 cognitive	src/hal/network/jh_net_address_utils.h	jh_net_parse_ipv6_groups	29
 cognitive	src/hal/network/jh_net_address_utils.h	jh_net_parse_ipv6_literal	34
 cognitive	src/hal/network/jh_network_backend.cpp	jh_network_backend_validate	26
@@ -301,7 +297,7 @@ cognitive	tools/jh/src/jh_firewall_linux.c	jh_firewall_linux	42
 cognitive	tools/jh/src/jh_generated_output.c	edit_script	32
 cognitive	tools/jh/src/jh_generated_output.c	jh_publish_generated	38
 cognitive	tools/jh/src/jh_hook_text.c	normalize	31
-cognitive	tools/jh/src/jh_hook_text.c	rewrite_file	33
+cognitive	tools/jh/src/jh_hook_text.c	rewrite_file	32
 cognitive	tools/jh/src/jh_ide_settings_edit.c	edit_object	39
 cognitive	tools/jh/src/jh_ide_state.c	add_ignore_rule	49
 cognitive	tools/jh/src/jh_ide_state.c	edit_state	52
@@ -382,7 +378,6 @@ cyclomatic	src/hal/impl/.mock/hal_net.cpp	hal_net_resolve_ex	20
 cyclomatic	src/hal/impl/.mock/hal_power.cpp	hal_power_enter_ex	24
 cyclomatic	src/hal/impl/esp32/esp32_network_backend.cpp	handle_wifi_event	28
 cyclomatic	src/hal/impl/esp32/esp32_network_backend.cpp	initialize_wifi_locked	32
-cyclomatic	src/hal/impl/esp32/esp32_network_backend.cpp	jh_esp32_network_stack_enter	20
 cyclomatic	src/hal/impl/esp32/esp32_network_backend.cpp	wifi_join	16
 cyclomatic	src/hal/impl/esp32/hal_gpio.cpp	esp32_gpio_attach	29
 cyclomatic	src/hal/impl/esp32/hal_gpio.cpp	hal_gpio_set_mode	18
@@ -405,9 +400,7 @@ cyclomatic	src/hal/impl/rp2040/hal_i2c.cpp	hal_i2c_write_read_bus_ex	16
 cyclomatic	src/hal/impl/rp2040/hal_i2c.cpp	i2c_10bit_write_timeout_us	22
 cyclomatic	src/hal/impl/rp2040/hal_power.cpp	hal_power_enter_ex	16
 cyclomatic	src/hal/impl/rp2040/hal_spi.cpp	HAL_RAM_FUNC	16
-cyclomatic	src/hal/impl/rp2040/hal_tcp.cpp	hal_tcp_listener_accept_ex	16
 cyclomatic	src/hal/impl/rp2040/hal_uart.cpp	uart_gpio_function	24
-cyclomatic	src/hal/impl/rp2040/hal_udp.cpp	hal_udp_socket_recvfrom_ex	16
 cyclomatic	src/hal/impl/rp2040/hal_usb.cpp	hal_usb_cdc_write	22
 cyclomatic	src/hal/impl/stm32g474/drivers/stm32g474/stm32g474_cyw43_gspi.cpp	__attribute__	16
 cyclomatic	src/hal/impl/stm32g474/drivers/stm32g474/stm32g474_cyw43_network_backend.cpp	udp_socket_recvfrom	16
@@ -437,14 +430,6 @@ cyclomatic	src/hal/network/adapters/bsd/hal_bsd_sockets.cpp	socket	21
 cyclomatic	src/hal/network/cyw43/jh_cyw43_lwip.cpp	jh_cyw43_lwip_ping_ipv4	21
 cyclomatic	src/hal/network/hal_network_utils.cpp	hal_wifi_scan_for_ssid_ex	16
 cyclomatic	src/hal/network/http/hal_http_client.cpp	hal_http_client_perform_ex	62
-cyclomatic	src/hal/network/http/hal_http_files.cpp	copy_header_value	22
-cyclomatic	src/hal/network/http/hal_http_files.cpp	extract_boundary	16
-cyclomatic	src/hal/network/http/hal_http_files.cpp	hal_http_files_mount	24
-cyclomatic	src/hal/network/http/hal_http_files.cpp	handle_multipart_upload	21
-cyclomatic	src/hal/network/http/hal_http_files.cpp	serve_file	17
-cyclomatic	src/hal/network/http/hal_http_server.cpp	hal_http_server_poll	26
-cyclomatic	src/hal/network/http/hal_http_server.cpp	parse_message_length	25
-cyclomatic	src/hal/network/http/hal_http_server.cpp	prepare_response	16
 cyclomatic	src/hal/network/jh_lwip_status.h	jh_lwip_status_to_hal	17
 cyclomatic	src/hal/network/jh_net_address_utils.h	jh_net_format_ipv6	18
 cyclomatic	src/hal/network/jh_net_address_utils.h	jh_net_parse_ipv6_groups	17
@@ -452,15 +437,12 @@ cyclomatic	src/hal/network/jh_net_address_utils.h	jh_net_parse_ipv6_literal	25
 cyclomatic	src/hal/network/jh_network_backend.cpp	jh_network_backend_validate	42
 cyclomatic	src/hal/network/jh_network_service.cpp	jh_network_service_enter	20
 cyclomatic	src/hal/network/jh_ntp_client.h	jh_ntp_validate_response	25
-cyclomatic	src/hal/network/native_sockets/jh_native_socket_platform.h	jh_native_classify	20
-cyclomatic	src/hal/network/native_sockets/jh_native_socket_platform.h	jh_native_wait	17
 cyclomatic	src/hal/network/net_commands/hal_net_commands.cpp	execute_json_data	17
 cyclomatic	src/hal/network/notify/hal_notify_telegram.cpp	telegram_send	24
 cyclomatic	src/hal/network/ota/jh_ota_protocol.cpp	jh_ota_format_auth_transcript	16
 cyclomatic	src/hal/network/tls/BearSSL/jh_bearssl_engine.cpp	engine_poll_with_ops	43
 cyclomatic	src/hal/network/websocket/hal_websocket.cpp	copy_header_value	20
 cyclomatic	src/hal/network/websocket/hal_websocket.cpp	parse_frame	26
-cyclomatic	src/hal/network/websocket/hal_websocket.cpp	poll_handshake_client	17
 cyclomatic	src/hal/network/websocket/hal_websocket.cpp	process_handshake	17
 cyclomatic	src/hal/nfc/mfrc522/mfrc522.cpp	MIFARE_SetUid	18
 cyclomatic	src/hal/nfc/mfrc522/mfrc522.cpp	PCD_CommunicateWithPICC	22
@@ -858,7 +840,7 @@ cyclomatic	tools/jh/src/jh_generate_vscode.c	jh_cli_generate_vscode	19
 cyclomatic	tools/jh/src/jh_generated_output.c	edit_script	17
 cyclomatic	tools/jh/src/jh_generated_output.c	jh_publish_generated	22
 cyclomatic	tools/jh/src/jh_hook_text.c	normalize	17
-cyclomatic	tools/jh/src/jh_hook_text.c	rewrite_file	24
+cyclomatic	tools/jh/src/jh_hook_text.c	rewrite_file	23
 cyclomatic	tools/jh/src/jh_host_tools.c	jh_host_confirm	24
 cyclomatic	tools/jh/src/jh_ide_settings_edit.c	edit_object	22
 cyclomatic	tools/jh/src/jh_ide_state.c	add_ignore_rule	27

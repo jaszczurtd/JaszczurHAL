@@ -36,23 +36,28 @@ hal_status_t hal_tcp_socket_open_ex(hal_tcp_socket_t *out_socket);
 /**
  * @brief Connect @p socket to @p remote and wait at most @p timeout_ms.
  *
- * After HAL_ETIMEOUT the call can be repeated with the same endpoint. Close the
- * socket and open another one to connect elsewhere.
+ * The limit covers the whole call, and a connection made after it gives
+ * HAL_ETIMEOUT, too. The call can then be repeated with the same endpoint.
+ * Close the socket and open another one to connect elsewhere.
  *
- * On the PC and the ESP32 a timeout does not end the attempt. A call with
- * another endpoint during it, on a connected socket or while another call still
- * waits for the outcome returns HAL_ESTATE and changes nothing. A call makes a
- * new connection after hal_tcp_socket_shutdown(), or once the peer has ended
- * the old one and its bytes have been read.
+ * On the PC and the ESP32 a timeout does not end the attempt, and the next call
+ * returns its outcome. A call with another endpoint during it, on a connected
+ * socket or while another call still waits for the outcome returns HAL_ESTATE
+ * and changes nothing. A call makes a new connection after
+ * hal_tcp_socket_shutdown(), or once the peer has ended the old one and its
+ * bytes have been read.
  *
- * The other backends drop the attempt or the connection, and a call that still
- * waits for the dropped attempt returns HAL_ECANCELED.
+ * The other backends end the attempt at the limit. Every call drops the attempt
+ * or the connection before it, and a call that still waits for the dropped
+ * attempt returns HAL_ECANCELED.
  */
 hal_status_t hal_tcp_socket_connect_ex(hal_tcp_socket_t socket,
                                        const hal_net_endpoint_t *remote,
                                        uint32_t timeout_ms);
 /**
  * @brief Attempt to enqueue bytes on a connected TCP socket.
+ *
+ * A peer that has ended only its own side still gets the bytes.
  * @param socket Connected socket handle; must not be NULL.
  * @param data Bytes to enqueue; may be NULL only when @p len is zero.
  * @param len Number of bytes offered; a successful write may be partial.
@@ -64,6 +69,23 @@ hal_status_t hal_tcp_socket_connect_ex(hal_tcp_socket_t socket,
  */
 hal_status_t hal_tcp_socket_send_ex(hal_tcp_socket_t socket, const void *data,
                                     size_t len, size_t *out_sent);
+/**
+ * @brief Receive the bytes that are there, or wait for the first ones.
+ * @param socket Connected socket handle.
+ * @param buffer Destination; may be NULL only when @p max_len is zero.
+ * @param max_len Size of @p buffer in bytes.
+ * @param timeout_ms Longest wait; 0 does not wait, HAL_NET_TIMEOUT_FOREVER has
+ *        no limit. Bytes found after the limit stay for the next call.
+ * @param out_received Required byte count. Zero with HAL_OK means no bytes
+ *        within the limit, the end of the data or a call of
+ *        hal_tcp_socket_shutdown(); hal_tcp_socket_is_connected() tells
+ *        a connection that goes on from one that has ended.
+ * @return HAL_OK, HAL_EINVAL or HAL_EIO for a lost connection. The PC and the
+ *         ESP32 report a passed limit with HAL_ETIMEOUT, for @p timeout_ms 0
+ *         with HAL_EAGAIN, and return HAL_ECANCELED when the network stops. The
+ *         other backends return HAL_ECANCELED when a connect of another task
+ *         ends the connection during the wait, also a connect that fails.
+ */
 hal_status_t hal_tcp_socket_recv_ex(hal_tcp_socket_t socket, void *buffer,
                                     size_t max_len, uint32_t timeout_ms,
                                     size_t *out_received);
@@ -81,6 +103,21 @@ hal_status_t hal_tcp_listener_port_ex(hal_tcp_listener_t listener,
 #endif
 hal_status_t hal_tcp_listener_listen_ex(hal_tcp_listener_t listener,
                                         uint8_t backlog);
+/**
+ * @brief Accept the next pending client.
+ *
+ * The client may have ended its connection while it waited; then
+ * hal_tcp_socket_is_connected() returns false.
+ * @param listener Listening TCP listener.
+ * @param remote Receives the endpoint of the peer; may be NULL.
+ * @param timeout_ms Longest wait; 0 does not wait, HAL_NET_TIMEOUT_FOREVER has
+ *        no limit. A client found after the limit stays for the next call.
+ * @param out_socket Receives the connected socket, or NULL on failure.
+ * @return HAL_OK, HAL_EINVAL, HAL_EAGAIN when no client came within the limit,
+ *         HAL_ENOMEM without a free socket, or another status of the backend.
+ *         The PC and the ESP32 report a passed limit above 0 with HAL_ETIMEOUT
+ *         and return HAL_ECANCELED when the network stops.
+ */
 hal_status_t hal_tcp_listener_accept_ex(hal_tcp_listener_t listener,
                                         hal_net_endpoint_t *remote,
                                         uint32_t timeout_ms,
@@ -159,13 +196,18 @@ bool hal_tcp_socket_is_connected(hal_tcp_socket_t socket);
  * @brief Stop I/O on a TCP client socket while keeping its handle allocated.
  *
  * It ends an attempt in progress as well; a call that waits for that attempt
- * returns HAL_ECANCELED.
+ * returns HAL_ECANCELED. A receive that waits for data returns HAL_OK without
+ * bytes.
  * @param socket Socket handle. Passing NULL is ignored.
  */
 void hal_tcp_socket_shutdown(hal_tcp_socket_t socket);
 
 /**
  * @brief Close a TCP client socket and return its slot to the backend pool.
+ *
+ * Unread input makes the system reset the connection, and the peer can then
+ * lose the end of what was sent to it. The PC and the ESP32 first read up to
+ * 8 KiB of such input.
  * @param socket Socket handle. Passing NULL is ignored.
  */
 void hal_tcp_socket_close(hal_tcp_socket_t socket);

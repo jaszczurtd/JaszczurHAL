@@ -9,6 +9,7 @@
 #include "hal/network/hal_net.h"
 #include "hal/network/hal_wifi.h"
 #include "hal/network/jh_network_backend.h"
+#include "hal/network/jh_network_facade.h"
 #include "hal/network/jh_network_runtime.h"
 #if defined(HAL_ENABLE_WIREGUARD)
 #include "hal/network/wireguard/hal_wireguard_internal.h"
@@ -22,22 +23,6 @@ static hal_mutex_t s_wifi_mutex = NULL;
 static uint32_t s_timeout_ms = 15000u;
 static bool s_operation_running = false;
 static int s_scan_count = 0;
-
-#if defined(HAL_ENABLE_TCP)
-extern "C" void jh_network_facade_tcp_reset_all(void);
-#endif
-#if defined(HAL_ENABLE_UDP)
-extern "C" void jh_network_facade_udp_reset_all(void);
-#endif
-
-static void reset_transport_handles(void) {
-#if defined(HAL_ENABLE_TCP)
-  jh_network_facade_tcp_reset_all();
-#endif
-#if defined(HAL_ENABLE_UDP)
-  jh_network_facade_udp_reset_all();
-#endif
-}
 
 static hal_status_t quiesce_persistent_services(void) {
 #if defined(HAL_ENABLE_WIREGUARD)
@@ -129,7 +114,7 @@ hal_status_t hal_wifi_set_mode_ex(hal_wifi_mode_t mode) {
   }
   const hal_status_t status = ops->set_mode(mode);
   if (status == HAL_OK && mode == HAL_WIFI_MODE_OFF) {
-    reset_transport_handles();
+    jh_network_facade_reset_handles();
   }
   end_operation();
   return status;
@@ -159,7 +144,7 @@ hal_status_t hal_wifi_disconnect_ex(bool erase_credentials) {
   }
   const hal_status_t status = ops->disconnect(erase_credentials);
   if (status == HAL_OK) {
-    reset_transport_handles();
+    jh_network_facade_reset_handles();
   }
   end_operation();
   return status;
@@ -214,7 +199,7 @@ hal_status_t hal_wifi_begin_station_ex(const char *ssid, const char *password,
   // result is authentication failure, no network, or timeout. Invalidate
   // transports before handing control to the backend so no facade handle can
   // survive a partially completed reassociation.
-  reset_transport_handles();
+  jh_network_facade_reset_handles();
   const hal_status_t status =
       ops->join(ssid, password, non_blocking, timeout_ms);
   end_operation();

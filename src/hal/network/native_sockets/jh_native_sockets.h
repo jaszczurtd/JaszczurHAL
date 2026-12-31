@@ -2,12 +2,11 @@
 
 /**
  * @file jh_native_sockets.h
- * @brief Shared TCP/UDP backend operations over a native BSD socket API.
+ * @brief TCP/UDP backend operations over the sockets of jhbase.
  *
  * The ESP-IDF backend (lwIP sockets) and the host backend (POSIX sockets or
  * Winsock) publish these operations in their network backend descriptor. The
- * module keeps one static pool of socket tokens and maps native errors to
- * hal_status_t; jh_native_socket_platform.h hides the platform differences.
+ * module gives jb/socket.h one static pool with the lock and clock of the HAL.
  */
 
 #include "hal/core/hal_config.h"
@@ -26,7 +25,8 @@ extern "C" {
 #endif
 
 /**
- * @brief Readiness check called before a socket is created, bound or accepted.
+ * @brief Readiness check called before a socket is opened, bound, connected or
+ *        accepted.
  *
  * Defined by the backend that links the module. The ESP-IDF backend requires
  * a started station; the host backend starts Winsock on first use.
@@ -34,14 +34,14 @@ extern "C" {
  */
 hal_status_t jh_native_sockets_require_ready(void);
 
-/** @brief Create the token pool lock; HAL_ENOMEM when that fails. */
+/** @brief Prepare the socket pool; HAL_ENOMEM without memory for its lock. */
 hal_status_t jh_native_sockets_initialize(void);
 
 /**
- * @brief Invalidate every open token and shut its descriptor down.
+ * @brief End every open socket, used when the network underlay stops.
  *
- * Handles held by callers stay allocated until closed, but every operation on
- * them fails; used when the network underlay stops.
+ * Calls that wait return HAL_ECANCELED. The handles held by callers stay
+ * allocated until closed, but every operation on them fails.
  */
 hal_status_t jh_native_sockets_shutdown_all(void);
 
@@ -77,31 +77,19 @@ hal_status_t jh_native_sockets_udp_set_broadcast(void *socket, bool enabled);
 #endif
 #endif
 
-/**
- * @brief Check the arguments of a hostname lookup.
- *
- * Sets *out_count to zero when it is not NULL.
- * @return HAL_OK, HAL_EINVAL for a NULL/empty hostname, NULL counter, NULL
- *         results with non-zero capacity or an unknown family, or
- *         HAL_EUNSUPPORTED for an IPv6 hint without IPv6 support.
- */
-hal_status_t jh_native_sockets_resolve_validate(
-    const char *hostname, hal_net_family_t family_hint,
-    const hal_net_endpoint_t *results, size_t capacity, size_t *out_count);
-
 #if defined(HAL_NETWORK_BACKEND_HOST)
 /**
- * @brief Resolve @p hostname through getaddrinfo() of the host.
+ * @brief Resolve @p hostname through getaddrinfo() of the host and wait for
+ *        the answer.
  *
- * Call after jh_native_sockets_resolve_validate() and the backend's own
- * readiness checks. Results carry port 0 and hold each address once, also when
- * the host database lists it several times (duplicate hosts entries, one
- * record per socket type).
+ * Results carry port 0 and hold each address once, also when the host database
+ * lists it several times (duplicate hosts entries, one record per socket type).
  * @param out_count Number of distinct IPv4/IPv6 addresses found, also on
  *        HAL_EOVERFLOW, where nothing is written to @p results.
  * @return HAL_OK, HAL_EOVERFLOW, HAL_ENOENT for an unknown name, HAL_EAGAIN
- *         for a temporary resolver failure, HAL_ENOMEM, HAL_EUNSUPPORTED or
- *         HAL_EIO.
+ *         for a temporary resolver failure, HAL_ENOMEM, HAL_EUNSUPPORTED,
+ *         HAL_EINVAL, HAL_EIO or the status of
+ *         jh_native_sockets_require_ready().
  */
 hal_status_t jh_native_sockets_resolve_lookup(const char *hostname,
                                               hal_net_family_t family_hint,

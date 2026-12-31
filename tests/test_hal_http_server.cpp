@@ -1,13 +1,19 @@
+// What the HAL adds to the HTTP server of jhbase: its transport over hal_tcp,
+// the limits from the HAL_HTTP_SERVER_* macros, the listener and the statuses.
+// jhbase tests the server itself. test_hal_http_server_limits is this file with
+// small limits of which no two are equal.
 #include "hal/impl/.mock/hal_mock.h"
 #include "hal/network/http/hal_http_server.h"
 #include "support/http_server_test_helpers.h"
 #include "support/network_test_helpers.h"
 #include "utils/unity.h"
 
+#include <stdio.h>
 #include <string.h>
 
 static bool s_seen_handler;
 static unsigned s_handler_calls;
+static size_t s_seen_header_count;
 static char s_seen_path[32];
 static char s_seen_query[32];
 static char s_seen_body[64];
@@ -23,6 +29,7 @@ void setUp(void) {
   hal_http_server_clear_routes();
   s_seen_handler = false;
   s_handler_calls = 0u;
+  s_seen_header_count = 0u;
   s_seen_path[0] = '\0';
   s_seen_query[0] = '\0';
   s_seen_body[0] = '\0';
@@ -38,9 +45,9 @@ void tearDown(void) {
 
 static hal_status_t hello_handler(const hal_http_request_t *request,
                                   hal_http_response_t *response, void *user) {
-  (void)request;
   (void)user;
   s_seen_handler = true;
+  s_seen_header_count = request->header_count;
   ++s_handler_calls;
   TEST_ASSERT_EQUAL_INT(
       HAL_OK, hal_http_response_set_content_type(response, "text/plain"));
@@ -83,14 +90,6 @@ static hal_status_t prefix_handler(const hal_http_request_t *request,
   return hal_http_response_write_str(response, "prefix");
 }
 
-static hal_status_t failing_handler(const hal_http_request_t *request,
-                                    hal_http_response_t *response, void *user) {
-  (void)request;
-  (void)response;
-  (void)user;
-  return HAL_EIO;
-}
-
 void test_get_route_sends_ok_response(void) {
   TEST_ASSERT_EQUAL_INT(HAL_OK,
                         hal_http_server_route(HAL_HTTP_METHOD_GET, "/hello",
@@ -100,10 +99,7 @@ void test_get_route_sends_ok_response(void) {
       send_http_request(8080u, "GET /hello HTTP/1.1\r\nHost: unit\r\n\r\n");
 
   TEST_ASSERT_TRUE(s_seen_handler);
-  assert_response_contains(socket, "HTTP/1.1 200 OK\r\n");
-  assert_response_contains(socket, "Content-Type: text/plain\r\n");
-  assert_response_contains(socket, "Content-Length: 6\r\n");
-  assert_response_contains(socket, "\r\n\r\nhello\n");
+  expect_text_answer(socket, "200 OK", 6u, "hello\n");
 }
 
 void test_post_route_exposes_query_and_body(void) {
@@ -128,46 +124,6 @@ void test_post_route_exposes_query_and_body(void) {
   assert_response_contains(socket, "X-Reply: accepted\r\n");
   assert_response_contains(socket, "Content-Length: 11\r\n");
   assert_response_contains(socket, "\r\n\r\n{\"ok\":true}");
-}
-
-void test_unknown_route_returns_404(void) {
-  hal_tcp_socket_t socket =
-      send_http_request(8082u, "GET /missing HTTP/1.1\r\nHost: unit\r\n\r\n");
-
-  TEST_ASSERT_FALSE(s_seen_handler);
-  assert_response_contains(socket, "HTTP/1.1 404 Not Found\r\n");
-  assert_response_contains(socket, "\r\n\r\nNot Found\n");
-}
-
-void test_head_sends_headers_without_body(void) {
-  TEST_ASSERT_EQUAL_INT(HAL_OK,
-                        hal_http_server_route(HAL_HTTP_METHOD_HEAD, "/hello",
-                                              hello_handler, NULL));
-
-  hal_tcp_socket_t socket =
-      send_http_request(8083u, "HEAD /hello HTTP/1.1\r\nHost: unit\r\n\r\n");
-
-  TEST_ASSERT_TRUE(s_seen_handler);
-  assert_response_contains(socket, "HTTP/1.1 200 OK\r\n");
-  assert_response_contains(socket, "Content-Length: 6\r\n");
-  char payload[768];
-  uint16_t len = hal_mock_tcp_get_last_tx_len(socket);
-  TEST_ASSERT_LESS_THAN(sizeof(payload), len);
-  memcpy(payload, hal_mock_tcp_get_last_tx_payload(socket), len);
-  payload[len] = '\0';
-  TEST_ASSERT_NULL(strstr(payload, "\r\n\r\nhello\n"));
-}
-
-void test_handler_failure_returns_500(void) {
-  TEST_ASSERT_EQUAL_INT(HAL_OK,
-                        hal_http_server_route(HAL_HTTP_METHOD_GET, "/fail",
-                                              failing_handler, NULL));
-
-  hal_tcp_socket_t socket =
-      send_http_request(8084u, "GET /fail HTTP/1.1\r\nHost: unit\r\n\r\n");
-
-  assert_response_contains(socket, "HTTP/1.1 500 Internal Server Error\r\n");
-  assert_response_contains(socket, "\r\n\r\nInternal Server Error\n");
 }
 
 void test_api_rejects_invalid_configuration(void) {
@@ -208,95 +164,173 @@ void test_prefix_route_matches_nested_path(void) {
   assert_response_contains(socket, "\r\n\r\nprefix");
 }
 
-void test_content_length_overflow_is_rejected_before_body_indexing(void) {
-  hal_tcp_socket_t socket = send_http_request(
-      8086u, "POST /api HTTP/1.1\r\nHost: unit\r\nContent-Length: "
-             "184467440737095516160\r\n\r\n");
-
-  TEST_ASSERT_FALSE(s_seen_handler);
-  assert_response_contains(socket, "HTTP/1.1 413 Payload Too Large\r\n");
+static void expect_408(hal_tcp_socket_t socket) {
+  static const char text[] = "Request Timeout\n";
+  expect_text_answer(socket, "408 Request Timeout", strlen(text), text);
 }
 
-void test_ambiguous_request_framing_is_rejected(void) {
-  hal_tcp_socket_t invalid =
-      send_http_request(8087u, "POST /api HTTP/1.1\r\nHost: unit\r\n"
-                               "Content-Length: 1x\r\n\r\nx");
-  assert_response_contains(invalid, "HTTP/1.1 400 Bad Request\r\n");
-  hal_http_server_stop();
-
-  hal_tcp_socket_t duplicate = send_http_request(
-      8088u, "POST /api HTTP/1.1\r\nHost: unit\r\n"
-             "Content-Length: 1\r\nContent-Length: 1\r\n\r\nx");
-  assert_response_contains(duplicate, "HTTP/1.1 400 Bad Request\r\n");
-  hal_http_server_stop();
-
-  hal_tcp_socket_t transfer =
-      send_http_request(8089u, "POST /api HTTP/1.1\r\nHost: unit\r\n"
-                               "Transfer-Encoding: chunked\r\n\r\n0\r\n\r\n");
-  assert_response_contains(transfer, "HTTP/1.1 400 Bad Request\r\n");
+static void check_hello_or_408(hal_tcp_socket_t socket, bool late) {
+  if (late) {
+    expect_408(socket);
+  } else {
+    assert_response_contains(socket, "HTTP/1.1 200 OK\r\n");
+  }
+  TEST_ASSERT_EQUAL_UINT(late ? 0u : 1u, s_handler_calls);
+  s_handler_calls = 0u;
 }
 
-void test_route_owns_path_and_rejects_overlong_path(void) {
-  char path[] = "/owned";
-  TEST_ASSERT_EQUAL_INT(HAL_OK, hal_http_server_route(HAL_HTTP_METHOD_GET, path,
-                                                      hello_handler, NULL));
-  path[1] = 'x';
-
-  hal_tcp_socket_t socket =
-      send_http_request(8090u, "GET /owned HTTP/1.1\r\nHost: unit\r\n\r\n");
-  TEST_ASSERT_TRUE(s_seen_handler);
-  assert_response_contains(socket, "HTTP/1.1 200 OK\r\n");
-
-  char overlong[HAL_HTTP_SERVER_ROUTE_PATH_MAX + 1u];
-  memset(overlong, 'a', sizeof(overlong));
-  overlong[0] = '/';
-  overlong[sizeof(overlong) - 1u] = '\0';
-  TEST_ASSERT_EQUAL_INT(HAL_EOVERFLOW,
-                        hal_http_server_route(HAL_HTTP_METHOD_GET, overlong,
-                                              hello_handler, NULL));
-}
-
-void test_incomplete_clients_time_out_and_release_slots(void) {
+/* The bytes that complete a request too late do not run its handler. */
+void test_request_completed_after_a_limit_gets_408(void) {
   TEST_ASSERT_EQUAL_INT(HAL_OK,
                         hal_http_server_route(HAL_HTTP_METHOD_GET, "/hello",
                                               hello_handler, NULL));
-  TEST_ASSERT_EQUAL_INT(HAL_OK, hal_http_server_start(8091u));
-  hal_tcp_listener_t listener = hal_mock_tcp_listener_find_by_port(8091u);
-  TEST_ASSERT_NOT_NULL(listener);
-  hal_net_endpoint_t remote = make_endpoint(192u, 168u, 1u, 70u, 53000u);
-  for (size_t i = 0u; i < HAL_HTTP_SERVER_MAX_CLIENTS; ++i) {
-    TEST_ASSERT_TRUE(hal_mock_tcp_listener_inject_client(listener, &remote));
-    hal_http_server_poll();
-    hal_tcp_socket_t socket = hal_mock_tcp_get_last_accepted_socket();
-    const uint8_t partial_request = 'G';
-    hal_mock_tcp_inject_rx(socket, &partial_request, 1u);
-    hal_http_server_poll();
+  complete_request_around_limits(
+      "GET /hello HTTP/1.1\r\n\r\n",
+      {HAL_HTTP_SERVER_FIRST_BYTE_TIMEOUT_MS,
+       HAL_HTTP_SERVER_REQUEST_TIMEOUT_MS, HAL_HTTP_SERVER_IDLE_TIMEOUT_MS},
+      [] { return accept_http_client(8094u); }, hal_http_server_poll,
+      check_hello_or_408);
+}
+
+static void check_route(size_t path_length, hal_status_t expected) {
+  char path[HAL_HTTP_SERVER_ROUTE_PATH_MAX + 1u];
+  TEST_ASSERT_LESS_THAN(sizeof(path), path_length);
+  memset(path, 'a', path_length);
+  path[0] = '/';
+  path[path_length] = '\0';
+  TEST_ASSERT_EQUAL_INT(
+      expected,
+      hal_http_server_route(HAL_HTTP_METHOD_GET, path, hello_handler, NULL));
+}
+
+void test_limits_of_the_routes(void) {
+  check_route(HAL_HTTP_SERVER_ROUTE_PATH_MAX, HAL_EOVERFLOW);
+  for (size_t i = 0u; i < HAL_HTTP_SERVER_MAX_ROUTES; ++i) {
+    check_route(HAL_HTTP_SERVER_ROUTE_PATH_MAX - 1u - i, HAL_OK);
   }
+  check_route(1u, HAL_ENOMEM);
+  hal_http_server_clear_routes();
+  check_route(1u, HAL_OK);
+}
 
-  hal_mock_advance_millis(HAL_HTTP_SERVER_IDLE_TIMEOUT_MS);
-  hal_http_server_poll();
+static hal_tcp_socket_t send_request_of(size_t length) {
+  static const char start[] = "GET /hello HTTP/1.1\r\nX: ";
+  static const char end[] = "\r\n\r\n";
+  char request[HAL_HTTP_SERVER_REQUEST_BUFFER_SIZE + 1u];
+  TEST_ASSERT_LESS_THAN(sizeof(request), length);
+  memset(request, 'x', length);
+  memcpy(request, start, sizeof(start) - 1u);
+  memcpy(request + length - (sizeof(end) - 1u), end, sizeof(end));
+  return send_http_request(8097u, request);
+}
 
-  TEST_ASSERT_TRUE(hal_mock_tcp_listener_inject_client(listener, &remote));
-  hal_http_server_poll();
-  hal_tcp_socket_t slow_socket = hal_mock_tcp_get_last_accepted_socket();
-  for (size_t i = 0u; i < 3u; ++i) {
-    hal_mock_advance_millis(HAL_HTTP_SERVER_IDLE_TIMEOUT_MS - 1u);
-    const uint8_t next_byte = (uint8_t)('G' + i);
-    hal_mock_tcp_inject_rx(slow_socket, &next_byte, 1u);
-    hal_http_server_poll();
+void test_limits_of_a_request(void) {
+  TEST_ASSERT_EQUAL_INT(HAL_OK,
+                        hal_http_server_route(HAL_HTTP_METHOD_GET, "/hello",
+                                              hello_handler, NULL));
+  expect_text_answer(send_request_of(HAL_HTTP_SERVER_REQUEST_BUFFER_SIZE - 2u),
+                     "200 OK", 6u, "hello\n");
+  expect_text_answer(send_request_of(HAL_HTTP_SERVER_REQUEST_BUFFER_SIZE - 1u),
+                     "413 Payload Too Large", 18u, "Payload Too Large\n");
+
+  char request[HAL_HTTP_SERVER_REQUEST_BUFFER_SIZE] = "GET /hello HTTP/1.1\r\n";
+  for (size_t i = 0u; i <= HAL_HTTP_SERVER_MAX_REQUEST_HEADERS; ++i) {
+    strcat(request, "A:1\r\n");
   }
-  hal_mock_advance_millis(HAL_HTTP_SERVER_REQUEST_TIMEOUT_MS -
-                          (3u * (HAL_HTTP_SERVER_IDLE_TIMEOUT_MS - 1u)));
-  hal_http_server_poll();
+  strcat(request, "\r\n");
+  expect_text_answer(send_http_request(8097u, request), "200 OK", 6u,
+                     "hello\n");
+  TEST_ASSERT_EQUAL_UINT(HAL_HTTP_SERVER_MAX_REQUEST_HEADERS,
+                         s_seen_header_count);
+}
 
-  TEST_ASSERT_TRUE(hal_mock_tcp_listener_inject_client(listener, &remote));
-  hal_http_server_poll();
-  hal_tcp_socket_t socket = hal_mock_tcp_get_last_accepted_socket();
-  const char request[] = "GET /hello HTTP/1.1\r\nHost: unit\r\n\r\n";
-  hal_mock_tcp_inject_rx(socket, (const uint8_t *)request,
-                         (uint16_t)strlen(request));
-  hal_http_server_poll();
+/* Set the header "A" with a name and a value of these lengths. */
+static hal_status_t set_header_of(hal_http_response_t *response,
+                                  size_t name_length, size_t value_length) {
+  char name[HAL_HTTP_SERVER_RESPONSE_HEADER_NAME_MAX + 1u] = {};
+  char value[HAL_HTTP_SERVER_RESPONSE_HEADER_VALUE_MAX + 1u] = {};
+  memset(name, 'A', name_length);
+  memset(value, 'v', value_length);
+  return hal_http_response_set_header(response, name, value);
+}
+
+static hal_status_t header_limits_handler(const hal_http_request_t *,
+                                          hal_http_response_t *response,
+                                          void *) {
+  constexpr size_t kName = HAL_HTTP_SERVER_RESPONSE_HEADER_NAME_MAX;
+  constexpr size_t kValue = HAL_HTTP_SERVER_RESPONSE_HEADER_VALUE_MAX;
+  TEST_ASSERT_EQUAL_INT(HAL_EINVAL,
+                        hal_http_response_set_header(response, NULL, "v"));
+  TEST_ASSERT_EQUAL_INT(HAL_EINVAL,
+                        hal_http_response_set_header(response, "A", NULL));
+  TEST_ASSERT_EQUAL_INT(HAL_EOVERFLOW, set_header_of(response, kName, 1u));
+  TEST_ASSERT_EQUAL_INT(HAL_EOVERFLOW, set_header_of(response, 1u, kValue));
+  for (size_t i = 0u; i < HAL_HTTP_SERVER_MAX_RESPONSE_HEADERS; ++i) {
+    TEST_ASSERT_EQUAL_INT(HAL_OK, set_header_of(response, kName - 1u - i, 1u));
+  }
+  TEST_ASSERT_EQUAL_INT(HAL_ENOMEM, set_header_of(response, 1u, 1u));
+  return HAL_OK;
+}
+
+/* Fill the head up to its last byte. The head counts the longest possible
+ * Content-Length. */
+static hal_status_t longest_head_handler(const hal_http_request_t *,
+                                         hal_http_response_t *response,
+                                         void *) {
+  constexpr size_t kLongestValue =
+      HAL_HTTP_SERVER_RESPONSE_HEADER_VALUE_MAX - 1u;
+  const int base =
+      snprintf(NULL, 0u,
+               "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n"
+               "Content-Length: %u\r\nConnection: close\r\n\r\n",
+               (unsigned)(HAL_HTTP_SERVER_RESPONSE_BUFFER_SIZE - 1u));
+  size_t left = HAL_HTTP_SERVER_RESPONSE_HEADER_SIZE - 1u - (size_t)base;
+  size_t name_length = 1u;
+  for (; left > name_length + 4u + kLongestValue; ++name_length) {
+    TEST_ASSERT_EQUAL_INT(HAL_OK,
+                          set_header_of(response, name_length, kLongestValue));
+    left -= name_length + 4u + kLongestValue;
+  }
+  left -= name_length + 4u;
+  TEST_ASSERT_EQUAL_INT(HAL_EOVERFLOW,
+                        set_header_of(response, name_length, left + 1u));
+  TEST_ASSERT_EQUAL_INT(HAL_OK, set_header_of(response, name_length, left));
+  s_seen_handler = true;
+  return HAL_OK;
+}
+
+void test_limits_of_the_response_headers(void) {
+  TEST_ASSERT_EQUAL_INT(HAL_OK,
+                        hal_http_server_route(HAL_HTTP_METHOD_GET, "/headers",
+                                              header_limits_handler, NULL));
+  TEST_ASSERT_EQUAL_INT(HAL_OK,
+                        hal_http_server_route(HAL_HTTP_METHOD_GET, "/head",
+                                              longest_head_handler, NULL));
+  assert_response_contains(
+      send_http_request(8098u, "GET /headers HTTP/1.1\r\n\r\n"),
+      "HTTP/1.1 200 OK\r\n");
+  (void)send_http_request(8098u, "GET /head HTTP/1.1\r\n\r\n");
   TEST_ASSERT_TRUE(s_seen_handler);
+}
+
+/* The last place goes to the client behind a connection that has ended, and
+ * the next one finds no place. */
+void test_limit_of_the_clients(void) {
+  TEST_ASSERT_EQUAL_INT(HAL_OK,
+                        hal_http_server_route(HAL_HTTP_METHOD_GET, "/hello",
+                                              hello_handler, NULL));
+  for (size_t i = 1u; i < HAL_HTTP_SERVER_MAX_CLIENTS; ++i) {
+    TEST_ASSERT_TRUE(hal_tcp_socket_is_connected(accept_http_client(8099u)));
+  }
+  hal_tcp_listener_t listener = hal_mock_tcp_listener_find_by_port(8099u);
+  const hal_net_endpoint_t remote = make_endpoint(192u, 168u, 1u, 71u, 53001u);
+  TEST_ASSERT_TRUE(
+      hal_mock_tcp_listener_inject_ended_client(listener, &remote));
+  hal_tcp_socket_t last = accept_http_client(8099u);
+  TEST_ASSERT_TRUE(hal_tcp_socket_is_connected(last));
+  TEST_ASSERT_FALSE(hal_tcp_socket_is_connected(accept_http_client(8099u)));
+  inject_http_request(last, "GET /hello HTTP/1.1\r\n\r\n");
+  expect_text_answer(last, "200 OK", 6u, "hello\n");
 }
 
 static size_t finish_response(hal_tcp_socket_t socket, char *out,
@@ -321,9 +355,6 @@ static size_t finish_response(hal_tcp_socket_t socket, char *out,
 static hal_tcp_socket_t start_blocked_response(const char *request) {
   TEST_ASSERT_EQUAL_INT(HAL_OK,
                         hal_http_server_route(HAL_HTTP_METHOD_GET, "/hello",
-                                              hello_handler, NULL));
-  TEST_ASSERT_EQUAL_INT(HAL_OK,
-                        hal_http_server_route(HAL_HTTP_METHOD_HEAD, "/hello",
                                               hello_handler, NULL));
   hal_tcp_socket_t socket = accept_http_client(8092u);
   TEST_ASSERT_EQUAL_INT(HAL_OK, hal_mock_tcp_set_send_capacity(socket, 0u));
@@ -350,36 +381,6 @@ void test_response_resumes_partial_writes_without_repeating_handler(void) {
   TEST_ASSERT_EQUAL_UINT(1u, s_handler_calls);
 }
 
-void test_blocked_response_does_not_delay_another_client(void) {
-  hal_tcp_socket_t blocked =
-      start_blocked_response("GET /hello HTTP/1.1\r\nHost: unit\r\n\r\n");
-  hal_tcp_socket_t ready =
-      send_http_request(8092u, "GET /hello HTTP/1.1\r\nHost: unit\r\n\r\n");
-  TEST_ASSERT_TRUE(hal_tcp_socket_is_connected(blocked));
-  TEST_ASSERT_FALSE(hal_tcp_socket_is_connected(ready));
-  assert_response_contains(ready, "\r\n\r\nhello\n");
-  TEST_ASSERT_EQUAL_UINT(2u, s_handler_calls);
-}
-
-void test_partial_head_and_error_responses_keep_their_framing(void) {
-  hal_tcp_socket_t socket =
-      start_blocked_response("HEAD /hello HTTP/1.1\r\nHost: unit\r\n\r\n");
-  char response[256];
-  finish_response(socket, response, sizeof(response), 7u);
-  TEST_ASSERT_EQUAL_STRING("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n"
-                           "Content-Length: 6\r\nConnection: close\r\n\r\n",
-                           response);
-
-  socket = start_blocked_response(
-      "POST /hello HTTP/1.1\r\nContent-Length: invalid\r\n\r\n");
-  finish_response(socket, response, sizeof(response), 11u);
-  TEST_ASSERT_EQUAL_STRING("HTTP/1.1 400 Bad Request\r\n"
-                           "Content-Type: text/plain\r\nContent-Length: 12\r\n"
-                           "Connection: close\r\n\r\nBad Request\n",
-                           response);
-  TEST_ASSERT_EQUAL_UINT(1u, s_handler_calls);
-}
-
 void test_send_failure_and_stop_release_pending_responses(void) {
   hal_tcp_socket_t socket =
       start_blocked_response("GET /hello HTTP/1.1\r\nHost: unit\r\n\r\n");
@@ -393,23 +394,6 @@ void test_send_failure_and_stop_release_pending_responses(void) {
   socket = send_http_request(8092u, "GET /missing HTTP/1.1\r\n\r\n");
   assert_response_contains(socket, "HTTP/1.1 404 Not Found\r\n");
   TEST_ASSERT_EQUAL_UINT(2u, s_handler_calls);
-}
-
-void test_response_idle_timeout_wraps_and_progress_refreshes_it(void) {
-  hal_mock_set_millis(UINT32_MAX - 100u);
-  hal_tcp_socket_t socket =
-      start_blocked_response("GET /hello HTTP/1.1\r\nHost: unit\r\n\r\n");
-  hal_mock_advance_millis(HAL_HTTP_SERVER_IDLE_TIMEOUT_MS - 1u);
-  TEST_ASSERT_EQUAL_INT(HAL_OK, hal_mock_tcp_set_send_capacity(socket, 1u));
-  hal_http_server_poll();
-  TEST_ASSERT_TRUE(hal_tcp_socket_is_connected(socket));
-  TEST_ASSERT_EQUAL_UINT(1u, hal_mock_tcp_get_last_tx_len(socket));
-  hal_mock_advance_millis(HAL_HTTP_SERVER_IDLE_TIMEOUT_MS - 1u);
-  hal_http_server_poll();
-  TEST_ASSERT_TRUE(hal_tcp_socket_is_connected(socket));
-  hal_mock_advance_millis(1u);
-  hal_http_server_poll();
-  TEST_ASSERT_FALSE(hal_tcp_socket_is_connected(socket));
 }
 
 void test_response_total_timeout_applies_despite_send_progress(void) {
@@ -477,6 +461,9 @@ void test_start_ex_binds_the_requested_address(void) {
   hal_net_endpoint_t bound = mock_listener_endpoint(8190u);
   TEST_ASSERT_EQUAL_INT(HAL_NET_AF_INET, bound.family);
   TEST_ASSERT_EQUAL_UINT8_ARRAY(local.addr, bound.addr, HAL_NET_IPV4_ADDR_LEN);
+  TEST_ASSERT_EQUAL_UINT8(HAL_HTTP_SERVER_DEFAULT_BACKLOG,
+                          hal_mock_tcp_listener_get_backlog(
+                              hal_mock_tcp_listener_find_by_port(8190u)));
 
   // A running server keeps its listener.
   hal_net_endpoint_t other = make_endpoint(127u, 0u, 0u, 1u, 8191u);
@@ -508,23 +495,18 @@ int main(void) {
   UNITY_BEGIN();
   RUN_TEST(test_get_route_sends_ok_response);
   RUN_TEST(test_post_route_exposes_query_and_body);
-  RUN_TEST(test_unknown_route_returns_404);
-  RUN_TEST(test_head_sends_headers_without_body);
-  RUN_TEST(test_handler_failure_returns_500);
+  RUN_TEST(test_prefix_route_matches_nested_path);
   RUN_TEST(test_api_rejects_invalid_configuration);
   RUN_TEST(test_start_ex_binds_the_requested_address);
   RUN_TEST(test_start_ex_rejects_invalid_endpoints);
-  RUN_TEST(test_prefix_route_matches_nested_path);
-  RUN_TEST(test_content_length_overflow_is_rejected_before_body_indexing);
-  RUN_TEST(test_ambiguous_request_framing_is_rejected);
-  RUN_TEST(test_route_owns_path_and_rejects_overlong_path);
-  RUN_TEST(test_incomplete_clients_time_out_and_release_slots);
-  RUN_TEST(test_response_resumes_partial_writes_without_repeating_handler);
-  RUN_TEST(test_blocked_response_does_not_delay_another_client);
-  RUN_TEST(test_partial_head_and_error_responses_keep_their_framing);
-  RUN_TEST(test_send_failure_and_stop_release_pending_responses);
-  RUN_TEST(test_response_idle_timeout_wraps_and_progress_refreshes_it);
-  RUN_TEST(test_response_total_timeout_applies_despite_send_progress);
+  RUN_TEST(test_limits_of_the_routes);
+  RUN_TEST(test_limits_of_a_request);
+  RUN_TEST(test_limits_of_the_response_headers);
   RUN_TEST(test_body_boundary_and_size_overflow_preserve_accepted_bytes);
+  RUN_TEST(test_limit_of_the_clients);
+  RUN_TEST(test_request_completed_after_a_limit_gets_408);
+  RUN_TEST(test_response_total_timeout_applies_despite_send_progress);
+  RUN_TEST(test_response_resumes_partial_writes_without_repeating_handler);
+  RUN_TEST(test_send_failure_and_stop_release_pending_responses);
   return UNITY_END();
 }

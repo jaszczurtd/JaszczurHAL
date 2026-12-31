@@ -23,6 +23,7 @@
 #include "hal/network/hal_udp.h"
 #include "hal/network/jh_net_address_utils.h"
 #include "hal/network/jh_net_validation.h"
+#include "hal/network/jh_net_wait.h"
 #include "hal/network/jh_network_runtime.h"
 #include "hal/serial/hal_serial.h"
 #include "hal/system/hal_sync.h"
@@ -40,6 +41,7 @@ struct hal_udp_socket_impl_t {
   bool in_use;
   bool bound;
   bool packet_started;
+  bool dropped; /* See enter_stack_locked(). */
   int pending_packet_size;
   uint8_t last_remote_ip[HAL_NET_IPV4_ADDR_LEN];
   uint16_t last_remote_port;
@@ -55,10 +57,27 @@ static inline void udp_ensure_mutex(void) {
 
 static void reset_socket_state(hal_udp_socket_impl_t *socket);
 
+/* A close marks its socket as dropped, because it may fail to enter the stack.
+ * Each entry closes the dropped ones first, so none of them acts through a slot
+ * that is used again. */
+static HAL_NOINLINE hal_status_t enter_stack_locked(bool require_ipv4) {
+  const hal_status_t status = jh_rp2040_cyw43_provider_lwip_begin(require_ipv4);
+  if (status != HAL_OK) {
+    return status;
+  }
+  for (hal_udp_socket_impl_t &socket : s_udp_pool) {
+    if (socket.dropped) {
+      jh_lwip_udp_socket_close(&socket.udp);
+      socket.dropped = false;
+    }
+  }
+  return HAL_OK;
+}
+
 extern "C" hal_status_t jh_rp2040_udp_reset_all(void) {
   udp_ensure_mutex();
   hal_mutex_lock(s_udp_mutex);
-  const hal_status_t status = jh_rp2040_cyw43_provider_lwip_begin(false);
+  const hal_status_t status = enter_stack_locked(false);
   if (status == HAL_OK) {
     for (size_t index = 0u; index < HAL_UDP_SOCKET_MAX_INSTANCES; ++index) {
       if (s_udp_pool[index].in_use) {
@@ -107,7 +126,6 @@ static void reset_socket_state(hal_udp_socket_impl_t *socket) {
   socket->packet_started = false;
   socket->pending_packet_size = 0;
   reset_last_remote(socket);
-  jh_lwip_udp_socket_init(&socket->udp);
 }
 
 static bool is_valid_socket_locked(hal_udp_socket_t socket) {
@@ -147,8 +165,7 @@ static int socket_parse_packet_locked(hal_udp_socket_impl_t *socket,
   }
 
   int packet_size = 0;
-  const hal_status_t context_status =
-      jh_rp2040_cyw43_provider_lwip_begin(false);
+  const hal_status_t context_status = enter_stack_locked(false);
   if (context_status != HAL_OK) {
     return -1;
   }
@@ -228,8 +245,7 @@ hal_status_t hal_udp_socket_bind_ex(hal_udp_socket_t socket,
   }
 
   if (socket->bound) {
-    const hal_status_t context_status =
-        jh_rp2040_cyw43_provider_lwip_begin(false);
+    const hal_status_t context_status = enter_stack_locked(false);
     if (context_status != HAL_OK) {
       hal_mutex_unlock(s_udp_mutex);
       return context_status;
@@ -242,7 +258,7 @@ hal_status_t hal_udp_socket_bind_ex(hal_udp_socket_t socket,
   socket->pending_packet_size = 0;
   reset_last_remote(socket);
 
-  hal_status_t bind_status = jh_rp2040_cyw43_provider_lwip_begin(false);
+  hal_status_t bind_status = enter_stack_locked(false);
   if (bind_status == HAL_OK) {
     bind_status = jh_lwip_udp_socket_bind(&socket->udp, local->port);
     jh_rp2040_cyw43_provider_lwip_end();
@@ -306,7 +322,7 @@ hal_status_t hal_udp_socket_sendto_ex(hal_udp_socket_t socket, const void *data,
   ip4_addr_t remote_ip;
   IP4_ADDR(&remote_ip, remote->addr[0], remote->addr[1], remote->addr[2],
            remote->addr[3]);
-  hal_status_t send_status = jh_rp2040_cyw43_provider_lwip_begin(true);
+  hal_status_t send_status = enter_stack_locked(true);
   if (send_status == HAL_OK) {
     send_status = jh_lwip_udp_socket_sendto(&socket->udp, data, len, &remote_ip,
                                             remote->port, out_sent);
@@ -362,7 +378,10 @@ hal_status_t hal_udp_socket_recvfrom_ex(hal_udp_socket_t socket, void *buffer,
     }
 
     bool has_packet = false;
-    const int packet_size = socket_parse_packet_locked(socket, &has_packet);
+    const int packet_size =
+        jh_net_wait_is_late(start_ms, timeout_ms)
+            ? 0
+            : socket_parse_packet_locked(socket, &has_packet);
     if (packet_size < 0) {
       hal_mutex_unlock(s_udp_mutex);
       return HAL_EIO;
@@ -373,7 +392,7 @@ hal_status_t hal_udp_socket_recvfrom_ex(hal_udp_socket_t socket, void *buffer,
       size_t received = 0u;
       hal_status_t read_status = HAL_OK;
       if (max_len > 0u) {
-        read_status = jh_rp2040_cyw43_provider_lwip_begin(false);
+        read_status = enter_stack_locked(false);
         if (read_status == HAL_OK) {
           read_status = jh_lwip_udp_socket_read(&socket->udp, buffer, max_len,
                                                 true, &received);
@@ -392,11 +411,7 @@ hal_status_t hal_udp_socket_recvfrom_ex(hal_udp_socket_t socket, void *buffer,
 
     hal_mutex_unlock(s_udp_mutex);
 
-    if (timeout_ms == 0u) {
-      return HAL_OK;
-    }
-    if (timeout_ms != HAL_NET_TIMEOUT_FOREVER &&
-        hal_millis_deadline_expired(start_ms, timeout_ms)) {
+    if (jh_net_wait_is_over(start_ms, timeout_ms)) {
       return HAL_OK;
     }
 
@@ -452,10 +467,8 @@ void hal_udp_socket_close(hal_udp_socket_t socket) {
     return;
   }
 
-  const hal_status_t context_status =
-      jh_rp2040_cyw43_provider_lwip_begin(false);
-  if (context_status == HAL_OK) {
-    jh_lwip_udp_socket_close(&socket->udp);
+  socket->dropped = true;
+  if (enter_stack_locked(false) == HAL_OK) {
     jh_rp2040_cyw43_provider_lwip_end();
   }
   socket->in_use = false;
@@ -566,7 +579,7 @@ hal_status_t hal_udp_read_ex(uint8_t *buffer, uint16_t max_len,
   }
 
   size_t read_count = 0u;
-  hal_status_t read_status = jh_rp2040_cyw43_provider_lwip_begin(false);
+  hal_status_t read_status = enter_stack_locked(false);
   if (read_status == HAL_OK) {
     read_status = jh_lwip_udp_socket_read(&s_default_udp->udp, buffer, max_len,
                                           false, &read_count);
@@ -710,7 +723,7 @@ hal_status_t hal_udp_begin_packet_ex(const char *host_or_ip,
   ip4_addr_t remote_address;
   IP4_ADDR(&remote_address, resolved_address[0], resolved_address[1],
            resolved_address[2], resolved_address[3]);
-  hal_status_t begin_status = jh_rp2040_cyw43_provider_lwip_begin(true);
+  hal_status_t begin_status = enter_stack_locked(true);
   if (begin_status == HAL_OK) {
     begin_status = jh_lwip_udp_socket_begin_packet(
         &s_default_udp->udp, &remote_address, remote_port);
@@ -756,7 +769,7 @@ hal_status_t hal_udp_begin_packet_remote_ex(void) {
   IP4_ADDR(&remote_address, s_default_udp->last_remote_ip[0],
            s_default_udp->last_remote_ip[1], s_default_udp->last_remote_ip[2],
            s_default_udp->last_remote_ip[3]);
-  hal_status_t begin_status = jh_rp2040_cyw43_provider_lwip_begin(true);
+  hal_status_t begin_status = enter_stack_locked(true);
   if (begin_status == HAL_OK) {
     begin_status = jh_lwip_udp_socket_begin_packet(
         &s_default_udp->udp, &remote_address, s_default_udp->last_remote_port);
@@ -810,7 +823,7 @@ hal_status_t hal_udp_write_ex(const uint8_t *data, uint16_t len,
   }
 
   size_t written = 0u;
-  hal_status_t write_status = jh_rp2040_cyw43_provider_lwip_begin(false);
+  hal_status_t write_status = enter_stack_locked(false);
   if (write_status == HAL_OK) {
     write_status =
         jh_lwip_udp_socket_write(&s_default_udp->udp, data, len, &written);
@@ -840,7 +853,7 @@ hal_status_t hal_udp_end_packet_ex(void) {
     return HAL_ESTATE;
   }
 
-  hal_status_t end_status = jh_rp2040_cyw43_provider_lwip_begin(true);
+  hal_status_t end_status = enter_stack_locked(true);
   if (end_status == HAL_OK) {
     end_status = jh_lwip_udp_socket_end_packet(&s_default_udp->udp);
     jh_rp2040_cyw43_provider_lwip_end();

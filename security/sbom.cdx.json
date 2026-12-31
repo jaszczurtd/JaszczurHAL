@@ -2390,7 +2390,7 @@
       "bom-ref": "pkg:jhbase@0.1.0",
       "name": "jhbase",
       "version": "0.1.0",
-      "scope": "development",
+      "scope": "required",
       "licenses": [
         {
           "license": {
@@ -2401,7 +2401,7 @@
       "supplier": {
         "name": "jaszczurtd"
       },
-      "purl": "pkg:github/jaszczurtd/jhbase@39e01fb3e733f361d3a32db1ee871668857446d9",
+      "purl": "pkg:github/jaszczurtd/jhbase@f16a3c01b06044a934917d4626d7caac8dd820ae",
       "externalReferences": [
         {
           "type": "website",
@@ -2421,11 +2421,11 @@
       "properties": [
         {
           "name": "jaszczurhal:commit",
-          "value": "39e01fb3e733f361d3a32db1ee871668857446d9"
+          "value": "f16a3c01b06044a934917d4626d7caac8dd820ae"
         },
         {
           "name": "jaszczurhal:notes",
-          "value": "Basics library of the C tooling plan (UTF-8, JSON, exact numbers, C literals, writer) pinned as a clean exact-commit checkout; its third_party/*_version.conf files are the only pins of utf8proc, Unity, cppcheck, PMD and the RISC-V toolchain. Not linked into firmware yet."
+          "value": "Basics library of the C tooling plan (UTF-8, JSON, exact numbers, C literals, writer) pinned as a clean exact-commit checkout; its third_party/*_version.conf files are the only pins of utf8proc, Unity, cppcheck, PMD and the RISC-V toolchain. Every HAL library compiles its SHA-256 core, HTTP server and HTTP file service; ESP32 also its sockets."
         },
         {
           "name": "jaszczurhal:pin",
@@ -2624,5 +2624,5 @@
       ]
     }
   ],
-  "serialNumber": "urn:uuid:d2c8390b-17d0-0342-afc5-e7e329611e32"
+  "serialNumber": "urn:uuid:5f0b811b-4baa-e1bf-9610-447643ba0129"
 }

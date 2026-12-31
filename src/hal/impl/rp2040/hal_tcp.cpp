@@ -36,6 +36,7 @@
 #include "hal/core/hal_mutex_once.h"
 #include "hal/network/hal_tcp.h"
 #include "hal/network/jh_net_address_utils.h"
+#include "hal/network/jh_net_wait.h"
 #include "hal/serial/hal_serial.h"
 #include "hal/system/hal_sync.h"
 #include "hal/system/hal_system.h"
@@ -50,6 +51,7 @@ struct hal_tcp_socket_impl_t {
   jh_lwip_tcp_socket_t client;
   bool in_use;
   bool connected;
+  bool dropped; /* See enter_stack_locked(). */
   hal_net_endpoint_t remote_endpoint;
 };
 
@@ -58,6 +60,7 @@ struct hal_tcp_listener_impl_t {
   bool in_use;
   bool bound;
   bool listening;
+  bool dropped; /* See enter_stack_locked(). */
   hal_net_endpoint_t local_endpoint;
   uint8_t backlog;
 };
@@ -74,10 +77,39 @@ static inline void tcp_ensure_mutex(void) {
 static void reset_socket_state_locked(hal_tcp_socket_impl_t *socket);
 static void reset_listener_state_locked(hal_tcp_listener_impl_t *listener);
 
+/* A call that ends a connection or a listener marks it as dropped, because it
+ * may fail to enter the stack. Each entry closes the dropped ones first, so
+ * none of them acts through a slot that is used again. */
+static HAL_NOINLINE hal_status_t enter_stack_locked(bool require_ipv4) {
+  const hal_status_t status = jh_rp2040_cyw43_provider_lwip_begin(require_ipv4);
+  if (status != HAL_OK) {
+    return status;
+  }
+  for (hal_tcp_socket_impl_t &socket : s_tcp_pool) {
+    if (socket.dropped) {
+      jh_lwip_tcp_socket_close(&socket.client);
+      socket.dropped = false;
+    }
+  }
+  for (hal_tcp_listener_impl_t &listener : s_tcp_listener_pool) {
+    if (listener.dropped) {
+      jh_lwip_tcp_listener_close(&listener.listener);
+      listener.dropped = false;
+    }
+  }
+  return HAL_OK;
+}
+
+static void close_dropped_locked(void) {
+  if (enter_stack_locked(false) == HAL_OK) {
+    jh_rp2040_cyw43_provider_lwip_end();
+  }
+}
+
 extern "C" hal_status_t jh_rp2040_tcp_reset_all(void) {
   tcp_ensure_mutex();
   hal_mutex_lock(s_tcp_mutex);
-  const hal_status_t status = jh_rp2040_cyw43_provider_lwip_begin(false);
+  const hal_status_t status = enter_stack_locked(false);
   if (status == HAL_OK) {
     for (size_t index = 0u; index < HAL_TCP_SOCKET_MAX_INSTANCES; ++index) {
       if (s_tcp_pool[index].in_use) {
@@ -149,7 +181,6 @@ static uint8_t capped_backlog(uint8_t backlog) {
 }
 
 static void reset_socket_state_locked(hal_tcp_socket_impl_t *socket) {
-  jh_lwip_tcp_socket_init(&socket->client);
   socket->connected = false;
   reset_endpoint(&socket->remote_endpoint);
 }
@@ -166,7 +197,6 @@ static hal_tcp_socket_t allocate_socket_locked(void) {
 }
 
 static void reset_listener_state_locked(hal_tcp_listener_impl_t *listener) {
-  jh_lwip_tcp_listener_init(&listener->listener);
   listener->backlog = 0u;
   listener->bound = false;
   listener->listening = false;
@@ -218,66 +248,57 @@ static hal_status_t socket_connect_start(hal_tcp_socket_t socket,
 
   socket->connected = false;
   socket->remote_endpoint = *remote;
+  socket->dropped = true;
   ip4_addr_t remote_address;
   IP4_ADDR(&remote_address, remote->addr[0], remote->addr[1], remote->addr[2],
            remote->addr[3]);
-  hal_status_t connect_status = jh_rp2040_cyw43_provider_lwip_begin(true);
+  hal_status_t connect_status = enter_stack_locked(true);
   if (connect_status == HAL_OK) {
-    jh_lwip_tcp_socket_close(&socket->client);
     connect_status = jh_lwip_tcp_socket_connect(&socket->client,
                                                 &remote_address, remote->port);
     *out_attempt = socket->client.attempt;
     jh_rp2040_cyw43_provider_lwip_end();
+  } else {
+    jh_lwip_tcp_socket_new_attempt(&socket->client);
   }
   hal_mutex_unlock(s_tcp_mutex);
   /* lwIP accepted the request; the SYN is on its way. */
   return connect_status == HAL_OK ? HAL_EAGAIN : connect_status;
 }
 
-// @p attempt as for jh_lwip_tcp_socket_attempt_status().
-static hal_status_t socket_connect_poll(hal_tcp_socket_t socket,
-                                        uint32_t attempt) {
+// Parameters as for jh_lwip_tcp_socket_connect_step().
+static hal_status_t socket_connect_step(hal_tcp_socket_t socket,
+                                        uint32_t attempt, uint32_t started,
+                                        uint32_t timeout_ms) {
   hal_mutex_lock(s_tcp_mutex);
   if (!is_valid_socket_locked(socket)) {
     hal_mutex_unlock(s_tcp_mutex);
     return HAL_EINVAL;
   }
-  hal_status_t status = jh_rp2040_cyw43_provider_lwip_begin(false);
+  hal_status_t status = enter_stack_locked(false);
   if (status == HAL_OK) {
-    status = jh_lwip_tcp_socket_attempt_status(&socket->client, attempt);
+    status = jh_lwip_tcp_socket_connect_step(&socket->client, attempt, started,
+                                             timeout_ms);
     if (status != HAL_ECANCELED) {
       socket->connected = status == HAL_OK;
     }
     jh_rp2040_cyw43_provider_lwip_end();
+  } else if (attempt == 0u || attempt == socket->client.attempt) {
+    socket->dropped = true;
   }
   hal_mutex_unlock(s_tcp_mutex);
   return status;
 }
 
-static void socket_connect_abandon(hal_tcp_socket_t socket, uint32_t attempt) {
-  hal_mutex_lock(s_tcp_mutex);
-  if (is_valid_socket_locked(socket)) {
-    if (jh_rp2040_cyw43_provider_lwip_begin(false) == HAL_OK) {
-      jh_lwip_tcp_socket_end_attempt(&socket->client, attempt);
-      socket->connected = jh_lwip_tcp_socket_is_connected(&socket->client);
-      jh_rp2040_cyw43_provider_lwip_end();
-    }
-  }
-  hal_mutex_unlock(s_tcp_mutex);
-}
-
 hal_status_t hal_tcp_socket_connect_ex(hal_tcp_socket_t socket,
                                        const hal_net_endpoint_t *remote,
                                        uint32_t timeout_ms) {
+  const uint32_t started = hal_millis();
   uint32_t attempt = 0u;
   hal_status_t status = socket_connect_start(socket, remote, &attempt);
-  const uint32_t start_ms = hal_millis();
   while (status == HAL_EAGAIN) {
-    status = jh_lwip_tcp_within_limit(socket_connect_poll(socket, attempt),
-                                      start_ms, timeout_ms);
-    if (status == HAL_ETIMEOUT) {
-      socket_connect_abandon(socket, attempt);
-    } else if (status == HAL_EAGAIN) {
+    status = socket_connect_step(socket, attempt, started, timeout_ms);
+    if (status == HAL_EAGAIN) {
       hal_idle();
       hal_delay_ms(1u);
     }
@@ -317,28 +338,19 @@ hal_status_t hal_tcp_socket_send_ex(hal_tcp_socket_t socket, const void *data,
     hal_derr("hal_tcp_socket_send: socket is invalid");
     return HAL_EINVAL;
   }
-  hal_status_t send_status = jh_rp2040_cyw43_provider_lwip_begin(true);
+  hal_status_t send_status = enter_stack_locked(true);
   if (send_status != HAL_OK) {
     socket->connected = false;
     hal_mutex_unlock(s_tcp_mutex);
     return send_status;
   }
-  socket->connected = jh_lwip_tcp_socket_is_connected(&socket->client);
-  if (!socket->connected) {
-    jh_rp2040_cyw43_provider_lwip_end();
-    hal_mutex_unlock(s_tcp_mutex);
-    hal_derr("hal_tcp_socket_send: socket is invalid or not connected");
-    return HAL_ESTATE;
-  }
-  if (!jh_lwip_tcp_socket_can_send(&socket->client)) {
-    jh_rp2040_cyw43_provider_lwip_end();
-    hal_mutex_unlock(s_tcp_mutex);
-    return HAL_EAGAIN;
-  }
-
   send_status = jh_lwip_tcp_socket_send(&socket->client, data, len, out_sent);
+  socket->connected = jh_lwip_tcp_socket_is_connected(&socket->client);
   jh_rp2040_cyw43_provider_lwip_end();
   hal_mutex_unlock(s_tcp_mutex);
+  if (send_status == HAL_ESTATE) {
+    hal_derr("hal_tcp_socket_send: socket is not connected");
+  }
   return send_status;
 }
 
@@ -379,13 +391,14 @@ hal_status_t hal_tcp_socket_recv_ex(hal_tcp_socket_t socket, void *buffer,
       return HAL_EINVAL;
     }
 
-    hal_status_t receive_status = jh_rp2040_cyw43_provider_lwip_begin(false);
+    hal_status_t receive_status = enter_stack_locked(false);
     if (receive_status != HAL_OK) {
       hal_mutex_unlock(s_tcp_mutex);
       return receive_status;
     }
     receive_status = jh_lwip_tcp_socket_receive_step(
-        &socket->client, &attempt, buffer, max_len, out_received);
+        &socket->client, &attempt, start_ms, timeout_ms, buffer, max_len,
+        out_received);
     socket->connected = jh_lwip_tcp_socket_is_connected(&socket->client);
     jh_rp2040_cyw43_provider_lwip_end();
     hal_mutex_unlock(s_tcp_mutex);
@@ -393,11 +406,7 @@ hal_status_t hal_tcp_socket_recv_ex(hal_tcp_socket_t socket, void *buffer,
     if (receive_status != HAL_EAGAIN) {
       return receive_status;
     }
-    if (timeout_ms == 0u) {
-      return HAL_OK;
-    }
-    if (timeout_ms != HAL_NET_TIMEOUT_FOREVER &&
-        hal_millis_deadline_expired(start_ms, timeout_ms)) {
+    if (jh_net_wait_is_over(start_ms, timeout_ms)) {
       return HAL_OK;
     }
 
@@ -421,8 +430,7 @@ bool hal_tcp_socket_can_recv(hal_tcp_socket_t socket) {
 
   bool ready = false;
   if (is_valid_socket_locked(socket)) {
-    const hal_status_t context_status =
-        jh_rp2040_cyw43_provider_lwip_begin(false);
+    const hal_status_t context_status = enter_stack_locked(false);
     if (context_status == HAL_OK) {
       ready = jh_lwip_tcp_socket_available(&socket->client) > 0u;
       socket->connected = jh_lwip_tcp_socket_is_connected(&socket->client);
@@ -440,8 +448,7 @@ bool hal_tcp_socket_can_send(hal_tcp_socket_t socket) {
 
   bool ready = false;
   if (is_valid_socket_locked(socket)) {
-    const hal_status_t context_status =
-        jh_rp2040_cyw43_provider_lwip_begin(false);
+    const hal_status_t context_status = enter_stack_locked(false);
     if (context_status == HAL_OK) {
       ready = jh_lwip_tcp_socket_can_send(&socket->client);
       socket->connected = jh_lwip_tcp_socket_is_connected(&socket->client);
@@ -459,8 +466,7 @@ bool hal_tcp_socket_is_connected(hal_tcp_socket_t socket) {
 
   bool connected = false;
   if (is_valid_socket_locked(socket)) {
-    const hal_status_t context_status =
-        jh_rp2040_cyw43_provider_lwip_begin(false);
+    const hal_status_t context_status = enter_stack_locked(false);
     if (context_status == HAL_OK) {
       connected = jh_lwip_tcp_socket_is_connected(&socket->client);
       socket->connected = connected;
@@ -472,6 +478,12 @@ bool hal_tcp_socket_is_connected(hal_tcp_socket_t socket) {
   return connected;
 }
 
+static void end_connection_locked(hal_tcp_socket_t socket) {
+  socket->dropped = true;
+  close_dropped_locked();
+  reset_socket_state_locked(socket);
+}
+
 void hal_tcp_socket_shutdown(hal_tcp_socket_t socket) {
   if (!socket) {
     return;
@@ -481,14 +493,7 @@ void hal_tcp_socket_shutdown(hal_tcp_socket_t socket) {
   hal_mutex_lock(s_tcp_mutex);
 
   if (is_valid_socket_locked(socket)) {
-    const hal_status_t context_status =
-        jh_rp2040_cyw43_provider_lwip_begin(false);
-    if (context_status == HAL_OK) {
-      jh_lwip_tcp_socket_close(&socket->client);
-      jh_rp2040_cyw43_provider_lwip_end();
-    }
-    socket->connected = false;
-    reset_endpoint(&socket->remote_endpoint);
+    end_connection_locked(socket);
   }
 
   hal_mutex_unlock(s_tcp_mutex);
@@ -503,13 +508,7 @@ void hal_tcp_socket_close(hal_tcp_socket_t socket) {
   hal_mutex_lock(s_tcp_mutex);
 
   if (is_valid_socket_locked(socket)) {
-    const hal_status_t context_status =
-        jh_rp2040_cyw43_provider_lwip_begin(false);
-    if (context_status == HAL_OK) {
-      jh_lwip_tcp_socket_close(&socket->client);
-      jh_rp2040_cyw43_provider_lwip_end();
-    }
-    reset_socket_state_locked(socket);
+    end_connection_locked(socket);
     socket->in_use = false;
   }
 
@@ -566,7 +565,7 @@ hal_status_t hal_tcp_listener_bind_ex(hal_tcp_listener_t listener,
   ip4_addr_t local_address;
   IP4_ADDR(&local_address, local->addr[0], local->addr[1], local->addr[2],
            local->addr[3]);
-  hal_status_t status = jh_rp2040_cyw43_provider_lwip_begin(true);
+  hal_status_t status = enter_stack_locked(true);
   const bool context_active = status == HAL_OK;
   if (status == HAL_OK) {
     status = jh_lwip_tcp_listener_bind(&listener->listener, &local_address,
@@ -611,7 +610,7 @@ hal_status_t hal_tcp_listener_listen_ex(hal_tcp_listener_t listener,
   }
 
   const uint8_t effective_backlog = capped_backlog(backlog);
-  hal_status_t status = jh_rp2040_cyw43_provider_lwip_begin(true);
+  hal_status_t status = enter_stack_locked(true);
   if (status == HAL_OK) {
     status =
         jh_lwip_tcp_listener_listen(&listener->listener, effective_backlog);
@@ -653,11 +652,12 @@ hal_status_t hal_tcp_listener_accept_ex(hal_tcp_listener_t listener,
       return HAL_ESTATE;
     }
 
-    hal_status_t status = jh_rp2040_cyw43_provider_lwip_begin(false);
+    hal_status_t status = enter_stack_locked(false);
     const bool context_active = status == HAL_OK;
     hal_tcp_socket_t socket = NULL;
     if (context_active) {
-      if (!jh_lwip_tcp_listener_can_accept(&listener->listener)) {
+      if (jh_net_wait_is_late(start_ms, timeout_ms) ||
+          !jh_lwip_tcp_listener_can_accept(&listener->listener)) {
         status = HAL_EAGAIN;
       } else {
         socket = allocate_socket_locked();
@@ -704,9 +704,7 @@ hal_status_t hal_tcp_listener_accept_ex(hal_tcp_listener_t listener,
     if (status != HAL_EAGAIN) {
       return status;
     }
-    if (timeout_ms == 0u ||
-        (timeout_ms != HAL_NET_TIMEOUT_FOREVER &&
-         hal_millis_deadline_expired(start_ms, timeout_ms))) {
+    if (jh_net_wait_is_over(start_ms, timeout_ms)) {
       return HAL_EAGAIN;
     }
     hal_idle();
@@ -727,7 +725,7 @@ bool hal_tcp_listener_can_accept(hal_tcp_listener_t listener) {
   hal_mutex_lock(s_tcp_mutex);
   bool ready = false;
   if (is_valid_listener_locked(listener) && listener->listening) {
-    const hal_status_t status = jh_rp2040_cyw43_provider_lwip_begin(false);
+    const hal_status_t status = enter_stack_locked(false);
     if (status == HAL_OK) {
       ready = jh_lwip_tcp_listener_can_accept(&listener->listener);
       jh_rp2040_cyw43_provider_lwip_end();
@@ -745,11 +743,8 @@ void hal_tcp_listener_close(hal_tcp_listener_t listener) {
   tcp_ensure_mutex();
   hal_mutex_lock(s_tcp_mutex);
   if (is_valid_listener_locked(listener)) {
-    const hal_status_t status = jh_rp2040_cyw43_provider_lwip_begin(false);
-    if (status == HAL_OK) {
-      jh_lwip_tcp_listener_close(&listener->listener);
-      jh_rp2040_cyw43_provider_lwip_end();
-    }
+    listener->dropped = true;
+    close_dropped_locked();
     reset_listener_state_locked(listener);
     listener->in_use = false;
   }
@@ -781,7 +776,8 @@ backend_socket_connect_start(void *socket, const hal_net_endpoint_t *remote) {
 }
 
 static hal_status_t backend_socket_connect_poll(void *socket) {
-  return socket_connect_poll(static_cast<hal_tcp_socket_t>(socket), 0u);
+  return socket_connect_step(static_cast<hal_tcp_socket_t>(socket), 0u, 0u,
+                             HAL_NET_TIMEOUT_FOREVER);
 }
 
 static hal_status_t backend_socket_send(void *socket, const void *data,

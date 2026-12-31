@@ -59,6 +59,21 @@ hal_status_t hal_udp_socket_sendto_ex(hal_udp_socket_t socket, const void *data,
                                       size_t len,
                                       const hal_net_endpoint_t *remote,
                                       size_t *out_sent);
+/**
+ * @brief Take one datagram, or wait for it.
+ * @param socket Bound UDP socket.
+ * @param buffer Destination; may be NULL only when @p max_len is zero.
+ * @param max_len Size of @p buffer in bytes; the rest of a longer datagram is
+ *        lost.
+ * @param remote Receives the endpoint of the sender; may be NULL.
+ * @param timeout_ms Longest wait; 0 does not wait, HAL_NET_TIMEOUT_FOREVER has
+ *        no limit. A datagram found after the limit stays for the next call.
+ * @param out_received Required byte count. Zero with HAL_OK means an empty
+ *        datagram or, except on the PC and the ESP32, none within the limit.
+ * @return HAL_OK, HAL_EINVAL or another error of the backend. The PC and the
+ *         ESP32 report a passed limit with HAL_ETIMEOUT, for @p timeout_ms 0
+ *         with HAL_EAGAIN, and return HAL_ECANCELED when the network stops.
+ */
 hal_status_t hal_udp_socket_recvfrom_ex(hal_udp_socket_t socket, void *buffer,
                                         size_t max_len,
                                         hal_net_endpoint_t *remote,

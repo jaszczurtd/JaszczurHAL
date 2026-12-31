@@ -30,6 +30,7 @@ struct hal_tcp_socket_impl_t {
   uint8_t rx_payload[MOCK_TCP_PAYLOAD_BUF_SIZE];
   uint16_t rx_len;
   uint16_t rx_pos;
+  uint16_t unread_len;
 
   uint8_t tx_payload[MOCK_TCP_PAYLOAD_BUF_SIZE];
   uint16_t tx_len;
@@ -44,6 +45,7 @@ struct hal_tcp_listener_impl_t {
   hal_net_endpoint_t local_endpoint;
   uint8_t backlog;
   hal_net_endpoint_t pending[HAL_TCP_LISTENER_BACKLOG_MAX];
+  bool pending_ended[HAL_TCP_LISTENER_BACKLOG_MAX];
   uint8_t pending_head;
   uint8_t pending_count;
 };
@@ -469,6 +471,7 @@ void hal_tcp_socket_close(hal_tcp_socket_t socket) {
 
   socket->in_use = false;
   socket->connected = false;
+  socket->unread_len = (uint16_t)(socket->rx_len - socket->rx_pos);
   socket->rx_len = 0u;
   socket->rx_pos = 0u;
   reset_endpoint(&socket->remote_endpoint);
@@ -576,11 +579,11 @@ hal_status_t hal_tcp_listener_accept_ex(hal_tcp_listener_t listener,
 
   const hal_net_endpoint_t pending_remote =
       listener->pending[listener->pending_head];
+  socket->connected = !listener->pending_ended[listener->pending_head];
   listener->pending_head =
       (uint8_t)((listener->pending_head + 1u) % HAL_TCP_LISTENER_BACKLOG_MAX);
   listener->pending_count--;
 
-  socket->connected = true;
   socket->remote_endpoint = pending_remote;
   s_last_accepted_socket = socket;
   if (remote) {
@@ -667,6 +670,10 @@ uint16_t hal_mock_tcp_get_last_tx_len(hal_tcp_socket_t socket) {
   return socket->tx_len;
 }
 
+uint16_t hal_mock_tcp_get_unread_len(hal_tcp_socket_t socket) {
+  return is_pool_socket(socket) ? socket->unread_len : 0u;
+}
+
 bool hal_mock_tcp_get_remote_endpoint(hal_tcp_socket_t socket,
                                       hal_net_endpoint_t *out) {
   if (!is_valid_socket(socket) || !out) {
@@ -676,10 +683,10 @@ bool hal_mock_tcp_get_remote_endpoint(hal_tcp_socket_t socket,
   return socket->remote_endpoint.family != HAL_NET_AF_UNSPEC;
 }
 
-bool hal_mock_tcp_listener_inject_client(hal_tcp_listener_t listener,
-                                         const hal_net_endpoint_t *remote) {
-  if (validate_endpoint(remote, false, "hal_mock_tcp_listener_inject_client",
-                        "remote") != HAL_OK) {
+static bool inject_client(hal_tcp_listener_t listener,
+                          const hal_net_endpoint_t *remote, bool ended,
+                          const char *fn) {
+  if (validate_endpoint(remote, false, fn, "remote") != HAL_OK) {
     return false;
   }
   if (!is_valid_listener(listener) || !listener->listening) {
@@ -693,8 +700,19 @@ bool hal_mock_tcp_listener_inject_client(hal_tcp_listener_t listener,
       (uint8_t)((listener->pending_head + listener->pending_count) %
                 HAL_TCP_LISTENER_BACKLOG_MAX);
   listener->pending[tail] = *remote;
+  listener->pending_ended[tail] = ended;
   listener->pending_count++;
   return true;
+}
+
+bool hal_mock_tcp_listener_inject_client(hal_tcp_listener_t listener,
+                                         const hal_net_endpoint_t *remote) {
+  return inject_client(listener, remote, false, __func__);
+}
+
+bool hal_mock_tcp_listener_inject_ended_client(
+    hal_tcp_listener_t listener, const hal_net_endpoint_t *remote) {
+  return inject_client(listener, remote, true, __func__);
 }
 
 uint16_t hal_mock_tcp_listener_get_local_port(hal_tcp_listener_t listener) {

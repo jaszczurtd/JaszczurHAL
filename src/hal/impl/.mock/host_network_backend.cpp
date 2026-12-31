@@ -9,10 +9,10 @@
 #include "hal/core/hal_mutex_once.h"
 #include "hal/network/jh_net_nonblocking.h"
 #include "hal/network/jh_network_backend.h"
-#include "hal/network/native_sockets/jh_native_socket_platform.h"
 #include "hal/network/native_sockets/jh_native_sockets.h"
 #include "hal/system/hal_sync.h"
 
+#include "jb/socket_host.h"
 #include "jb/thread.h"
 
 #include <stdint.h>
@@ -24,27 +24,6 @@
 
 namespace {
 
-#if defined(JH_NATIVE_SOCKETS_WINSOCK)
-hal_mutex_t s_winsock_mutex;
-bool s_winsock_started = false;
-
-hal_status_t start_winsock(void) {
-  if (jh_hal_mutex_create_once(&s_winsock_mutex) == nullptr) {
-    return HAL_ENOMEM;
-  }
-  hal_mutex_lock(s_winsock_mutex);
-  hal_status_t status = HAL_OK;
-  if (!s_winsock_started) {
-    // Started once for the process lifetime; Windows releases it at exit.
-    WSADATA data = {};
-    status = WSAStartup(MAKEWORD(2, 2), &data) == 0 ? HAL_OK : HAL_EIO;
-    s_winsock_started = status == HAL_OK;
-  }
-  hal_mutex_unlock(s_winsock_mutex);
-  return status;
-}
-#endif
-
 hal_status_t service_initialize(void) {
   const hal_status_t ready = jh_native_sockets_require_ready();
   return ready == HAL_OK ? jh_native_sockets_initialize() : ready;
@@ -55,22 +34,6 @@ hal_status_t service_deinitialize(void) {
 }
 
 hal_status_t service_service(void) { return HAL_OK; }
-
-hal_status_t resolver_resolve(const char *hostname,
-                              hal_net_family_t family_hint,
-                              hal_net_endpoint_t *results, size_t capacity,
-                              size_t *out_count) {
-  const hal_status_t argument_status = jh_native_sockets_resolve_validate(
-      hostname, family_hint, results, capacity, out_count);
-  if (argument_status != HAL_OK) {
-    return argument_status;
-  }
-  const hal_status_t ready = jh_native_sockets_require_ready();
-  return ready == HAL_OK
-             ? jh_native_sockets_resolve_lookup(hostname, family_hint, results,
-                                                capacity, out_count)
-             : ready;
-}
 
 /* Lookups that do not wait. getaddrinfo() returns only with the answer, so a
  * started lookup calls it on a thread of its own and keeps the answer in its
@@ -197,8 +160,8 @@ hal_status_t resolver_resolve_start(const char *hostname,
     return HAL_EINVAL;
   }
   *out_request = nullptr;
-  hal_status_t status = jh_native_sockets_resolve_validate(
-      hostname, family_hint, results, capacity, out_count);
+  hal_status_t status =
+      jb_net_resolve_check(hostname, family_hint, results, capacity, out_count);
   if (status == HAL_OK) {
     status = jh_native_sockets_require_ready();
   }
@@ -255,7 +218,7 @@ const jh_network_service_ops_t s_service_ops = {
 };
 
 const jh_network_resolver_ops_t s_resolver_ops = {
-    resolver_resolve,
+    jh_native_sockets_resolve_lookup,
     resolver_resolve_start,
     resolver_resolve_poll,
     resolver_resolve_cancel,
@@ -264,11 +227,7 @@ const jh_network_resolver_ops_t s_resolver_ops = {
 } // namespace
 
 extern "C" hal_status_t jh_native_sockets_require_ready(void) {
-#if defined(JH_NATIVE_SOCKETS_WINSOCK)
-  return start_winsock();
-#else
-  return HAL_OK;
-#endif
+  return jb_socket_host_hooks.ready(nullptr);
 }
 
 extern "C" const jh_network_backend_descriptor_t *

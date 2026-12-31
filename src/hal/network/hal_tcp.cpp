@@ -337,6 +337,9 @@ bool hal_tcp_socket_is_connected(hal_tcp_socket_t socket) {
 }
 
 void hal_tcp_socket_shutdown(hal_tcp_socket_t socket) {
+  if (socket == nullptr) {
+    return;
+  }
   jh_network_handle_lease_t lease = {};
   const jh_network_tcp_ops_t *ops = tcp_ops();
   if (acquire_socket(socket, &lease) != HAL_OK) {
@@ -349,7 +352,7 @@ void hal_tcp_socket_shutdown(hal_tcp_socket_t socket) {
 }
 
 void hal_tcp_socket_close(hal_tcp_socket_t socket) {
-  if (ensure_pools() != HAL_OK) {
+  if (socket == nullptr || ensure_pools() != HAL_OK) {
     return;
   }
   void *token = nullptr;
@@ -555,7 +558,7 @@ bool hal_tcp_listener_can_accept(hal_tcp_listener_t listener) {
 }
 
 void hal_tcp_listener_close(hal_tcp_listener_t listener) {
-  if (ensure_pools() != HAL_OK) {
+  if (listener == nullptr || ensure_pools() != HAL_OK) {
     return;
   }
   void *token = nullptr;

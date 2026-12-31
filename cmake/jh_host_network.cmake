@@ -22,9 +22,9 @@ function(jh_host_network_sources output)
     src/hal/network/hal_wifi.cpp
     src/hal/network/jh_network_backend.cpp
     src/hal/network/jh_network_handle_pool.cpp
-    src/hal/network/native_sockets/jh_native_sockets.cpp
-    src/hal/network/http/hal_http_server.cpp
-    src/hal/network/http/hal_http_files.cpp
+    src/hal/network/native_sockets/jh_native_sockets.c
+    src/hal/network/http/hal_http_server.c
+    src/hal/network/http/hal_http_files.c
     src/hal/network/websocket/hal_websocket.cpp PARENT_SCOPE)
 endfunction()
 
@@ -36,7 +36,8 @@ endfunction()
 # hal_mock; other peripherals keep the mock target's behaviour.
 #
 # Requires the jb::host target: set JHBASE_HOST ON before jh_add_jhbase() from
-# cmake/jh_jhbase.cmake. Its threads run the hostname lookups that do not wait.
+# cmake/jh_jhbase.cmake. It gives the sockets, the HTTP server and the threads of
+# hostname lookups that do not wait.
 function(jh_add_host_network_library TARGET_NAME)
     if(NOT TARGET jb::host)
         message(FATAL_ERROR

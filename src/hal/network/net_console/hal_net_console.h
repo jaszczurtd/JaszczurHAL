@@ -99,6 +99,19 @@ void hal_net_console_stop(void);
 
 bool hal_net_console_is_running(void);
 
+/**
+ * @brief Service accepts, logins, input and queued output.
+ *
+ * Call regularly from the application loop. The console closes a client that
+ * has not completed its password within
+ * HAL_NET_CONSOLE_AUTH_FIRST_BYTE_TIMEOUT_MS, HAL_NET_CONSOLE_AUTH_TIMEOUT_MS
+ * and HAL_NET_CONSOLE_AUTH_IDLE_TIMEOUT_MS, also when the rest of it waits to
+ * be read; 0 disables each limit.
+ *
+ * A client that has ended its connection before the accept gets no place and
+ * no events. One call accepts at most HAL_NET_CONSOLE_MAX_CLIENTS + 1
+ * connections.
+ */
 void hal_net_console_poll(void);
 
 size_t hal_net_console_client_count(void);

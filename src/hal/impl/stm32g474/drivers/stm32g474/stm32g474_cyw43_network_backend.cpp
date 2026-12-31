@@ -14,7 +14,9 @@
 #include "hal/network/cyw43/jh_cyw43_scan_results.h"
 #include "hal/network/jh_cyw43_scan.h"
 #include "hal/network/jh_net_address_utils.h"
+#include "hal/network/jh_net_wait.h"
 #include "hal/network/jh_network_backend.h"
+#include "hal/network/jh_network_facade.h"
 #include "hal/system/hal_sync.h"
 #include "hal/system/hal_system.h"
 
@@ -49,11 +51,13 @@ bool s_scan_overflow;
 #if defined(HAL_ENABLE_TCP)
 struct tcp_socket_slot_t {
   bool in_use;
+  bool dropped; /* See socket_stack_enter(). */
   jh_lwip_tcp_socket_t socket;
 };
 
 struct tcp_listener_slot_t {
   bool in_use;
+  bool dropped; /* See socket_stack_enter(). */
   jh_lwip_tcp_listener_t listener;
 };
 
@@ -64,6 +68,7 @@ tcp_listener_slot_t s_tcp_listeners[HAL_TCP_LISTENER_MAX_INSTANCES]{};
 #if defined(HAL_ENABLE_UDP)
 struct udp_socket_slot_t {
   bool in_use;
+  bool dropped; /* See socket_stack_enter(). */
   jh_lwip_udp_socket_t socket;
 };
 
@@ -73,11 +78,6 @@ udp_socket_slot_t s_udp_sockets[HAL_UDP_SOCKET_MAX_INSTANCES]{};
 void ensure_mutexes(void) {
   (void)jh_hal_mutex_create_once(&s_pool_mutex);
   (void)jh_hal_mutex_create_once(&s_lifecycle_mutex);
-}
-
-bool deadline_expired(uint32_t started, uint32_t timeout_ms) {
-  return timeout_ms != HAL_NET_TIMEOUT_FOREVER &&
-         hal_millis_deadline_expired(started, timeout_ms);
 }
 
 hal_status_t service_initialize(void);
@@ -106,6 +106,73 @@ hal_status_t stack_enter(bool require_ipv4) {
 }
 
 void stack_leave(void) { (void)jh_cyw43_radio_leave(); }
+
+/* The caller holds s_pool_mutex and has entered the stack. */
+void close_dropped_sockets(void) {
+#if defined(HAL_ENABLE_TCP)
+  for (auto &slot : s_tcp_sockets) {
+    if (slot.dropped) {
+      jh_lwip_tcp_socket_close(&slot.socket);
+      slot.dropped = false;
+    }
+  }
+  for (auto &slot : s_tcp_listeners) {
+    if (slot.dropped) {
+      jh_lwip_tcp_listener_close(&slot.listener);
+      slot.dropped = false;
+    }
+  }
+#endif
+#if defined(HAL_ENABLE_UDP)
+  for (auto &slot : s_udp_sockets) {
+    if (slot.dropped) {
+      jh_lwip_udp_socket_close(&slot.socket);
+      slot.dropped = false;
+    }
+  }
+#endif
+}
+
+/* As close_dropped_sockets(), for every socket. */
+void close_all_sockets(void) {
+#if defined(HAL_ENABLE_TCP)
+  for (auto &slot : s_tcp_sockets) {
+    slot.dropped = true;
+    slot.in_use = false;
+  }
+  for (auto &slot : s_tcp_listeners) {
+    slot.dropped = true;
+    slot.in_use = false;
+  }
+#endif
+#if defined(HAL_ENABLE_UDP)
+  for (auto &slot : s_udp_sockets) {
+    slot.dropped = true;
+    slot.in_use = false;
+  }
+#endif
+  close_dropped_sockets();
+}
+
+#if defined(HAL_ENABLE_TCP) || defined(HAL_ENABLE_UDP)
+/* Enter the stack for a call that holds s_pool_mutex. A call that ends a
+ * connection, a listener or a UDP socket marks it as dropped, because it may
+ * fail to enter. Each entry closes the dropped ones first, so none of them acts
+ * through a slot that is used again. */
+hal_status_t socket_stack_enter(bool require_ipv4) {
+  const hal_status_t status = stack_enter(require_ipv4);
+  if (status == HAL_OK) {
+    close_dropped_sockets();
+  }
+  return status;
+}
+
+void close_dropped(void) {
+  if (socket_stack_enter(false) == HAL_OK) {
+    stack_leave();
+  }
+}
+#endif
 
 void endpoint_from_ipv4(uint32_t address, uint16_t port,
                         hal_net_endpoint_t *out) {
@@ -159,38 +226,18 @@ hal_status_t service_initialize(void) {
   return HAL_OK;
 }
 
-#if defined(HAL_ENABLE_TCP)
-void close_all_tcp_tokens(void);
-extern "C" void jh_network_facade_tcp_reset_all(void);
-#endif
-#if defined(HAL_ENABLE_UDP)
-void close_all_udp_tokens(void);
-extern "C" void jh_network_facade_udp_reset_all(void);
-#endif
-
-hal_status_t service_deinitialize(void) {
-  ensure_mutexes();
-  hal_mutex_lock(s_lifecycle_mutex);
-  if (!s_initialized) {
-    hal_mutex_unlock(s_lifecycle_mutex);
-    return HAL_OK;
-  }
-#if defined(HAL_ENABLE_TCP)
-  jh_network_facade_tcp_reset_all();
-  close_all_tcp_tokens();
-#endif
-#if defined(HAL_ENABLE_UDP)
-  jh_network_facade_udp_reset_all();
-  close_all_udp_tokens();
-#endif
+/* Nothing runs the stack afterwards, so the sockets end here or the call fails
+ * and can be repeated. */
+hal_status_t stop_radio(void) {
   hal_status_t status = stack_enter(false);
-  if (status == HAL_OK) {
-    if (cyw43_wifi_link_status(&cyw43_state, CYW43_ITF_STA) !=
-        CYW43_LINK_DOWN) {
-      status = jh_cyw43_lwip_leave();
-    }
-    stack_leave();
+  if (status != HAL_OK) {
+    return status;
   }
+  close_all_sockets();
+  if (cyw43_wifi_link_status(&cyw43_state, CYW43_ITF_STA) != CYW43_LINK_DOWN) {
+    status = jh_cyw43_lwip_leave();
+  }
+  stack_leave();
   if (status == HAL_OK) {
     status = jh_cyw43_radio_release(JH_CYW43_RADIO_CLIENT_WIFI);
   }
@@ -199,7 +246,21 @@ hal_status_t service_deinitialize(void) {
     s_scan_count = 0u;
     s_scan_overflow = false;
   }
+  return status;
+}
+
+/* A socket call holds s_pool_mutex when it turns the radio on, so
+ * s_lifecycle_mutex comes second here, too. */
+hal_status_t service_deinitialize(void) {
+  if (!s_initialized) {
+    return HAL_OK;
+  }
+  jh_network_facade_reset_handles();
+  hal_mutex_lock(s_pool_mutex);
+  hal_mutex_lock(s_lifecycle_mutex);
+  const hal_status_t status = s_initialized ? stop_radio() : HAL_OK;
   hal_mutex_unlock(s_lifecycle_mutex);
+  hal_mutex_unlock(s_pool_mutex);
   return status;
 }
 
@@ -445,7 +506,7 @@ hal_status_t wifi_scan(uint32_t timeout_ms, int *out_count) {
   const uint32_t started = hal_millis();
   while (status == HAL_OK && cyw43_wifi_scan_active(&cyw43_state)) {
     status = jh_cyw43_lwip_service();
-    if (status == HAL_OK && deadline_expired(started, timeout_ms)) {
+    if (status == HAL_OK && jh_net_wait_is_over(started, timeout_ms)) {
       status = HAL_ETIMEOUT;
     }
     if (status == HAL_OK) {
@@ -525,7 +586,6 @@ bool valid_tcp_listener(void *token) {
 tcp_socket_slot_t *allocate_tcp_socket(void) {
   for (auto &slot : s_tcp_sockets) {
     if (!slot.in_use) {
-      jh_lwip_tcp_socket_init(&slot.socket);
       slot.in_use = true;
       return &slot;
     }
@@ -558,52 +618,42 @@ hal_status_t start_attempt(void *token, const hal_net_endpoint_t *remote,
     return HAL_EINVAL;
   }
   auto *slot = static_cast<tcp_socket_slot_t *>(token);
-  hal_status_t status = stack_enter(true);
+  slot->dropped = true;
+  hal_status_t status = socket_stack_enter(true);
   if (status == HAL_OK) {
-    jh_lwip_tcp_socket_close(&slot->socket);
     status = jh_lwip_tcp_socket_connect(&slot->socket, &address, remote->port);
     *out_attempt = slot->socket.attempt;
     stack_leave();
+  } else {
+    jh_lwip_tcp_socket_new_attempt(&slot->socket);
   }
   hal_mutex_unlock(s_pool_mutex);
   /* lwIP accepted the request; the SYN is on its way. */
   return status == HAL_OK ? HAL_EAGAIN : status;
 }
 
-// @p attempt as for jh_lwip_tcp_socket_attempt_status().
-hal_status_t poll_attempt(void *token, uint32_t attempt) {
+// Parameters as for jh_lwip_tcp_socket_connect_step().
+hal_status_t step_attempt(void *token, uint32_t attempt, uint32_t started,
+                          uint32_t timeout_ms) {
   hal_mutex_lock(s_pool_mutex);
-  const bool valid = valid_tcp_socket(token);
-  hal_mutex_unlock(s_pool_mutex);
-  if (!valid) {
+  if (!valid_tcp_socket(token)) {
+    hal_mutex_unlock(s_pool_mutex);
     return HAL_EINVAL;
   }
-  /* The stack runs before the state is read, so an answer it takes in now is
-   * the result of this poll and not of the next one, which a caller at its
-   * time limit never makes. */
-  hal_status_t status = service_once();
-  if (status != HAL_OK) {
-    return status;
-  }
-  hal_mutex_lock(s_pool_mutex);
-  status = valid_tcp_socket(token) ? stack_enter(false) : HAL_EINVAL;
+  auto *slot = static_cast<tcp_socket_slot_t *>(token);
+  /* Entering runs the stack, so an answer it takes in now is the result of
+   * this step and not of the next one, which a caller at its limit never
+   * makes. */
+  hal_status_t status = socket_stack_enter(false);
   if (status == HAL_OK) {
-    status = jh_lwip_tcp_socket_attempt_status(
-        &static_cast<tcp_socket_slot_t *>(token)->socket, attempt);
+    status = jh_lwip_tcp_socket_connect_step(&slot->socket, attempt, started,
+                                             timeout_ms);
     stack_leave();
+  } else if (attempt == 0u || attempt == slot->socket.attempt) {
+    slot->dropped = true;
   }
   hal_mutex_unlock(s_pool_mutex);
   return status;
-}
-
-void end_attempt(void *token, uint32_t attempt) {
-  hal_mutex_lock(s_pool_mutex);
-  if (valid_tcp_socket(token) && stack_enter(false) == HAL_OK) {
-    jh_lwip_tcp_socket_end_attempt(
-        &static_cast<tcp_socket_slot_t *>(token)->socket, attempt);
-    stack_leave();
-  }
-  hal_mutex_unlock(s_pool_mutex);
 }
 
 hal_status_t tcp_socket_connect_start(void *token,
@@ -613,20 +663,17 @@ hal_status_t tcp_socket_connect_start(void *token,
 }
 
 hal_status_t tcp_socket_connect_poll(void *token) {
-  return poll_attempt(token, 0u);
+  return step_attempt(token, 0u, 0u, HAL_NET_TIMEOUT_FOREVER);
 }
 
 hal_status_t tcp_socket_connect(void *token, const hal_net_endpoint_t *remote,
                                 uint32_t timeout_ms) {
+  const uint32_t started = hal_millis();
   uint32_t attempt = 0u;
   hal_status_t status = start_attempt(token, remote, &attempt);
-  const uint32_t started = hal_millis();
   while (status == HAL_EAGAIN) {
-    status = jh_lwip_tcp_within_limit(poll_attempt(token, attempt), started,
-                                      timeout_ms);
-    if (status == HAL_ETIMEOUT) {
-      end_attempt(token, attempt);
-    } else if (status == HAL_EAGAIN) {
+    status = step_attempt(token, attempt, started, timeout_ms);
+    if (status == HAL_EAGAIN) {
       hal_idle();
       hal_delay_ms(1u);
     }
@@ -648,7 +695,7 @@ hal_status_t tcp_socket_send(void *token, const void *data, size_t length,
     return HAL_EINVAL;
   }
   auto *slot = static_cast<tcp_socket_slot_t *>(token);
-  hal_status_t status = stack_enter(true);
+  hal_status_t status = socket_stack_enter(true);
   if (status == HAL_OK) {
     status = jh_lwip_tcp_socket_send(&slot->socket, data, length, out_sent);
     stack_leave();
@@ -674,17 +721,18 @@ hal_status_t tcp_socket_recv(void *token, void *buffer, size_t max_length,
       return HAL_EINVAL;
     }
     auto *slot = static_cast<tcp_socket_slot_t *>(token);
-    hal_status_t status = stack_enter(false);
+    hal_status_t status = socket_stack_enter(false);
     if (status == HAL_OK) {
-      status = jh_lwip_tcp_socket_receive_step(&slot->socket, &attempt, buffer,
-                                               max_length, out_received);
+      status = jh_lwip_tcp_socket_receive_step(&slot->socket, &attempt, started,
+                                               timeout_ms, buffer, max_length,
+                                               out_received);
       stack_leave();
     }
     hal_mutex_unlock(s_pool_mutex);
     if (status != HAL_EAGAIN) {
       return status;
     }
-    if (timeout_ms == 0u || deadline_expired(started, timeout_ms)) {
+    if (jh_net_wait_is_over(started, timeout_ms)) {
       return HAL_OK;
     }
     status = service_once();
@@ -696,47 +744,40 @@ hal_status_t tcp_socket_recv(void *token, void *buffer, size_t max_length,
   }
 }
 
-bool tcp_socket_can_recv(void *token) {
+bool ask_tcp_socket(void *token, bool require_ipv4,
+                    bool (*question)(const jh_lwip_tcp_socket_t *socket)) {
   hal_mutex_lock(s_pool_mutex);
-  bool ready = false;
-  if (valid_tcp_socket(token) && stack_enter(false) == HAL_OK) {
-    ready = jh_lwip_tcp_socket_available(
-                &static_cast<tcp_socket_slot_t *>(token)->socket) > 0u;
+  auto *slot = static_cast<tcp_socket_slot_t *>(token);
+  bool answer = false;
+  if (valid_tcp_socket(token) && socket_stack_enter(require_ipv4) == HAL_OK) {
+    answer = question(&slot->socket);
     stack_leave();
   }
   hal_mutex_unlock(s_pool_mutex);
-  return ready;
+  return answer;
+}
+
+bool has_received_data(const jh_lwip_tcp_socket_t *socket) {
+  return jh_lwip_tcp_socket_available(socket) > 0u;
+}
+
+bool tcp_socket_can_recv(void *token) {
+  return ask_tcp_socket(token, false, has_received_data);
 }
 
 bool tcp_socket_can_send(void *token) {
-  hal_mutex_lock(s_pool_mutex);
-  bool ready = false;
-  if (valid_tcp_socket(token) && stack_enter(true) == HAL_OK) {
-    ready = jh_lwip_tcp_socket_can_send(
-        &static_cast<tcp_socket_slot_t *>(token)->socket);
-    stack_leave();
-  }
-  hal_mutex_unlock(s_pool_mutex);
-  return ready;
+  return ask_tcp_socket(token, true, jh_lwip_tcp_socket_can_send);
 }
 
 bool tcp_socket_is_connected(void *token) {
-  hal_mutex_lock(s_pool_mutex);
-  bool connected = false;
-  if (valid_tcp_socket(token) && stack_enter(false) == HAL_OK) {
-    connected = jh_lwip_tcp_socket_is_connected(
-        &static_cast<tcp_socket_slot_t *>(token)->socket);
-    stack_leave();
-  }
-  hal_mutex_unlock(s_pool_mutex);
-  return connected;
+  return ask_tcp_socket(token, false, jh_lwip_tcp_socket_is_connected);
 }
 
 void tcp_socket_shutdown(void *token) {
   hal_mutex_lock(s_pool_mutex);
-  if (valid_tcp_socket(token) && stack_enter(false) == HAL_OK) {
-    jh_lwip_tcp_socket_close(&static_cast<tcp_socket_slot_t *>(token)->socket);
-    stack_leave();
+  if (valid_tcp_socket(token)) {
+    static_cast<tcp_socket_slot_t *>(token)->dropped = true;
+    close_dropped();
   }
   hal_mutex_unlock(s_pool_mutex);
 }
@@ -745,11 +786,8 @@ void tcp_socket_close(void *token) {
   hal_mutex_lock(s_pool_mutex);
   if (valid_tcp_socket(token)) {
     auto *slot = static_cast<tcp_socket_slot_t *>(token);
-    if (stack_enter(false) == HAL_OK) {
-      jh_lwip_tcp_socket_close(&slot->socket);
-      stack_leave();
-    }
-    jh_lwip_tcp_socket_init(&slot->socket);
+    slot->dropped = true;
+    close_dropped();
     slot->in_use = false;
   }
   hal_mutex_unlock(s_pool_mutex);
@@ -763,7 +801,6 @@ hal_status_t tcp_listener_open(void **out_listener) {
   hal_mutex_lock(s_pool_mutex);
   for (auto &slot : s_tcp_listeners) {
     if (!slot.in_use) {
-      jh_lwip_tcp_listener_init(&slot.listener);
       slot.in_use = true;
       *out_listener = &slot;
       break;
@@ -784,7 +821,7 @@ hal_status_t tcp_listener_bind(void *token, const hal_net_endpoint_t *local) {
     hal_mutex_unlock(s_pool_mutex);
     return HAL_EINVAL;
   }
-  hal_status_t status = stack_enter(true);
+  hal_status_t status = socket_stack_enter(true);
   if (status == HAL_OK) {
     status = jh_lwip_tcp_listener_bind(
         &static_cast<tcp_listener_slot_t *>(token)->listener, &address,
@@ -804,7 +841,7 @@ hal_status_t tcp_listener_listen(void *token, uint8_t backlog) {
     hal_mutex_unlock(s_pool_mutex);
     return HAL_EINVAL;
   }
-  hal_status_t status = stack_enter(true);
+  hal_status_t status = socket_stack_enter(true);
   if (status == HAL_OK) {
     status = jh_lwip_tcp_listener_listen(
         &static_cast<tcp_listener_slot_t *>(token)->listener, backlog);
@@ -827,13 +864,14 @@ hal_status_t tcp_listener_accept(void *token, hal_net_endpoint_t *remote,
       hal_mutex_unlock(s_pool_mutex);
       return HAL_EINVAL;
     }
-    hal_status_t status = stack_enter(true);
+    hal_status_t status = socket_stack_enter(true);
     tcp_socket_slot_t *socket = nullptr;
     ip4_addr_t remote_address{};
     uint16_t remote_port = 0u;
     if (status == HAL_OK) {
       auto *listener = static_cast<tcp_listener_slot_t *>(token);
-      if (!jh_lwip_tcp_listener_can_accept(&listener->listener)) {
+      if (jh_net_wait_is_late(started, timeout_ms) ||
+          !jh_lwip_tcp_listener_can_accept(&listener->listener)) {
         status = HAL_EAGAIN;
       } else {
         socket = allocate_tcp_socket();
@@ -859,7 +897,7 @@ hal_status_t tcp_listener_accept(void *token, hal_net_endpoint_t *remote,
     if (status != HAL_EAGAIN) {
       return status;
     }
-    if (timeout_ms == 0u || deadline_expired(started, timeout_ms)) {
+    if (jh_net_wait_is_over(started, timeout_ms)) {
       return HAL_EAGAIN;
     }
     status = service_once();
@@ -874,7 +912,7 @@ hal_status_t tcp_listener_accept(void *token, hal_net_endpoint_t *remote,
 bool tcp_listener_can_accept(void *token) {
   hal_mutex_lock(s_pool_mutex);
   bool ready = false;
-  if (valid_tcp_listener(token) && stack_enter(true) == HAL_OK) {
+  if (valid_tcp_listener(token) && socket_stack_enter(true) == HAL_OK) {
     ready = jh_lwip_tcp_listener_can_accept(
         &static_cast<tcp_listener_slot_t *>(token)->listener);
     stack_leave();
@@ -887,32 +925,9 @@ void tcp_listener_close(void *token) {
   hal_mutex_lock(s_pool_mutex);
   if (valid_tcp_listener(token)) {
     auto *slot = static_cast<tcp_listener_slot_t *>(token);
-    if (stack_enter(false) == HAL_OK) {
-      jh_lwip_tcp_listener_close(&slot->listener);
-      stack_leave();
-    }
-    jh_lwip_tcp_listener_init(&slot->listener);
+    slot->dropped = true;
+    close_dropped();
     slot->in_use = false;
-  }
-  hal_mutex_unlock(s_pool_mutex);
-}
-
-void close_all_tcp_tokens(void) {
-  hal_mutex_lock(s_pool_mutex);
-  if (stack_enter(false) == HAL_OK) {
-    for (auto &slot : s_tcp_sockets) {
-      if (slot.in_use) {
-        jh_lwip_tcp_socket_close(&slot.socket);
-        slot.in_use = false;
-      }
-    }
-    for (auto &slot : s_tcp_listeners) {
-      if (slot.in_use) {
-        jh_lwip_tcp_listener_close(&slot.listener);
-        slot.in_use = false;
-      }
-    }
-    stack_leave();
   }
   hal_mutex_unlock(s_pool_mutex);
 }
@@ -946,7 +961,6 @@ hal_status_t udp_socket_open(void **out_socket) {
   hal_mutex_lock(s_pool_mutex);
   for (auto &slot : s_udp_sockets) {
     if (!slot.in_use) {
-      jh_lwip_udp_socket_init(&slot.socket);
       slot.in_use = true;
       *out_socket = &slot;
       break;
@@ -966,7 +980,7 @@ hal_status_t udp_socket_bind(void *token, const hal_net_endpoint_t *local) {
     hal_mutex_unlock(s_pool_mutex);
     return HAL_EINVAL;
   }
-  hal_status_t status = stack_enter(true);
+  hal_status_t status = socket_stack_enter(true);
   if (status == HAL_OK) {
     status = jh_lwip_udp_socket_bind(
         &static_cast<udp_socket_slot_t *>(token)->socket, local->port);
@@ -993,7 +1007,7 @@ hal_status_t udp_socket_sendto(void *token, const void *data, size_t length,
     hal_mutex_unlock(s_pool_mutex);
     return HAL_EINVAL;
   }
-  hal_status_t status = stack_enter(true);
+  hal_status_t status = socket_stack_enter(true);
   if (status == HAL_OK) {
     status = jh_lwip_udp_socket_sendto(
         &static_cast<udp_socket_slot_t *>(token)->socket, data, length,
@@ -1021,10 +1035,11 @@ hal_status_t udp_socket_recvfrom(void *token, void *buffer, size_t max_length,
       return HAL_EINVAL;
     }
     auto *slot = static_cast<udp_socket_slot_t *>(token);
-    hal_status_t status = stack_enter(false);
+    hal_status_t status = socket_stack_enter(false);
     if (status == HAL_OK) {
-      const int packet_size = jh_lwip_udp_socket_parse(&slot->socket);
-      if (packet_size > 0 || jh_lwip_udp_socket_has_packet(&slot->socket)) {
+      if (!jh_net_wait_is_late(started, timeout_ms) &&
+          (jh_lwip_udp_socket_parse(&slot->socket) > 0 ||
+           jh_lwip_udp_socket_has_packet(&slot->socket))) {
         ip4_addr_t remote_address{};
         uint16_t remote_port = 0u;
         const bool has_remote = jh_lwip_udp_socket_get_last_remote(
@@ -1044,7 +1059,7 @@ hal_status_t udp_socket_recvfrom(void *token, void *buffer, size_t max_length,
     if (status != HAL_OK) {
       return status;
     }
-    if (timeout_ms == 0u || deadline_expired(started, timeout_ms)) {
+    if (jh_net_wait_is_over(started, timeout_ms)) {
       return HAL_OK;
     }
     status = service_once();
@@ -1059,7 +1074,7 @@ hal_status_t udp_socket_recvfrom(void *token, void *buffer, size_t max_length,
 bool udp_socket_can_recv(void *token) {
   hal_mutex_lock(s_pool_mutex);
   bool ready = false;
-  if (valid_udp_socket(token) && stack_enter(false) == HAL_OK) {
+  if (valid_udp_socket(token) && socket_stack_enter(false) == HAL_OK) {
     ready = jh_lwip_udp_socket_has_packet(
         &static_cast<udp_socket_slot_t *>(token)->socket);
     stack_leave();
@@ -1071,7 +1086,7 @@ bool udp_socket_can_recv(void *token) {
 bool udp_socket_can_send(void *token) {
   hal_mutex_lock(s_pool_mutex);
   bool ready = false;
-  if (valid_udp_socket(token) && stack_enter(true) == HAL_OK) {
+  if (valid_udp_socket(token) && socket_stack_enter(true) == HAL_OK) {
     ready = jh_lwip_udp_socket_can_send(
         &static_cast<udp_socket_slot_t *>(token)->socket);
     stack_leave();
@@ -1084,26 +1099,9 @@ void udp_socket_close(void *token) {
   hal_mutex_lock(s_pool_mutex);
   if (valid_udp_socket(token)) {
     auto *slot = static_cast<udp_socket_slot_t *>(token);
-    if (stack_enter(false) == HAL_OK) {
-      jh_lwip_udp_socket_close(&slot->socket);
-      stack_leave();
-    }
-    jh_lwip_udp_socket_init(&slot->socket);
+    slot->dropped = true;
+    close_dropped();
     slot->in_use = false;
-  }
-  hal_mutex_unlock(s_pool_mutex);
-}
-
-void close_all_udp_tokens(void) {
-  hal_mutex_lock(s_pool_mutex);
-  if (stack_enter(false) == HAL_OK) {
-    for (auto &slot : s_udp_sockets) {
-      if (slot.in_use) {
-        jh_lwip_udp_socket_close(&slot.socket);
-        slot.in_use = false;
-      }
-    }
-    stack_leave();
   }
   hal_mutex_unlock(s_pool_mutex);
 }

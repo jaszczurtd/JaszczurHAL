@@ -14,7 +14,6 @@
 #include "hal/impl/esp32/jh_esp32_nvs_runtime.h"
 #include "hal/network/hal_wifi.h"
 #include "hal/network/jh_network_backend.h"
-#include "hal/network/native_sockets/jh_native_sockets.h"
 #include "hal/system/hal_system.h"
 #include "hal/system/jh_board_runtime.h"
 
@@ -30,9 +29,9 @@ hal_status_t jh_board_runtime_set_inactive(hal_board_capabilities_t) {
 hal_status_t jh_board_runtime_set_failed(hal_board_capabilities_t) {
   return HAL_OK;
 }
-hal_status_t jh_native_sockets_resolve_validate(const char *, hal_net_family_t,
-                                                const hal_net_endpoint_t *,
-                                                size_t, size_t *out_count) {
+hal_status_t jb_net_resolve_check(const char *, hal_net_family_t,
+                                  const hal_net_endpoint_t *, size_t,
+                                  size_t *out_count) {
   *out_count = 0u;
   return HAL_OK;
 }
@@ -125,6 +124,25 @@ void test_deinitialize_is_refused_while_a_lookup_waits_for_lwip(void) {
   TEST_ASSERT_EQUAL_INT(HAL_EBUSY, status);
   TEST_ASSERT_EQUAL_INT(HAL_EAGAIN, lookup.wait("the lookup"));
   resolver()->resolve_cancel(request);
+  TEST_ASSERT_EQUAL_INT(HAL_OK, service()->deinitialize());
+}
+
+/* The address goes while the lookup waits for lwIP. */
+void test_lookup_does_not_start_without_an_address(void) {
+  fake_core_lock();
+  void *request = nullptr;
+  Task lookup([&request] {
+    hal_net_endpoint_t endpoint;
+    size_t count = 0u;
+    return resolver()->resolve_start("example.test", HAL_NET_AF_INET, &endpoint,
+                                     1u, &count, &request);
+  });
+  wait_for_waiter(g_fake_core_waiters);
+  fake_event(IP_EVENT, IP_EVENT_STA_LOST_IP, nullptr);
+  fake_core_unlock();
+  TEST_ASSERT_EQUAL_INT(HAL_ESTATE, lookup.wait("the lookup"));
+  TEST_ASSERT_NULL(request);
+  TEST_ASSERT_EQUAL_size_t(0u, lwip_dns_client_pending_count());
   TEST_ASSERT_EQUAL_INT(HAL_OK, service()->deinitialize());
 }
 
@@ -244,6 +262,7 @@ void test_lookup_in_steps_does_not_wait_for_a_scan(void) {
 int main(void) {
   UNITY_BEGIN();
   RUN_TEST(test_deinitialize_is_refused_while_a_lookup_waits_for_lwip);
+  RUN_TEST(test_lookup_does_not_start_without_an_address);
 #if LWIP_TCPIP_CORE_LOCKING
   RUN_TEST(test_stack_user_does_not_wait_for_a_task_that_waits_for_lwip);
   RUN_TEST(test_stack_user_does_not_wait_for_a_ping);

@@ -4,7 +4,6 @@
 
 #include "hal/core/hal_status.h"
 #include "hal/network/hal_net.h"
-#include "hal/system/hal_system.h"
 #include <lwip/ip4_addr.h>
 #include <lwip/pbuf.h>
 #include <lwip/tcp.h>
@@ -46,7 +45,7 @@ typedef struct {
   size_t receive_length;
   jh_lwip_tcp_state_t state;
   err_t last_error;
-  uint32_t attempt; /**< Number of the last connect or accept; 0 when closed. */
+  uint32_t attempt; /**< Number of the last connect or accept; 0 before it. */
 } jh_lwip_tcp_socket_t;
 
 typedef struct {
@@ -73,42 +72,53 @@ hal_status_t
 jh_lwip_tcp_socket_connection_status(const jh_lwip_tcp_socket_t *socket);
 
 /**
+ * @brief Number a connect that ends the connection of the socket but cannot
+ *        reach the stack, so that calls that wait for that connection learn
+ *        about it. jh_lwip_tcp_socket_connect() numbers its own attempt.
+ */
+void jh_lwip_tcp_socket_new_attempt(jh_lwip_tcp_socket_t *socket);
+
+/**
  * @brief Report the connection status of one attempt.
  * @param attempt Value of @c socket->attempt after the connect, or 0 for
  *                whatever the socket holds.
- * @return HAL_ECANCELED once a close or another connect has replaced the
- *         attempt, HAL_OK also when the peer has already ended the connection
- *         it made, otherwise as jh_lwip_tcp_socket_connection_status().
+ * @return HAL_ECANCELED once a close or another connect has ended the attempt,
+ *         HAL_OK also when the peer has already ended the connection it made,
+ *         otherwise as jh_lwip_tcp_socket_connection_status().
  */
 hal_status_t
 jh_lwip_tcp_socket_attempt_status(const jh_lwip_tcp_socket_t *socket,
                                   uint32_t attempt);
 
 /**
- * @brief What a call that waits for an attempt makes of a poll.
- * @param polled Result of the poll.
- * @param started hal_millis() at the start of the attempt.
- * @param timeout_ms Limit of the call or HAL_NET_TIMEOUT_FOREVER.
- * @return HAL_ETIMEOUT when the poll finds the attempt in progress or connected
- *         after the limit; the caller then ends the attempt. Otherwise
- *         @p polled.
+ * @brief Take one step of a connect that waits for its attempt.
+ * @param attempt As for jh_lwip_tcp_socket_attempt_status().
+ * @param started hal_millis() before the connect.
+ * @param timeout_ms Limit of the connect or HAL_NET_TIMEOUT_FOREVER. With 0 the
+ *                   connect looks once.
+ * @return HAL_ETIMEOUT when the attempt is still in progress at the limit or is
+ *         found connected after it; the step has closed the socket then.
+ *         Otherwise as jh_lwip_tcp_socket_attempt_status().
  */
-static inline hal_status_t jh_lwip_tcp_within_limit(hal_status_t polled,
-                                                    uint32_t started,
-                                                    uint32_t timeout_ms) {
-  const bool open = polled == HAL_EAGAIN || polled == HAL_OK;
-  return open && timeout_ms != HAL_NET_TIMEOUT_FOREVER &&
-                 hal_millis_deadline_expired(started, timeout_ms)
-             ? HAL_ETIMEOUT
-             : polled;
-}
+hal_status_t jh_lwip_tcp_socket_connect_step(jh_lwip_tcp_socket_t *socket,
+                                             uint32_t attempt, uint32_t started,
+                                             uint32_t timeout_ms);
 
-/** @brief Close @p socket unless it holds another attempt than @p attempt. */
-void jh_lwip_tcp_socket_end_attempt(jh_lwip_tcp_socket_t *socket,
-                                    uint32_t attempt);
+/**
+ * @brief Give bytes to the connection without waiting, also when the peer has
+ *        ended its own side.
+ * @return HAL_OK, HAL_EAGAIN without room for them, HAL_ESTATE without
+ *         a connection or after a lost one, or another error of lwIP.
+ */
 hal_status_t jh_lwip_tcp_socket_send(jh_lwip_tcp_socket_t *socket,
                                      const void *data, size_t length,
                                      size_t *out_sent);
+
+/**
+ * @brief Take received bytes without waiting.
+ * @return HAL_OK with zero bytes when none are left. After a lost connection
+ *         HAL_EIO instead, once the bytes received before it have been taken.
+ */
 hal_status_t jh_lwip_tcp_socket_receive(jh_lwip_tcp_socket_t *socket,
                                         void *buffer, size_t max_length,
                                         size_t *out_received);
@@ -117,14 +127,18 @@ hal_status_t jh_lwip_tcp_socket_receive(jh_lwip_tcp_socket_t *socket,
  * @brief Take one step of a receive that waits for data.
  * @param attempt Zero before the first step, which stores the connection the
  *                receive belongs to.
- * @return HAL_EAGAIN while the open connection has no data, HAL_OK with data or
- *         with zero bytes at its end, HAL_ECANCELED once another connection has
- *         replaced it, or the error of jh_lwip_tcp_socket_receive().
+ * @param started hal_millis() at the start of the receive.
+ * @param timeout_ms Limit of the receive or HAL_NET_TIMEOUT_FOREVER. With 0 the
+ *                   receive looks once.
+ * @return HAL_EAGAIN while the open connection has no data and in every step
+ *         after the limit, HAL_OK with data or with zero bytes at its end or
+ *         after a close, HAL_ECANCELED once another connect or accept has ended
+ *         it, also one that failed, or the error of
+ *         jh_lwip_tcp_socket_receive().
  */
-hal_status_t jh_lwip_tcp_socket_receive_step(jh_lwip_tcp_socket_t *socket,
-                                             uint32_t *attempt, void *buffer,
-                                             size_t max_length,
-                                             size_t *out_received);
+hal_status_t jh_lwip_tcp_socket_receive_step(
+    jh_lwip_tcp_socket_t *socket, uint32_t *attempt, uint32_t started,
+    uint32_t timeout_ms, void *buffer, size_t max_length, size_t *out_received);
 size_t jh_lwip_tcp_socket_available(const jh_lwip_tcp_socket_t *socket);
 bool jh_lwip_tcp_socket_is_connected(const jh_lwip_tcp_socket_t *socket);
 bool jh_lwip_tcp_socket_can_send(const jh_lwip_tcp_socket_t *socket);

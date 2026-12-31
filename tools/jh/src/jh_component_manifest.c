@@ -7,7 +7,7 @@
 #include "jh_component_archive.h"
 #include "jh_esp_internal.h"
 #include "jh_json_digest.h"
-#include "jh_process_support.h"
+#include <jb/file.h>
 #include <jb/filesystem.h>
 #include <jb/sha256.h>
 #include <stdlib.h>
@@ -41,19 +41,7 @@ static hal_status_t open_archive_file(const char *path, uint64_t limit,
     return status;
   if (info.kind != JB_FS_REGULAR)
     return HAL_ETYPE;
-  if (info.size > limit)
-    return HAL_EOVERFLOW;
-#ifdef _WIN32
-  wchar_t *wide = NULL;
-  status = jh_win_wide_path(path, &wide);
-  if (status != HAL_OK)
-    return status;
-  (void)_wfopen_s(input, wide, L"rb");
-  free(wide);
-#else
-  *input = fopen(path, "rb");
-#endif
-  return *input ? HAL_OK : HAL_EIO;
+  return info.size > limit ? HAL_EOVERFLOW : jb_fs_open(path, false, input);
 }
 
 static hal_status_t read_blocks(FILE *input, jb_file_writer_t *writer,

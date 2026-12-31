@@ -84,8 +84,7 @@ static void install_callbacks(void) {
                         hal_websocket_server_set_callbacks(&callbacks, NULL));
 }
 
-static hal_tcp_socket_t accept_client(uint16_t port, const char *path,
-                                      const char *key) {
+static hal_tcp_socket_t connect_client(uint16_t port, const char *path) {
   TEST_ASSERT_EQUAL_INT(HAL_OK, hal_websocket_server_start(port, path));
   hal_tcp_listener_t listener = hal_mock_tcp_listener_find_by_port(port);
   TEST_ASSERT_NOT_NULL(listener);
@@ -96,7 +95,11 @@ static hal_tcp_socket_t accept_client(uint16_t port, const char *path,
 
   hal_tcp_socket_t socket = hal_mock_tcp_get_last_accepted_socket();
   TEST_ASSERT_NOT_NULL(socket);
+  return socket;
+}
 
+static void send_handshake(hal_tcp_socket_t socket, const char *path,
+                           const char *key) {
   char request[256];
   int written = snprintf(request, sizeof(request),
                          "GET %s HTTP/1.1\r\n"
@@ -112,6 +115,12 @@ static hal_tcp_socket_t accept_client(uint16_t port, const char *path,
   hal_mock_tcp_inject_rx(socket, (const uint8_t *)request,
                          (uint16_t)strlen(request));
   hal_websocket_server_poll();
+}
+
+static hal_tcp_socket_t accept_client(uint16_t port, const char *path,
+                                      const char *key) {
+  hal_tcp_socket_t socket = connect_client(port, path);
+  send_handshake(socket, path, key);
   return socket;
 }
 
@@ -378,6 +387,91 @@ void test_incomplete_handshakes_time_out_and_release_slots(void) {
   TEST_ASSERT_EQUAL_UINT(1u, s_connected_count);
 }
 
+static void check_handshake_or_408(hal_tcp_socket_t socket, bool late) {
+  assert_tx_contains(socket, late ? "HTTP/1.1 408 Request Timeout\r\n"
+                                  : "HTTP/1.1 101 Switching Protocols\r\n");
+  TEST_ASSERT_EQUAL_INT(!late, hal_tcp_socket_is_connected(socket));
+  TEST_ASSERT_EQUAL_UINT(0u, hal_mock_tcp_get_unread_len(socket));
+  TEST_ASSERT_EQUAL_UINT(late ? 0u : 1u, s_connected_count);
+  s_connected_count = 0u;
+  hal_websocket_server_stop();
+}
+
+/* The bytes that complete a handshake too late do not open a connection. */
+void test_handshake_completed_after_a_limit_gets_408(void) {
+  install_callbacks();
+  complete_request_around_limits(
+      "GET /ws HTTP/1.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+      "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+      "Sec-WebSocket-Version: 13\r\n\r\n",
+      {HAL_WEBSOCKET_FIRST_BYTE_TIMEOUT_MS, HAL_WEBSOCKET_HANDSHAKE_TIMEOUT_MS,
+       HAL_WEBSOCKET_HANDSHAKE_IDLE_TIMEOUT_MS},
+      [] { return connect_client(8102u, "/ws"); }, hal_websocket_server_poll,
+      check_handshake_or_408);
+}
+
+void test_limits_of_zero_never_end(void) {
+  static const jh_net_request_limits_t none = {0u, 0u, 0u};
+  hal_mock_set_millis(UINT32_MAX);
+  TEST_ASSERT_FALSE(jh_net_request_is_late(&none, false, 0u, 0u));
+  TEST_ASSERT_FALSE(jh_net_request_is_late(&none, true, 0u, 0u));
+}
+
+/* Skipped connections give their sockets back and do not hold the poll. */
+void test_accept_skips_ended_connections_within_its_budget(void) {
+  const hal_net_endpoint_t local = make_endpoint(127u, 0u, 0u, 1u, 8104u);
+  const hal_net_endpoint_t client = make_endpoint(192u, 168u, 1u, 64u, 52004u);
+  hal_tcp_listener_t listener = NULL;
+  TEST_ASSERT_EQUAL_INT(
+      HAL_OK,
+      jh_net_listener_start(&local, HAL_TCP_LISTENER_BACKLOG_MAX, &listener));
+  for (size_t i = 0u; i < HAL_TCP_LISTENER_BACKLOG_MAX; ++i) {
+    TEST_ASSERT_TRUE(
+        hal_mock_tcp_listener_inject_ended_client(listener, &client));
+  }
+  hal_net_endpoint_t remote = {};
+  size_t budget = HAL_TCP_LISTENER_BACKLOG_MAX - 1u;
+  TEST_ASSERT_NULL(jh_net_accept_client(listener, &budget, &remote));
+  TEST_ASSERT_EQUAL_UINT(0u, budget);
+  TEST_ASSERT_EQUAL_UINT(1u, hal_mock_tcp_listener_get_pending_count(listener));
+
+  TEST_ASSERT_TRUE(hal_mock_tcp_listener_inject_client(listener, &client));
+  budget = 3u;
+  hal_tcp_socket_t socket = jh_net_accept_client(listener, &budget, &remote);
+  TEST_ASSERT_TRUE(hal_tcp_socket_is_connected(socket));
+  TEST_ASSERT_EQUAL_UINT(1u, budget);
+  TEST_ASSERT_EQUAL_UINT(client.port, remote.port);
+  hal_tcp_socket_close(socket);
+  hal_tcp_listener_close(listener);
+}
+
+/* The last place goes to the client behind a connection that has ended, and
+ * the next one finds no place. */
+void test_ended_connections_take_no_place(void) {
+  install_callbacks();
+  TEST_ASSERT_EQUAL_INT(HAL_OK, hal_websocket_server_start(8103u, "/ws"));
+  hal_tcp_listener_t listener = hal_mock_tcp_listener_find_by_port(8103u);
+  const hal_net_endpoint_t remote = make_endpoint(192u, 168u, 1u, 63u, 52003u);
+  for (size_t i = 1u; i < HAL_WEBSOCKET_MAX_CLIENTS; ++i) {
+    TEST_ASSERT_TRUE(hal_mock_tcp_listener_inject_client(listener, &remote));
+    hal_websocket_server_poll();
+  }
+  TEST_ASSERT_TRUE(
+      hal_mock_tcp_listener_inject_ended_client(listener, &remote));
+  TEST_ASSERT_TRUE(hal_mock_tcp_listener_inject_client(listener, &remote));
+  hal_websocket_server_poll();
+  hal_tcp_socket_t socket = hal_mock_tcp_get_last_accepted_socket();
+  send_handshake(socket, "/ws", "dGhlIHNhbXBsZSBub25jZQ==");
+  assert_tx_contains(socket, "HTTP/1.1 101 Switching Protocols\r\n");
+  TEST_ASSERT_EQUAL_UINT(1u, s_connected_count);
+
+  TEST_ASSERT_TRUE(hal_mock_tcp_listener_inject_client(listener, &remote));
+  hal_websocket_server_poll();
+  socket = hal_mock_tcp_get_last_accepted_socket();
+  assert_tx_contains(socket, "HTTP/1.1 503 Service Unavailable\r\n");
+  TEST_ASSERT_FALSE(hal_tcp_socket_is_connected(socket));
+}
+
 void test_start_ex_binds_the_requested_address(void) {
   hal_net_endpoint_t local = make_endpoint(127u, 0u, 0u, 1u, 8196u);
   TEST_ASSERT_EQUAL_INT(HAL_OK, hal_websocket_server_start_ex(&local, "/ws"));
@@ -558,6 +652,10 @@ int main(void) {
   RUN_TEST(test_maximum_payload_fits_frame_buffer_and_is_delivered);
   RUN_TEST(test_server_owns_path_after_start);
   RUN_TEST(test_incomplete_handshakes_time_out_and_release_slots);
+  RUN_TEST(test_handshake_completed_after_a_limit_gets_408);
+  RUN_TEST(test_limits_of_zero_never_end);
+  RUN_TEST(test_accept_skips_ended_connections_within_its_budget);
+  RUN_TEST(test_ended_connections_take_no_place);
   RUN_TEST(test_partial_frame_write_closes_client);
   RUN_TEST(test_send_without_tcp_room_keeps_client_open);
   RUN_TEST(test_socket_send_error_closes_client);

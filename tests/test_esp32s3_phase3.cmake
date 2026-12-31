@@ -79,7 +79,7 @@ foreach(path IN ITEMS
         network/tls/hal_tls.cpp network/mqtt/hal_mqtt.cpp
         network/wireguard/hal_wireguard_provider.cpp network/adapters/bsd/hal_bsd_sockets.cpp
         time/hal_time_ntp.cpp impl/esp32/esp32_network_backend.cpp
-        network/native_sockets/jh_native_sockets.cpp)
+        network/native_sockets/jh_native_sockets.c)
     file(READ "${root}/src/hal/${path}" "${path}")
     forbid_fragments("${path}" "(void)jh_hal_mutex_create_once")
     require_fragments("${path}" HAL_ENOMEM)
@@ -106,7 +106,7 @@ require_fragments(callback "HAL_ATOMIC_LOAD(&dispatch->publishing" "publishing !
 
 file(READ "${root}/src/hal/network/hal_wifi.cpp" wifi)
 require_fragments(wifi quiesce_persistent_services "const hal_status_t status = ops->set_mode(mode);
-    if (status == HAL_OK && mode == HAL_WIFI_MODE_OFF) { reset_transport_handles();")
+    if (status == HAL_OK && mode == HAL_WIFI_MODE_OFF) { jh_network_facade_reset_handles();")
 file(READ "${root}/src/hal/impl/esp32/esp32_network_backend.cpp" backend)
 source_fragment_position(attach backend "esp_netif_attach_wifi_station(s_station_netif)")
 source_fragment_position(published backend "s_station_attached = true" ${attach})

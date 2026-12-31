@@ -44,13 +44,18 @@ foreach(_framework_dir ${JH_ESP_IDF_COMPONENT_INCLUDE_DIRS})
     endif()
 endforeach()
 
-# hal_status.h and hal_array.h include jhbase; the same module as the CMake
-# builds selects the checkout and stops when it is missing. Like every HAL
-# library, the component compiles the jhbase SHA-256 core.
+# HAL headers include jhbase; the same module as the CMake builds selects the
+# checkout and stops when it is missing. The component compiles the jhbase
+# sources of every HAL library and, with the network, the sockets over lwIP.
 include("${JH_ROOT}/cmake/jh_jhbase.cmake")
 jh_jhbase_include_dir(_jh_jhbase_include)
-jh_jhbase_sha256_sources(_jh_jhbase_sha256_sources)
-list(APPEND _jh_sources ${_jh_jhbase_sha256_sources})
+jh_jhbase_sources(_jh_jhbase_sources)
+set(_jh_jhbase_socket_sources)
+list(FIND JH_ESP_IDF_RESOLVED_FEATURES "HAL_ENABLE_NETWORK_CORE" _jh_network_index)
+if(NOT _jh_network_index EQUAL -1)
+    jh_jhbase_sources(_jh_jhbase_socket_sources SOCKET)
+endif()
+list(APPEND _jh_sources ${_jh_jhbase_sources} ${_jh_jhbase_socket_sources})
 
 idf_component_register(
     SRCS ${_jh_sources}
@@ -68,3 +73,8 @@ target_compile_definitions(${COMPONENT_LIB} PRIVATE
     ${JH_ESP_IDF_COMPILE_DEFINITIONS})
 
 target_compile_options(${COMPONENT_LIB} PRIVATE -Wall -Wextra -Werror)
+
+if(_jh_jhbase_socket_sources)
+    set_source_files_properties(${_jh_jhbase_socket_sources} PROPERTIES
+        COMPILE_DEFINITIONS JB_SOCKET_LWIP)
+endif()

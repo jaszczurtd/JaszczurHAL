@@ -99,7 +99,7 @@
     },
     "HAL_ENABLE_HTTP_FILES": {
       "buildEffects": {
-        "portableSources": ["src/hal/network/http/hal_http_files.cpp"]
+        "portableSources": ["src/hal/network/http/hal_http_files.c"]
       },
       "implies": [
         "HAL_ENABLE_HTTP_SERVER",
@@ -110,7 +110,7 @@
     },
     "HAL_ENABLE_HTTP_SERVER": {
       "buildEffects": {
-        "portableSources": ["src/hal/network/http/hal_http_server.cpp"]
+        "portableSources": ["src/hal/network/http/hal_http_server.c"]
       },
       "implies": ["HAL_ENABLE_NETWORK_CORE", "HAL_ENABLE_TCP"]
     },

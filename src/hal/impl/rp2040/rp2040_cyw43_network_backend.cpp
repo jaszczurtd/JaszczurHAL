@@ -9,24 +9,44 @@
 #include "hal/network/jh_cyw43_provider.h"
 #include "hal/network/jh_net_address_utils.h"
 #include "hal/network/jh_network_backend.h"
+#include "hal/network/jh_network_facade.h"
+#include "rp2040_network_lifecycle.h"
 
 #include <string.h>
 
 #if defined(HAL_ENABLE_TCP)
 extern "C" const jh_network_tcp_ops_t *jh_rp2040_cyw43_tcp_ops(void);
-extern "C" hal_status_t jh_rp2040_tcp_reset_all(void);
 #endif
 #if defined(HAL_ENABLE_UDP)
 extern "C" const jh_network_udp_ops_t *jh_rp2040_cyw43_udp_ops(void);
-extern "C" hal_status_t jh_rp2040_udp_reset_all(void);
 #endif
+
+static hal_status_t close_all_sockets(void) {
+  hal_status_t status = HAL_OK;
+#if defined(HAL_ENABLE_TCP)
+  status = jh_rp2040_tcp_reset_all();
+#endif
+#if defined(HAL_ENABLE_UDP)
+  if (status == HAL_OK) {
+    status = jh_rp2040_udp_reset_all();
+  }
+#endif
+  return status;
+}
 
 static hal_status_t service_initialize(void) {
   return jh_cyw43_provider_init();
 }
 
+/* Nothing runs the stack afterwards, so the sockets end here or the call fails
+ * and can be repeated. */
 static hal_status_t service_deinitialize(void) {
-  return jh_cyw43_provider_deinit();
+  if (jh_cyw43_provider_netif() == nullptr) {
+    return HAL_OK;
+  }
+  jh_network_facade_reset_handles();
+  const hal_status_t status = close_all_sockets();
+  return status == HAL_OK ? jh_cyw43_provider_deinit() : status;
 }
 
 static hal_status_t wifi_set_mode(hal_wifi_mode_t mode) {
@@ -43,29 +63,13 @@ static hal_status_t wifi_set_mode(hal_wifi_mode_t mode) {
 
 static hal_status_t wifi_disconnect(bool erase_credentials) {
   (void)erase_credentials;
-  hal_status_t status = HAL_OK;
-#if defined(HAL_ENABLE_TCP)
-  status = jh_rp2040_tcp_reset_all();
-#endif
-#if defined(HAL_ENABLE_UDP)
-  if (status == HAL_OK) {
-    status = jh_rp2040_udp_reset_all();
-  }
-#endif
+  const hal_status_t status = close_all_sockets();
   return status == HAL_OK ? jh_cyw43_provider_leave() : status;
 }
 
 static hal_status_t wifi_join(const char *ssid, const char *password,
                               bool non_blocking, uint32_t timeout_ms) {
-  hal_status_t status = HAL_OK;
-#if defined(HAL_ENABLE_TCP)
-  status = jh_rp2040_tcp_reset_all();
-#endif
-#if defined(HAL_ENABLE_UDP)
-  if (status == HAL_OK) {
-    status = jh_rp2040_udp_reset_all();
-  }
-#endif
+  const hal_status_t status = close_all_sockets();
   return status == HAL_OK
              ? jh_cyw43_provider_join(ssid, password, non_blocking, timeout_ms)
              : status;

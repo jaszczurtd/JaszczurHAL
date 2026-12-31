@@ -1,8 +1,7 @@
 #include "jh_cli_internal.h"
 #include "jh_esp_internal.h"
-#include "jh_process_support.h"
+#include <jb/file.h>
 #include <jb/filesystem.h>
-#include <stdlib.h>
 #include <string.h>
 
 static hal_status_t punctuation(jb_string_t *output, jb_json_span_t line) {
@@ -94,19 +93,6 @@ static bool valid_subject(jh_esp_t *e, const jb_string_t *message) {
   return true;
 }
 
-static FILE *open_text_input(const char *path) {
-#ifdef _WIN32
-  wchar_t *wide = NULL;
-  if (jh_win_wide_path(path, &wide) != HAL_OK)
-    return NULL;
-  FILE *file = _wfopen(wide, L"rb");
-  free(wide);
-  return file;
-#else
-  return fopen(path, "rb");
-#endif
-}
-
 /* A file error names the hook text file; allocation failures stay as they
  * are reported elsewhere. */
 static bool file_ok(jh_esp_t *e, hal_status_t status, const char *action,
@@ -138,11 +124,11 @@ static bool write_line(jh_esp_t *e, const char *path, jb_file_writer_t *writer,
 }
 
 static void rewrite_file(jh_esp_t *e, const char *path, jb_string_t *subject) {
-  FILE *file = open_text_input(path);
+  FILE *file = NULL;
   jb_file_writer_t *writer = NULL;
   jb_string_t line = {0}, formatted = {0};
   bool binary = false;
-  if (!file_ok(e, file == NULL ? HAL_EIO : HAL_OK, "read", path))
+  if (!file_ok(e, jb_fs_open(path, false, &file), "read", path))
     return;
   if (esp_storage(e, jb_string_init(&line, jb_heap_allocator())) &&
       esp_storage(e, jb_string_init(&formatted, jb_heap_allocator())) &&

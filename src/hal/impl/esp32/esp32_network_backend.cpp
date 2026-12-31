@@ -17,6 +17,8 @@
 #include "jh_esp32_nvs_runtime.h"
 #include "jh_esp32_status.h"
 
+#include <jb/socket.h>
+
 #include <esp_event.h>
 #include <esp_netif.h>
 #include <esp_netif_net_stack.h>
@@ -1088,8 +1090,8 @@ hal_status_t reserve_stack_locked(bool require_ipv4) {
 hal_status_t resolver_ready(const char *hostname, hal_net_family_t family_hint,
                             const hal_net_endpoint_t *results, size_t capacity,
                             size_t *out_count) {
-  const hal_status_t argument_status = jh_native_sockets_resolve_validate(
-      hostname, family_hint, results, capacity, out_count);
+  const hal_status_t argument_status =
+      jb_net_resolve_check(hostname, family_hint, results, capacity, out_count);
   if (argument_status != HAL_OK) {
     return argument_status;
   }
@@ -1108,12 +1110,20 @@ hal_status_t resolver_ready(const char *hostname, hal_net_family_t family_hint,
 constexpr jh_lwip_run_fn run_in_stack = jh_lwip_enter_and_run;
 #else
 struct StackStep {
+  bool require_ipv4;
   jh_lwip_step_fn run;
   void *context;
 };
 
+/* The network can go down while the step waits for the lwIP task. */
 esp_err_t run_stack_step(void *context) {
   const auto *step = static_cast<const StackStep *>(context);
+  portENTER_CRITICAL(&s_state_mux);
+  const bool still_ready = stack_ready_locked(step->require_ipv4);
+  portEXIT_CRITICAL(&s_state_mux);
+  if (!still_ready) {
+    return ESP_ERR_INVALID_STATE;
+  }
   step->run(step->context);
   return ESP_OK;
 }
@@ -1128,7 +1138,7 @@ hal_status_t run_in_stack(bool require_ipv4, jh_lwip_step_fn run,
   if (reserved != HAL_OK) {
     return reserved;
   }
-  StackStep step = {run, context};
+  StackStep step = {require_ipv4, run, context};
   const esp_err_t status = esp_netif_tcpip_exec(run_stack_step, &step);
   portENTER_CRITICAL(&s_state_mux);
   --s_stack_acquirers;

@@ -56,6 +56,10 @@ typedef struct {
   size_t buffer_len;
 } ws_sha1_t;
 
+static const jh_net_request_limits_t s_handshake_limits = {
+    HAL_WEBSOCKET_FIRST_BYTE_TIMEOUT_MS, HAL_WEBSOCKET_HANDSHAKE_TIMEOUT_MS,
+    HAL_WEBSOCKET_HANDSHAKE_IDLE_TIMEOUT_MS};
+
 static hal_tcp_listener_t s_listener;
 static char s_path[HAL_WEBSOCKET_PATH_MAX] = "/ws";
 static ws_client_t s_clients[HAL_WEBSOCKET_MAX_CLIENTS];
@@ -590,6 +594,11 @@ static void poll_handshake_client(ws_client_t *client) {
     return;
   }
 
+  /* A late request is still read, because a close with unread input would reset
+   * the answer. */
+  const bool late =
+      jh_net_request_is_late(&s_handshake_limits, client->request_len > 0u,
+                             client->accepted_ms, client->last_activity_ms);
   if (hal_tcp_socket_can_recv(client->socket) &&
       client->request_len + 1u < sizeof(client->request)) {
     int rc = hal_tcp_socket_recv(
@@ -606,6 +615,12 @@ static void poll_handshake_client(ws_client_t *client) {
     }
   }
 
+  if (late) {
+    send_http_error(client->socket, "408 Request Timeout");
+    clear_client(client, WS_CLOSE_PROTOCOL_ERROR, false);
+    return;
+  }
+
   if (client->request_len + 1u >= sizeof(client->request)) {
     send_http_error(client->socket, "413 Payload Too Large");
     clear_client(client, WS_CLOSE_TOO_BIG, false);
@@ -614,28 +629,6 @@ static void poll_handshake_client(ws_client_t *client) {
 
   if (request_complete(client) && !process_handshake(client)) {
     clear_client(client, WS_CLOSE_PROTOCOL_ERROR, false);
-    return;
-  }
-
-  if (client->state == WS_CLIENT_HANDSHAKE) {
-    const uint32_t now_ms = hal_millis();
-    const bool first_byte_timeout =
-        client->request_len == 0u && HAL_WEBSOCKET_FIRST_BYTE_TIMEOUT_MS > 0u &&
-        hal_elapsed_u32(now_ms, client->accepted_ms,
-                        HAL_WEBSOCKET_FIRST_BYTE_TIMEOUT_MS);
-    const bool handshake_timeout =
-        HAL_WEBSOCKET_HANDSHAKE_TIMEOUT_MS > 0u &&
-        hal_elapsed_u32(now_ms, client->accepted_ms,
-                        HAL_WEBSOCKET_HANDSHAKE_TIMEOUT_MS);
-    const bool idle_timeout =
-        client->request_len > 0u &&
-        HAL_WEBSOCKET_HANDSHAKE_IDLE_TIMEOUT_MS > 0u &&
-        hal_elapsed_u32(now_ms, client->last_activity_ms,
-                        HAL_WEBSOCKET_HANDSHAKE_IDLE_TIMEOUT_MS);
-    if (first_byte_timeout || handshake_timeout || idle_timeout) {
-      send_http_error(client->socket, "408 Request Timeout");
-      clear_client(client, WS_CLOSE_PROTOCOL_ERROR, false);
-    }
   }
 }
 
@@ -696,29 +689,25 @@ void hal_websocket_server_stop(void) {
 
 bool hal_websocket_server_is_running(void) { return s_listener != NULL; }
 
-void hal_websocket_server_poll(void) {
-  if (!s_listener) {
-    return;
+static ws_client_t *find_free_client(void) {
+  for (size_t i = 0u; i < HAL_WEBSOCKET_MAX_CLIENTS; ++i) {
+    if (s_clients[i].state == WS_CLIENT_UNUSED) {
+      return &s_clients[i];
+    }
   }
+  return NULL;
+}
 
-  while (hal_tcp_listener_can_accept(s_listener)) {
-    ws_client_t *slot = NULL;
-    for (size_t i = 0u; i < HAL_WEBSOCKET_MAX_CLIENTS; ++i) {
-      if (s_clients[i].state == WS_CLIENT_UNUSED) {
-        slot = &s_clients[i];
-        break;
-      }
-    }
-
-    hal_net_endpoint_t remote = {};
-    hal_tcp_socket_t socket = hal_tcp_listener_accept(s_listener, &remote, 0u);
-    if (!socket) {
-      break;
-    }
+static void accept_pending_clients(void) {
+  size_t budget = HAL_WEBSOCKET_MAX_CLIENTS + 1u;
+  hal_net_endpoint_t remote = {};
+  while (hal_tcp_socket_t socket =
+             jh_net_accept_client(s_listener, &budget, &remote)) {
+    ws_client_t *slot = find_free_client();
     if (!slot) {
       send_http_error(socket, "503 Service Unavailable");
       hal_tcp_socket_close(socket);
-      break;
+      return;
     }
 
     memset(slot, 0, sizeof(*slot));
@@ -728,7 +717,14 @@ void hal_websocket_server_poll(void) {
     slot->accepted_ms = hal_millis();
     slot->last_activity_ms = slot->accepted_ms;
   }
+}
 
+void hal_websocket_server_poll(void) {
+  if (!s_listener) {
+    return;
+  }
+
+  accept_pending_clients();
   for (size_t i = 0u; i < HAL_WEBSOCKET_MAX_CLIENTS; ++i) {
     ws_client_t *client = &s_clients[i];
     if (client->state == WS_CLIENT_HANDSHAKE) {

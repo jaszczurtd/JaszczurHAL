@@ -271,7 +271,7 @@ bool hal_udp_socket_can_send(hal_udp_socket_t socket) {
 }
 
 void hal_udp_socket_close(hal_udp_socket_t socket) {
-  if (ensure_pool() != HAL_OK) {
+  if (socket == nullptr || ensure_pool() != HAL_OK) {
     return;
   }
   void *token = nullptr;

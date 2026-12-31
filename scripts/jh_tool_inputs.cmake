@@ -79,6 +79,7 @@ set(JH_TOOL_INPUTS
   src/hal/network/hal_wifi.h
   src/hal/network/http/hal_http_files.h
   src/hal/network/http/hal_http_server.h
+  src/hal/network/http/jh_http_server.h
   src/hal/network/http/jh_http_text.h
   src/hal/network/jh_net_address_utils.h
   src/hal/network/jh_net_listener.h
@@ -86,9 +87,9 @@ set(JH_TOOL_INPUTS
   src/hal/network/jh_net_validation.h
   src/hal/network/jh_network_architecture.h
   src/hal/network/jh_network_backend.h
+  src/hal/network/jh_network_facade.h
   src/hal/network/jh_network_handle_pool.h
   src/hal/network/jh_network_runtime.h
-  src/hal/network/native_sockets/jh_native_socket_platform.h
   src/hal/network/native_sockets/jh_native_sockets.h
   src/hal/network/net_console/hal_net_console.h
   src/hal/network/websocket/hal_websocket.h

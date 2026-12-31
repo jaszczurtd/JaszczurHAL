@@ -82,8 +82,8 @@ Stack protection uses two independent opt-ins:
 | `HAL_ENABLE_MQTT` | `hal_mqtt.h` | `hal_mqtt.cpp` | PubSubClient over HAL TCP or BearSSL TLS (propagates TCP + WIFI) |
 | `HAL_ENABLE_UDP`  | `hal_udp.h`  | `hal_udp.cpp`  | Handle-based UDP transport (propagates WIFI) |
 | `HAL_ENABLE_TCP` | `hal_tcp.h` | `hal_tcp.cpp` | TCP client/listener transport (propagates WIFI) |
-| `HAL_ENABLE_HTTP_SERVER` | `hal_http_server.h` | `hal/network/http/hal_http_server.cpp` | Small poll-driven plaintext HTTP/1.1 server over HAL TCP (propagates TCP + WIFI); no HTTPS-server API |
-| `HAL_ENABLE_HTTP_FILES` | `hal_http_files.h` | `hal/network/http/hal_http_files.cpp` | Callback-backed file serving, ETag and upload helpers over HAL HTTP routes (propagates HTTP_SERVER + TCP + WIFI) |
+| `HAL_ENABLE_HTTP_SERVER` | `hal_http_server.h` | `hal/network/http/hal_http_server.c` | Small poll-driven plaintext HTTP/1.1 server over HAL TCP (propagates TCP + WIFI); no HTTPS-server API |
+| `HAL_ENABLE_HTTP_FILES` | `hal_http_files.h` | `hal/network/http/hal_http_files.c` | Callback-backed file serving, ETag and upload helpers over HAL HTTP routes (propagates HTTP_SERVER + TCP + WIFI) |
 | `HAL_ENABLE_WEBSOCKET` | `hal_websocket.h` | `hal/network/websocket/hal_websocket.cpp` | Small poll-driven plaintext WebSocket server over HAL TCP (propagates TCP + WIFI); no WSS or WebSocket-client API |
 | `HAL_ENABLE_NET_CONSOLE` | `hal_net_console.h` | `hal/network/net_console/hal_net_console.cpp` | Password-protected serial/debug mirror and command stream over HAL TCP (propagates TCP + WIFI) |
 | `HAL_ENABLE_NET_COMMANDS` | `hal_net_commands.h` | `hal/network/net_commands/hal_net_commands.cpp` | cJSON-backed text/JSON HTTP and WebSocket adapter over the shared default router (propagates COMMAND_ROUTER + HTTP_SERVER + WEBSOCKET + CJSON + TCP + WIFI) |
@@ -392,8 +392,8 @@ Default parameters for FreeRTOS application tasks created by HAL:
 | Macro | Default | Unit / meaning |
 |---|---|---|
 | `HAL_FREERTOS_CORE_COUNT` | `2` | Native RP scheduler core count; allowed values are `1` and `2`. A single-core build must not enable `HAL_ENABLE_APP_TASK1`. |
-| `HAL_FREERTOS_TASK0_STACK` | `512` | FreeRTOS stack words for `app_task0()` |
-| `HAL_FREERTOS_TASK1_STACK` | `512` | FreeRTOS stack words for `app_task1()` |
+| `HAL_FREERTOS_TASK0_STACK` | RP `512`, STM32G474 `768`, ESP32-S3 `3072` | Stack of `app_task0()` in 32-bit words, on ESP32-S3 in bytes |
+| `HAL_FREERTOS_TASK1_STACK` | RP `512`, STM32G474 `768`, ESP32-S3 `3072` | Stack of `app_task1()` in 32-bit words, on ESP32-S3 in bytes |
 | `HAL_FREERTOS_TASK0_PRIORITY` | `tskIDLE_PRIORITY + 1` | FreeRTOS priority for `app_task0()` |
 | `HAL_FREERTOS_TASK1_PRIORITY` | `tskIDLE_PRIORITY + 1` | FreeRTOS priority for `app_task1()` |
 | `HAL_FREERTOS_HEAP_SIZE` | RP `164 * 1024`, STM32G474 `24 * 1024` | `heap_4` pool size in bytes; the kernel reads it from `hal_project_config.h` |
@@ -401,14 +401,14 @@ Default parameters for FreeRTOS application tasks created by HAL:
 | `HAL_USB_FREERTOS_TASK_STACK` | `512` | RP core-0 USB worker stack in FreeRTOS words |
 | `HAL_USB_FREERTOS_TASK_PRIORITY` | `tskIDLE_PRIORITY + 2` | RP core-0 USB worker priority |
 
-ESP32-S3 overrides both application stack defaults to `3072` ESP-IDF
-stack-depth bytes and adds core defaults `HAL_FREERTOS_TASK0_CORE=0` and
-`HAL_FREERTOS_TASK1_CORE=1`. Application task priorities retain the shared
-`tskIDLE_PRIORITY + 1` defaults.
+ESP-IDF counts every task stack in bytes. Code shared with other targets can
+pass `bytes / sizeof(StackType_t)` to `xTaskCreate()`. ESP32-S3 adds core
+defaults `HAL_FREERTOS_TASK0_CORE=0` and `HAL_FREERTOS_TASK1_CORE=1`.
+Application task priorities retain the shared `tskIDLE_PRIORITY + 1` defaults.
 
 STM32G474 uses a 24 KiB `heap_4` pool from its target-local
-`FreeRTOSConfig.h`. Application task stacks use the same 512-word defaults;
-the linker `_Min_Stack_Size` remains the boot/exception stack reservation.
+`FreeRTOSConfig.h`. The linker `_Min_Stack_Size` remains the boot/exception
+stack reservation.
 
 Platform stack-size overrides:
 

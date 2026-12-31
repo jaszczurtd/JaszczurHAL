@@ -152,6 +152,21 @@
 #define HAL_FORCE_INLINE inline
 #endif
 
+/** @def HAL_NOINLINE
+ *  @brief Keeps a function out of line regardless of the optimizer's decision.
+ *
+ *  Write it after @c static, e.g. @c static @c HAL_NOINLINE @c void @c f(void).
+ *  @note For a function that many places call: at -O3 the optimizer may copy it
+ *  into each of them.
+ */
+#if HAL_COMPILER_IS_GNU_LIKE
+#define HAL_NOINLINE __attribute__((noinline))
+#elif HAL_COMPILER_IS_MSVC
+#define HAL_NOINLINE __declspec(noinline)
+#else
+#define HAL_NOINLINE
+#endif
+
 /** @def HAL_TRAP
  *  @brief Stops execution immediately at an unrecoverable point.
  *

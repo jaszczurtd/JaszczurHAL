@@ -191,7 +191,8 @@ granicy API.
 - `hal_net_resolve_ex(...)` przyjmuje adresy numeryczne lub nazwy hostów,
   preferowaną rodzinę adresów oraz tablicę wyników o rozmiarze określonym przez
   wywołującego. `HAL_EOVERFLOW` podaje wymaganą liczbę elementów i nie zapisuje
-  niekompletnego wyniku.
+  niekompletnego wyniku. Nieznana nazwa oraz nazwa bez adresu z podanej rodziny
+  dają `HAL_ENOENT`.
 - `hal_net_resolve_ipv4(...)` przyjmuje dosłowny zapis IPv4 z kropkami lub
   nazwę hosta i zapisuje cztery oktety jej pierwszego adresu IPv4. Wywołujący
   przechowuje port transportowy osobno. Nazwa może mieć do 8 adresów IPv4,
@@ -293,8 +294,8 @@ target_link_libraries(my_tool PRIVATE my_tool_hal)
 Biblioteka włącza `HAL_ENABLE_TCP`, `HAL_ENABLE_UDP`,
 `HAL_ENABLE_HTTP_SERVER`, `HAL_ENABLE_HTTP_FILES` i `HAL_ENABLE_WEBSOCKET`,
 wybiera `HAL_HOST_REAL_TIME`, a w Windows linkuje `ws2_32`. `JHBASE_HOST` dodaje
-`jb::host`: biblioteka uruchamia jego wątkami rozwiązywanie nazw, które nie
-może czekać. Narzędzie podnosi statyczne limity na swoim targecie biblioteki,
+`jb::host` z gniazdami i z wątkami dla rozwiązywania nazw, które nie może
+czekać. Narzędzie podnosi statyczne limity na swoim targecie biblioteki,
 na przykład
 `target_compile_definitions(my_tool_hal PUBLIC HAL_WEBSOCKET_MAX_PAYLOAD_SIZE=8192u)`.
 
@@ -884,9 +885,30 @@ Domyślne limity statyczne można nadpisać przed dołączeniem nagłówków HAL
 #define HAL_HTTP_SERVER_MAX_RESPONSE_HEADERS 8u
 #define HAL_HTTP_SERVER_RESPONSE_HEADER_SIZE 512u
 #define HAL_HTTP_SERVER_DEFAULT_BACKLOG 2u
+#define HAL_HTTP_SERVER_FIRST_BYTE_TIMEOUT_MS 5000u
+#define HAL_HTTP_SERVER_REQUEST_TIMEOUT_MS 15000u
 #define HAL_HTTP_SERVER_RESPONSE_TIMEOUT_MS 15000u
 #define HAL_HTTP_SERVER_IDLE_TIMEOUT_MS 5000u
 ```
+
+Klient musi wysłać pierwszy bajt i całe żądanie w ich limitach, liczonych od
+przyjęcia połączenia, a przerwa między bajtami nie może przekroczyć limitu
+bezczynności. Serwer sprawdza te limity przed odczytem, więc żądanie, którego
+ostatnie bajty zastanie za późno, dostaje odpowiedź 408 i nie trafia do handlera.
+Wywołuj `hal_http_server_poll()` częściej niż wynosi najkrótszy limit i pamiętaj,
+że powolny handler zużywa czas pozostałych klientów. Odpowiedź na HEAD nie ma
+treści także wtedy, gdy zgłasza błąd.
+
+Jedno wywołanie przyjmuje najwyżej `HAL_HTTP_SERVER_MAX_CLIENTS` + 1 nowych
+połączeń. Połączenie, które klient zakończył wcześniej, serwer zamyka, więc
+klienci, którzy zrezygnowali, nie wypierają następnego. Klienta, dla którego nie
+ma wolnego miejsca, rozłącza. Klient, który zamknął tylko swoją stronę wysyłania,
+nadal dostaje całą odpowiedź.
+
+Połączenie przenosi jedno żądanie, a bajty za nim serwer pomija. Całe żądanie
+może mieć `HAL_HTTP_SERVER_REQUEST_BUFFER_SIZE` - 2 bajty. Większe dostaje
+odpowiedź 413, a gdy za długa jest treść, to od razu po nagłówkach, które ją
+zapowiadają.
 
 Każdy klient ma bufor odpowiedzi o rozmiarze `HAL_HTTP_SERVER_RESPONSE_HEADER_SIZE`
 plus `HAL_HTTP_SERVER_RESPONSE_BUFFER_SIZE` (domyślnie 1536 bajtów). Handler
@@ -902,7 +924,19 @@ czas bezczynności. Wartość zero wyłącza dany limit.
 duże długości, w tym wartości bliskie `SIZE_MAX`, zwracając `HAL_EOVERFLOW`.
 Odrzucony zapis pozostawia dotychczasową treść i jej długość bez zmian.
 
-- **Wspólna implementacja modułu:** `hal/network/http/hal_http_server.cpp`.
+`hal_http_response_set_header()` kopiuje nazwę i wartość i od razu je sprawdza.
+Zwraca `HAL_EINVAL` dla CR lub LF, dla nazwy ze spacją, dwukropkiem albo znakiem
+spoza drukowalnego ASCII oraz dla `Content-Type`, `Content-Length`,
+`Transfer-Encoding` i `Connection`, które serwer zapisuje sam. Nagłówki, które nie
+mieszczą się w `HAL_HTTP_SERVER_RESPONSE_HEADER_SIZE`, dają `HAL_EOVERFLOW`; ten
+bufor musi mieć co najmniej 129 bajtów. Wiersz statusu i wszystkie nagłówki mogą
+zająć o bajt mniej, niż wynosi rozmiar bufora. `Content-Length` zawsze liczy się
+z tyloma cyframi, ilu wymaga najdłuższa treść (czterema przy domyślnych
+rozmiarach), także przy krótkiej albo pustej treści, dzięki czemu treść zapisana
+później nie wydłuży nagłówków ponad limit.
+
+- **Implementacja:** `hal/network/http/hal_http_server.c` nad serwerem HTTP z jhbase
+  (`jb/http_server.h`).
 - **impl/.mock:** `test_hal_http_server` korzysta z testowego backendu
   nasłuchiwacza i gniazda TCP; `test_hal_host_network` obsługuje żądanie przez
   backend hostowy na `127.0.0.1`.
@@ -930,6 +964,15 @@ Obsługiwane operacje i mechanizmy:
 - przesyłanie surowej treści metodą `PUT` na ścieżkę pod zamontowanym prefiksem,
 - przesyłanie metodą `POST` danych `multipart/form-data` z polami `path` i `file`,
 - odrzucanie prób wyjścia poza katalog za pomocą `..` lub ukośników odwrotnych.
+
+Krótki tekst, na przykład `Uploaded`, jest pomijany, gdy nie mieści się
+w buforze odpowiedzi. Status pozostaje wtedy bez zmian.
+
+Callback `read` wypełnia w jednym wywołaniu najwyżej
+`HAL_HTTP_FILES_IO_BUFFER_SIZE` bajtów, a mniej, gdy w odpowiedzi zostało mniej
+miejsca, dlatego musi przestrzegać `max_len`. Gdy zgłosi więcej bajtów, klient
+dostaje odpowiedź 500. `hal_http_files_clear()` zapomina zamontowane katalogi
+i usuwa ich trasy z serwera.
 
 ```c
 #include <hal/network/http/hal_http_files.h>
@@ -1045,6 +1088,12 @@ hello
 Przy powyższej konfiguracji callback obsługi pliku otrzymuje ścieżkę
 `/www/logs/boot.txt`.
 
+Część formularza kończy się na pełnym znaczniku `boundary`, więc plik może
+zawierać linie zaczynające się od `--`. Nazwa pola i nazwa pliku mogą być podane
+bez cudzysłowów. Formularz z uszkodzonymi nagłówkami części dostaje odpowiedź 400,
+a znak NUL w katalogu albo w nazwie pliku daje 500. Usługa zapisuje pliki po
+kolei, więc te sprzed uszkodzonej części są już zapisane.
+
 Obecny `hal_http_server` przechowuje każde żądanie i każdą odpowiedź
 w statycznych buforach o stałym rozmiarze. Adapter nadaje się więc do małych
 plików wbudowanych, przesyłania konfiguracji i diagnostyki, ale nie do dużych
@@ -1059,7 +1108,8 @@ Domyślne limity statyczne można nadpisać przed dołączeniem nagłówków HAL
 #define HAL_HTTP_FILES_IO_BUFFER_SIZE 128u
 ```
 
-- **Wspólna implementacja modułu:** `hal/network/http/hal_http_files.cpp`.
+- **Implementacja:** `hal/network/http/hal_http_files.c` nad usługą plików z jhbase
+  (`jb/http_files.h`).
 - **impl/.mock:** `test_hal_http_files` korzysta z testowych implementacji
   HTTP i TCP.
 
@@ -1191,7 +1241,15 @@ Domyślne limity statyczne można nadpisać przed dołączeniem nagłówków HAL
 #define HAL_WEBSOCKET_REQUEST_BUFFER_SIZE 512u
 #define HAL_WEBSOCKET_FRAME_BUFFER_SIZE 256u
 #define HAL_WEBSOCKET_DEFAULT_BACKLOG 2u
+#define HAL_WEBSOCKET_FIRST_BYTE_TIMEOUT_MS 5000u
+#define HAL_WEBSOCKET_HANDSHAKE_TIMEOUT_MS 15000u
+#define HAL_WEBSOCKET_HANDSHAKE_IDLE_TIMEOUT_MS 5000u
 ```
+
+Timeouty ograniczają handshake tak samo jak żądanie w `hal_http_server`.
+Handshake, który serwer zastanie w całości dopiero po limicie, dostaje odpowiedź
+408. Wartość zero wyłącza dany limit. Tak jak w `hal_http_server` połączenie, które
+klient zakończył przed przyjęciem go przez serwer, nie zajmuje miejsca.
 
 - **Wspólna implementacja modułu:** `hal/network/websocket/hal_websocket.cpp`.
 - **impl/.mock:** `test_hal_websocket` korzysta z testowego backendu
@@ -1286,7 +1344,15 @@ Domyślne limity statyczne można nadpisać przed dołączeniem nagłówków HAL
 #define HAL_NET_CONSOLE_LINE_BUFFER_SIZE 128u
 #define HAL_NET_CONSOLE_PASSWORD_MAX 64u
 #define HAL_NET_CONSOLE_DEFAULT_BACKLOG 2u
+#define HAL_NET_CONSOLE_AUTH_FIRST_BYTE_TIMEOUT_MS 5000u
+#define HAL_NET_CONSOLE_AUTH_TIMEOUT_MS 15000u
+#define HAL_NET_CONSOLE_AUTH_IDLE_TIMEOUT_MS 5000u
 ```
+
+Timeouty ograniczają logowanie. Konsola zamyka klienta, który nie podał całego
+hasła na czas, nawet jeśli jego reszta czeka już na odczyt. Wartość zero wyłącza
+dany limit. Połączenie, które klient zakończył przed przyjęciem go przez konsolę,
+nie zajmuje miejsca.
 
 - **Wspólna implementacja modułu:** `hal/network/net_console/hal_net_console.cpp`.
 - **impl/.mock:** `test_hal_net_console` korzysta z testowego backendu
@@ -1702,7 +1768,8 @@ bool     hal_udp_end_packet(void);
 - `hal_udp_socket_recvfrom(...)` odbiera datagram z gniazda związanego
   z lokalnym punktem końcowym.
   `timeout_ms == 0` oznacza natychmiastową próbę odbioru, a
-  `HAL_NET_TIMEOUT_FOREVER` wybiera oczekiwanie blokujące.
+  `HAL_NET_TIMEOUT_FOREVER` wybiera oczekiwanie blokujące. Przy każdym innym
+  czasie datagram znaleziony po jego upływie zostaje dla następnego wywołania.
 - `hal_udp_socket_can_recv(...)` i `hal_udp_socket_can_send(...)` sprawdzają
   gotowość bez pobierania danych. Są przeznaczone między innymi dla warstw
   zgodności takich jak BSD `select()`.
@@ -1814,28 +1881,38 @@ void hal_tcp_listener_close(hal_tcp_listener_t listener);
   `HAL_TCP_SOCKET_MAX_INSTANCES` instancji; zamykaj nieużywane gniazda przez
   `hal_tcp_socket_close()`.
 - `hal_tcp_socket_connect(...)` łączy się z punktem końcowym IPv4. Rodzina
-  adresów musi być `HAL_NET_AF_INET`, a port musi być niezerowy.
+  adresów musi być `HAL_NET_AF_INET`, a port musi być niezerowy. Timeout
+  obejmuje całe wywołanie, więc połączenie zestawione po nim też daje
+  `HAL_ETIMEOUT`.
 - Aby połączyć się z innym punktem końcowym, zamknij gniazdo i otwórz nowe. Na
   PC i na ESP32 takie wywołanie w trakcie próby, na połączonym gnieździe albo
   gdy inne wywołanie czeka jeszcze na wynik zwraca `HAL_ESTATE` i niczego nie
   zmienia. Timeout kończy tam tylko czekanie: ponów wywołanie z tym samym
-  punktem końcowym, aby kontynuować próbę. Po `hal_tcp_socket_shutdown()`
-  wywołanie zestawia nowe połączenie. Robi to także wtedy, gdy druga strona
-  zakończyła stare, a jego ostatnie bajty zostały już odczytane.
-- RP2040, RP2350 i STM32G474 przy każdym wywołaniu porzucają poprzednią próbę
-  lub połączenie. Połączenie, które czeka jeszcze na porzuconą próbę, oraz
-  odbiór, który czeka na dane porzuconego połączenia, zwracają `HAL_ECANCELED`.
+  punktem końcowym, aby kontynuować próbę albo skorzystać z połączenia
+  zestawionego w międzyczasie. Po `hal_tcp_socket_shutdown()` wywołanie zestawia
+  nowe połączenie. Robi to także wtedy, gdy druga strona zakończyła stare, a jego
+  ostatnie bajty zostały już odczytane.
+- RP2040, RP2350 i STM32G474 kończą próbę po timeoucie, a przy każdym wywołaniu
+  porzucają poprzednią próbę lub połączenie. Połączenie, które czeka jeszcze na
+  porzuconą próbę, oraz odbiór, który czeka na dane porzuconego połączenia,
+  zwracają `HAL_ECANCELED`, także gdy nowa próba się nie powiedzie.
 - `timeout_ms == 0` oznacza natychmiastową, nieblokującą próbę odbioru.
   `HAL_NET_TIMEOUT_FOREVER` wybiera odbiór blokujący bez ustalonego limitu czasu.
+  Przy każdym innym czasie odbiór i przyjmowanie klienta po jego upływie niczego
+  nie zabierają: bajty i klienci, których wywołanie znajdzie za późno, na przykład
+  gdy działało zadanie o wyższym priorytecie, zostają dla następnego.
 - `hal_tcp_socket_send(...)` zwraca liczbę zaakceptowanych bajtów lub `<0`
-  w przypadku błędu.
+  w przypadku błędu. Druga strona, która zakończyła tylko swoją stronę
+  połączenia, nadal dostaje bajty.
 - `hal_tcp_socket_send_ex(...)` pozwala odróżnić chwilowo pełny bufor nadawczy
   (`HAL_EAGAIN`) od błędów połączenia. Zapisy mogą być częściowe; wznawiaj je
   po `out_sent` zaakceptowanych bajtach. Wspólny backend lwIP zwraca też
   `HAL_EAGAIN`, gdy `tcp_write()` chwilowo nie ma pamięci na kolejkę.
 - `hal_tcp_socket_recv(...)` zwraca liczbę odczytanych bajtów, `0` po upływie
   timeoutu, przy braku danych lub po zamknięciu połączenia przez peera, albo
-  wartość `<0` dla nieprawidłowego uchwytu lub argumentu.
+  wartość `<0` dla nieprawidłowego uchwytu lub argumentu. Po utracie połączenia
+  oddaje najpierw bajty, które dotarły przed nią, a potem zwraca błąd, także
+  wtedy, gdy utratę wykryło wcześniej wysyłanie.
 - `hal_tcp_socket_is_connected(...)` zwraca `false`, gdy peer zamknął swoją
   stronę połączenia, a wszystkie odebrane bajty zostały już odczytane. Bajty,
   które dotarły przed zamknięciem, nadal można odczytać. Po wyniku `0`
@@ -1846,9 +1923,12 @@ void hal_tcp_listener_close(hal_tcp_listener_t listener);
   zgodności takich jak BSD `select()`.
 - `hal_tcp_socket_shutdown(...)` zatrzymuje we/wy, ale pozostawia uchwyt
   zaalokowany. Kończy też trwającą próbę połączenia; wywołanie, które na nią
-  czeka, zwraca `HAL_ECANCELED`.
+  czeka, zwraca `HAL_ECANCELED`, a odbiór, który czeka na dane, zwraca `HAL_OK`
+  bez bajtów.
 - `hal_tcp_socket_close(...)` zatrzymuje klienta backendu i zwraca uchwyt do
-  puli statycznej.
+  puli statycznej. Nieodczytane dane powodują, że system resetuje połączenie,
+  a druga strona może wtedy stracić koniec tego, co do niej wysłano. PC i ESP32
+  odczytują najpierw do 8 KiB takich danych.
 - `hal_tcp_listener_open()` alokuje nasłuchiwacz z puli mieszczącej
   `HAL_TCP_LISTENER_MAX_INSTANCES` instancji; zamykaj nieużywane nasłuchiwacze przez
   `hal_tcp_listener_close()`.
@@ -1861,7 +1941,9 @@ void hal_tcp_listener_close(hal_tcp_listener_t listener);
   backendy mogą stosować własne limity platformy.
 - `hal_tcp_listener_accept(...)` zwraca połączony `hal_tcp_socket_t` ze
   zwykłej puli gniazd TCP. `timeout_ms == 0` odpytuje natychmiast, a
-  `HAL_NET_TIMEOUT_FOREVER` żąda blokującego oczekiwania.
+  `HAL_NET_TIMEOUT_FOREVER` żąda blokującego oczekiwania. Klient mógł zakończyć
+  połączenie, gdy czekało ono w kolejce; sprawdza to
+  `hal_tcp_socket_is_connected(...)`.
 - `hal_tcp_listener_can_accept(...)` sprawdza, czy oczekuje klient, ale nie
   pobiera jeszcze zaakceptowanego gniazda.
 - `hal_tcp_listener_close(...)` zatrzymuje wyłącznie nasłuchiwacz. Już
@@ -1872,8 +1954,8 @@ void hal_tcp_listener_close(hal_tcp_listener_t listener);
 
 - **impl/rp2040:** opracowany w JaszczurHAL silnik TCP korzystający z surowego
   API lwIP oraz statycznych pul gniazd i nasłuchiwaczy.
-- **impl/esp32:** ograniczona pula uchwytów HAL nad natywnymi gniazdami TCP
-  lwIP z ESP-IDF. Obejmuje połączenie z timeoutem, operacje
+- **impl/esp32:** ograniczona pula uchwytów HAL nad gniazdami z jhbase
+  (`jb/socket.h`) i natywnym lwIP z ESP-IDF. Obejmuje połączenie z timeoutem, operacje
   `bind`/`listen`/`accept`, zamykanie oraz sprawdzanie gotowości przez `select()`.
   Gniazda pozostają nieblokujące: wysyłanie do odbiorcy, który przestał
   czytać, zwraca częściową liczbę bajtów albo `HAL_EAGAIN`, zamiast wstrzymać
@@ -1884,7 +1966,7 @@ void hal_tcp_listener_close(hal_tcp_listener_t listener);
   i nasłuchiwacza. Pozwala ustawić wynik połączenia, wstrzykiwać bajty RX,
   rejestrować zawartość TX i zdalny punkt końcowy oraz utrzymuje osobną kolejkę
   oczekujących klientów dla każdego nasłuchiwacza.
-- **backend hostowy:** pula gniazd wspólna z backendem ESP32, działająca nad
+- **backend hostowy:** te same gniazda z jhbase co w backendzie ESP32, nad
   gniazdami TCP systemu operacyjnego, z tym samym połączeniem z timeoutem,
   operacjami `bind`/`listen`/`accept`, sprawdzaniem gotowości i nieblokującym
   wysyłaniem; `test_hal_host_network` uruchamia ją na loopbacku.
@@ -1908,10 +1990,13 @@ void        hal_mock_tcp_set_next_rx(const uint8_t *payload, uint16_t len);
 bool        hal_mock_tcp_queue_next_rx(const uint8_t *payload, uint16_t len);
 const uint8_t *hal_mock_tcp_get_last_tx_payload(hal_tcp_socket_t socket);
 uint16_t    hal_mock_tcp_get_last_tx_len(hal_tcp_socket_t socket);
+uint16_t    hal_mock_tcp_get_unread_len(hal_tcp_socket_t socket);
 bool        hal_mock_tcp_get_remote_endpoint(hal_tcp_socket_t socket,
                                              hal_net_endpoint_t *out);
 bool        hal_mock_tcp_listener_inject_client(hal_tcp_listener_t listener,
                                                 const hal_net_endpoint_t *remote);
+bool        hal_mock_tcp_listener_inject_ended_client(
+    hal_tcp_listener_t listener, const hal_net_endpoint_t *remote);
 uint16_t    hal_mock_tcp_listener_get_local_port(hal_tcp_listener_t listener);
 uint8_t     hal_mock_tcp_listener_get_backlog(hal_tcp_listener_t listener);
 uint8_t     hal_mock_tcp_listener_get_pending_count(hal_tcp_listener_t listener);

@@ -42,7 +42,7 @@ jh_managed_framework_configure_sources()
 jh_littlefs_source_manifest(JH_LITTLEFS_TEST_SOURCES
     JH_LITTLEFS_TEST_INCLUDE_DIRS)
 jh_sx126x_source_manifest(JH_SX126X_SOURCES JH_SX126X_INCLUDE_DIRS)
-jh_jhbase_sha256_sources(JH_JHBASE_SHA256_SOURCES)
+jh_jhbase_sources(JH_JHBASE_SOURCES)
 
 option(JH_ENABLE_FREERTOS_POSIX_TESTS
     "Build host FreeRTOS POSIX scheduler regression tests"
@@ -148,8 +148,8 @@ set(UTIL_SOURCES
     ${SRC}/hal/gps/gps_nmea_parser.cpp
     ${SRC}/hal/gps/hal_gps_nmea_utils.cpp
     ${SRC}/hal/gps/hal_gps_core.cpp
-    ${SRC}/hal/network/http/hal_http_server.cpp
-    ${SRC}/hal/network/http/hal_http_files.cpp
+    ${SRC}/hal/network/http/hal_http_server.c
+    ${SRC}/hal/network/http/hal_http_files.c
     ${SRC}/hal/network/websocket/hal_websocket.cpp
     ${SRC}/hal/network/net_console/hal_net_console.cpp
     ${SRC}/hal/network/net_commands/hal_net_commands.cpp
@@ -160,7 +160,7 @@ set(UTIL_SOURCES
     ${SRC}/hal/can/mcp2515/hal_can_mcp2515_config.cpp
     ${SRC}/hal/can/mcp251xfd/mcp251xfd_driver.cpp
     ${SRC}/hal/security/hal_crypto.cpp
-    ${JH_JHBASE_SHA256_SOURCES}
+    ${JH_JHBASE_SOURCES}
     ${SRC}/hal/security/hal_crc.cpp
     ${SRC}/hal/audio/hal_pga2311.cpp
     ${SRC}/hal/network/wireguard/core/crypto/blake2s.c
@@ -351,10 +351,11 @@ jh_enable_host_warnings(hal_mock)
 include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/jh_host_network.cmake)
 jh_add_host_network_library(hal_host_network)
 jh_enable_host_warnings(hal_host_network ERRORS)
-# A short first-byte timeout lets test_hal_host_network watch the server
-# close a silent client on the real clock.
+# Short first-byte timeouts let test_hal_host_network watch the servers refuse
+# silent and late clients on the real clock.
 target_compile_definitions(hal_host_network PUBLIC
-    HAL_HTTP_SERVER_FIRST_BYTE_TIMEOUT_MS=300u)
+    HAL_HTTP_SERVER_FIRST_BYTE_TIMEOUT_MS=300u
+    HAL_WEBSOCKET_FIRST_BYTE_TIMEOUT_MS=300u)
 
 # ── Host FreeRTOS POSIX test library ──────────────────────────────────────────
 if(JH_ENABLE_FREERTOS_POSIX_TESTS)

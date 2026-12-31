@@ -10,11 +10,13 @@
 
 #include "jh_lwip_status.h"
 #include "jh_lwip_tcp.h"
+#include "jh_net_wait.h"
 
 #include <string.h>
 
 /* One count for all sockets: a reopened socket cannot repeat a number that a
- * caller of the earlier one still waits for. Runs inside the lwIP lock. */
+ * caller of the earlier one still waits for. The backend lets one call at
+ * a time reach the sockets. */
 static uint32_t s_last_attempt = 0u;
 
 static uint32_t next_attempt(void) {
@@ -77,10 +79,28 @@ static void error_callback(void *argument, err_t status) {
   socket->state = JH_LWIP_TCP_ERROR;
 }
 
-static void configure_callbacks(jh_lwip_tcp_socket_t *socket) {
+static void free_received(jh_lwip_tcp_socket_t *socket) {
+  if (socket->receive_packet != nullptr) {
+    pbuf_free(socket->receive_packet);
+  }
+  socket->receive_packet = nullptr;
+  socket->receive_length = 0u;
+}
+
+/* A connection that ends before the accept is never handed out, and its bytes
+ * would only keep buffers from the others. */
+static void pending_error_callback(void *argument, err_t status) {
+  error_callback(argument, status);
+  if (argument != nullptr) {
+    free_received((jh_lwip_tcp_socket_t *)argument);
+  }
+}
+
+static void configure_callbacks(jh_lwip_tcp_socket_t *socket,
+                                tcp_err_fn on_error) {
   tcp_arg(socket->pcb, socket);
   tcp_recv(socket->pcb, receive_callback);
-  tcp_err(socket->pcb, error_callback);
+  tcp_err(socket->pcb, on_error);
 }
 
 static void
@@ -102,10 +122,34 @@ abort_pending_connection(jh_lwip_tcp_pending_connection_t *pending) {
     tcp_abort(pending->socket.pcb);
     pending->socket.pcb = nullptr;
   }
-  if (pending->socket.receive_packet != nullptr) {
-    pbuf_free(pending->socket.receive_packet);
-  }
+  free_received(&pending->socket);
   reset_pending_connection(pending);
+}
+
+static jh_lwip_tcp_pending_connection_t *
+take_first_pending(jh_lwip_tcp_listener_t *listener) {
+  jh_lwip_tcp_pending_connection_t *pending =
+      &listener->pending[listener->pending_head];
+  listener->pending_head =
+      (listener->pending_head + 1u) % HAL_LWIP_TCP_ACCEPT_QUEUE_DEPTH;
+  --listener->pending_count;
+  return pending;
+}
+
+/* A connection that ends while it waits keeps its place in the queue, and
+ * jh_lwip_tcp_listener_can_accept() does not report it. A queue full of such
+ * connections would refuse every new one. */
+static void drop_ended_connections(jh_lwip_tcp_listener_t *listener) {
+  while (listener->pending_count > 0u &&
+         listener->pending[listener->pending_head].socket.pcb == nullptr) {
+    abort_pending_connection(take_first_pending(listener));
+  }
+}
+
+static bool make_pending_room(jh_lwip_tcp_listener_t *listener) {
+  drop_ended_connections(listener);
+  return listener->pending_count < listener->backlog &&
+         listener->pending_count < HAL_LWIP_TCP_ACCEPT_QUEUE_DEPTH;
 }
 
 static err_t accept_callback(void *argument, struct tcp_pcb *new_pcb,
@@ -113,8 +157,7 @@ static err_t accept_callback(void *argument, struct tcp_pcb *new_pcb,
   jh_lwip_tcp_listener_t *listener = (jh_lwip_tcp_listener_t *)argument;
   if (listener == nullptr || new_pcb == nullptr || status != ERR_OK ||
       !listener->listening || !IP_IS_V4(&new_pcb->remote_ip) ||
-      listener->pending_count >= listener->backlog ||
-      listener->pending_count >= HAL_LWIP_TCP_ACCEPT_QUEUE_DEPTH) {
+      !make_pending_room(listener)) {
     if (new_pcb != nullptr) {
       tcp_abort(new_pcb);
       return ERR_ABRT;
@@ -134,7 +177,7 @@ static err_t accept_callback(void *argument, struct tcp_pcb *new_pcb,
   pending->socket.last_error = ERR_OK;
   ip4_addr_copy(pending->remote_address, *ip_2_ip4(&new_pcb->remote_ip));
   pending->remote_port = new_pcb->remote_port;
-  configure_callbacks(&pending->socket);
+  configure_callbacks(&pending->socket, pending_error_callback);
   tcp_backlog_delayed(new_pcb);
   ++listener->pending_count;
   return ERR_OK;
@@ -162,10 +205,16 @@ void jh_lwip_tcp_socket_close(jh_lwip_tcp_socket_t *socket) {
       tcp_abort(socket->pcb);
     }
   }
-  if (socket->receive_packet != nullptr) {
-    pbuf_free(socket->receive_packet);
-  }
+  free_received(socket);
+  const uint32_t attempt = socket->attempt;
   jh_lwip_tcp_socket_init(socket);
+  socket->attempt = attempt;
+}
+
+void jh_lwip_tcp_socket_new_attempt(jh_lwip_tcp_socket_t *socket) {
+  if (socket != nullptr) {
+    socket->attempt = next_attempt();
+  }
 }
 
 hal_status_t jh_lwip_tcp_socket_connect(jh_lwip_tcp_socket_t *socket,
@@ -176,17 +225,17 @@ hal_status_t jh_lwip_tcp_socket_connect(jh_lwip_tcp_socket_t *socket,
   }
 
   jh_lwip_tcp_socket_close(socket);
+  jh_lwip_tcp_socket_new_attempt(socket);
   socket->pcb = tcp_new_ip_type(IPADDR_TYPE_V4);
   if (socket->pcb == nullptr) {
     return HAL_ENOMEM;
   }
-  configure_callbacks(socket);
+  configure_callbacks(socket, error_callback);
 
   ip_addr_t destination;
   IP_SET_TYPE_VAL(destination, IPADDR_TYPE_V4);
   ip4_addr_copy(*ip_2_ip4(&destination), *remote_address);
   socket->state = JH_LWIP_TCP_CONNECTING;
-  socket->attempt = next_attempt();
   const err_t status =
       tcp_connect(socket->pcb, &destination, remote_port, connected_callback);
   if (status != ERR_OK) {
@@ -219,7 +268,8 @@ jh_lwip_tcp_socket_connection_status(const jh_lwip_tcp_socket_t *socket) {
 hal_status_t
 jh_lwip_tcp_socket_attempt_status(const jh_lwip_tcp_socket_t *socket,
                                   uint32_t attempt) {
-  if (socket != nullptr && attempt != 0u && socket->attempt != attempt) {
+  if (socket != nullptr && attempt != 0u &&
+      (socket->attempt != attempt || socket->state == JH_LWIP_TCP_CLOSED)) {
     return HAL_ECANCELED;
   }
   const hal_status_t status = jh_lwip_tcp_socket_connection_status(socket);
@@ -228,11 +278,28 @@ jh_lwip_tcp_socket_attempt_status(const jh_lwip_tcp_socket_t *socket,
              : status;
 }
 
-void jh_lwip_tcp_socket_end_attempt(jh_lwip_tcp_socket_t *socket,
-                                    uint32_t attempt) {
-  if (socket != nullptr && socket->attempt == attempt) {
-    jh_lwip_tcp_socket_close(socket);
+static bool limit_has_passed(hal_status_t status, uint32_t started,
+                             uint32_t timeout_ms) {
+  return (status == HAL_EAGAIN && jh_net_wait_is_over(started, timeout_ms)) ||
+         (status == HAL_OK && jh_net_wait_is_late(started, timeout_ms));
+}
+
+hal_status_t jh_lwip_tcp_socket_connect_step(jh_lwip_tcp_socket_t *socket,
+                                             uint32_t attempt, uint32_t started,
+                                             uint32_t timeout_ms) {
+  const hal_status_t status =
+      jh_lwip_tcp_socket_attempt_status(socket, attempt);
+  if (!limit_has_passed(status, started, timeout_ms)) {
+    return status;
   }
+  jh_lwip_tcp_socket_close(socket);
+  return HAL_ETIMEOUT;
+}
+
+/* A peer that has ended its own side still takes data. */
+static bool can_take_data(const jh_lwip_tcp_socket_t *socket) {
+  return socket->pcb != nullptr && (socket->state == JH_LWIP_TCP_CONNECTED ||
+                                    socket->state == JH_LWIP_TCP_REMOTE_CLOSED);
 }
 
 hal_status_t jh_lwip_tcp_socket_send(jh_lwip_tcp_socket_t *socket,
@@ -245,7 +312,7 @@ hal_status_t jh_lwip_tcp_socket_send(jh_lwip_tcp_socket_t *socket,
       (length > 0u && data == nullptr)) {
     return HAL_EINVAL;
   }
-  if (socket->pcb == nullptr || socket->state != JH_LWIP_TCP_CONNECTED) {
+  if (!can_take_data(socket)) {
     return HAL_ESTATE;
   }
   if (length == 0u) {
@@ -288,8 +355,11 @@ hal_status_t jh_lwip_tcp_socket_receive(jh_lwip_tcp_socket_t *socket,
       (max_length > 0u && buffer == nullptr)) {
     return HAL_EINVAL;
   }
-  if (max_length == 0u || socket->receive_length == 0u) {
+  if (max_length == 0u) {
     return HAL_OK;
+  }
+  if (socket->receive_length == 0u) {
+    return socket->state == JH_LWIP_TCP_ERROR ? HAL_EIO : HAL_OK;
   }
 
   size_t read_length = max_length;
@@ -316,7 +386,9 @@ hal_status_t jh_lwip_tcp_socket_receive(jh_lwip_tcp_socket_t *socket,
 }
 
 hal_status_t jh_lwip_tcp_socket_receive_step(jh_lwip_tcp_socket_t *socket,
-                                             uint32_t *attempt, void *buffer,
+                                             uint32_t *attempt,
+                                             uint32_t started,
+                                             uint32_t timeout_ms, void *buffer,
                                              size_t max_length,
                                              size_t *out_received) {
   if (socket == nullptr || attempt == nullptr) {
@@ -325,11 +397,12 @@ hal_status_t jh_lwip_tcp_socket_receive_step(jh_lwip_tcp_socket_t *socket,
   if (*attempt == 0u) {
     *attempt = socket->attempt;
   }
-  if (socket->attempt != 0u && socket->attempt != *attempt) {
+  if (socket->attempt != *attempt) {
     return HAL_ECANCELED;
   }
-  if (jh_lwip_tcp_socket_available(socket) == 0u &&
-      jh_lwip_tcp_socket_is_connected(socket)) {
+  if (jh_net_wait_is_late(started, timeout_ms) ||
+      (jh_lwip_tcp_socket_available(socket) == 0u &&
+       jh_lwip_tcp_socket_is_connected(socket))) {
     return HAL_EAGAIN;
   }
   return jh_lwip_tcp_socket_receive(socket, buffer, max_length, out_received);
@@ -345,8 +418,8 @@ bool jh_lwip_tcp_socket_is_connected(const jh_lwip_tcp_socket_t *socket) {
 }
 
 bool jh_lwip_tcp_socket_can_send(const jh_lwip_tcp_socket_t *socket) {
-  return socket != nullptr && socket->pcb != nullptr &&
-         socket->state == JH_LWIP_TCP_CONNECTED && tcp_sndbuf(socket->pcb) > 0u;
+  return socket != nullptr && can_take_data(socket) &&
+         tcp_sndbuf(socket->pcb) > 0u;
 }
 
 void jh_lwip_tcp_listener_init(jh_lwip_tcp_listener_t *listener) {
@@ -442,29 +515,20 @@ hal_status_t jh_lwip_tcp_listener_accept(jh_lwip_tcp_listener_t *listener,
     return HAL_ESTATE;
   }
 
-  while (listener->pending_count > 0u) {
-    jh_lwip_tcp_pending_connection_t *pending =
-        &listener->pending[listener->pending_head];
-    listener->pending_head =
-        (listener->pending_head + 1u) % HAL_LWIP_TCP_ACCEPT_QUEUE_DEPTH;
-    --listener->pending_count;
-
-    if (pending->socket.pcb == nullptr) {
-      abort_pending_connection(pending);
-      continue;
-    }
-
-    tcp_backlog_accepted(pending->socket.pcb);
-    jh_lwip_tcp_socket_close(out_socket);
-    *out_socket = pending->socket;
-    out_socket->attempt = next_attempt();
-    ip4_addr_copy(*out_remote_address, pending->remote_address);
-    *out_remote_port = pending->remote_port;
-    reset_pending_connection(pending);
-    configure_callbacks(out_socket);
-    return HAL_OK;
+  drop_ended_connections(listener);
+  if (listener->pending_count == 0u) {
+    return HAL_EAGAIN;
   }
-  return HAL_EAGAIN;
+  jh_lwip_tcp_pending_connection_t *pending = take_first_pending(listener);
+  tcp_backlog_accepted(pending->socket.pcb);
+  jh_lwip_tcp_socket_close(out_socket);
+  *out_socket = pending->socket;
+  jh_lwip_tcp_socket_new_attempt(out_socket);
+  ip4_addr_copy(*out_remote_address, pending->remote_address);
+  *out_remote_port = pending->remote_port;
+  reset_pending_connection(pending);
+  configure_callbacks(out_socket, error_callback);
+  return HAL_OK;
 }
 
 bool jh_lwip_tcp_listener_can_accept(const jh_lwip_tcp_listener_t *listener) {

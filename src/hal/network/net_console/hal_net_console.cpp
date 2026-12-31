@@ -39,6 +39,10 @@ struct net_console_client_t {
   uint32_t last_activity_ms;
 };
 
+const jh_net_request_limits_t s_login_limits = {
+    HAL_NET_CONSOLE_AUTH_FIRST_BYTE_TIMEOUT_MS, HAL_NET_CONSOLE_AUTH_TIMEOUT_MS,
+    HAL_NET_CONSOLE_AUTH_IDLE_TIMEOUT_MS};
+
 hal_tcp_listener_t s_listener = NULL;
 net_console_client_t s_clients[HAL_NET_CONSOLE_MAX_CLIENTS] = {};
 char s_password[HAL_NET_CONSOLE_PASSWORD_MAX] = {};
@@ -185,13 +189,10 @@ net_console_client_t *find_free_client(void) {
 }
 
 void accept_pending_clients(void) {
-  while (hal_tcp_listener_can_accept(s_listener)) {
-    hal_net_endpoint_t remote = {};
-    hal_tcp_socket_t socket = hal_tcp_listener_accept(s_listener, &remote, 0u);
-    if (!socket) {
-      return;
-    }
-
+  size_t budget = HAL_NET_CONSOLE_MAX_CLIENTS + 1u;
+  hal_net_endpoint_t remote = {};
+  while (hal_tcp_socket_t socket =
+             jh_net_accept_client(s_listener, &budget, &remote)) {
     net_console_client_t *slot = find_free_client();
     if (!slot) {
       (void)hal_tcp_socket_send(socket, kBusy, strlen(kBusy));
@@ -420,29 +421,16 @@ extern "C" void hal_net_console_poll(void) {
       continue;
     }
 
+    if (client->state == CLIENT_AUTH &&
+        jh_net_request_is_late(&s_login_limits, client->auth_len > 0u,
+                               client->accepted_ms, client->last_activity_ms)) {
+      close_client(client, true);
+      continue;
+    }
+
     process_client_rx(client);
     if (client->state == CLIENT_UNUSED) {
       continue;
-    }
-    if (client->state == CLIENT_AUTH) {
-      const uint32_t now_ms = hal_millis();
-      const bool first_byte_timeout =
-          client->auth_len == 0u &&
-          HAL_NET_CONSOLE_AUTH_FIRST_BYTE_TIMEOUT_MS > 0u &&
-          hal_elapsed_u32(now_ms, client->accepted_ms,
-                          HAL_NET_CONSOLE_AUTH_FIRST_BYTE_TIMEOUT_MS);
-      const bool auth_timeout =
-          HAL_NET_CONSOLE_AUTH_TIMEOUT_MS > 0u &&
-          hal_elapsed_u32(now_ms, client->accepted_ms,
-                          HAL_NET_CONSOLE_AUTH_TIMEOUT_MS);
-      const bool idle_timeout =
-          client->auth_len > 0u && HAL_NET_CONSOLE_AUTH_IDLE_TIMEOUT_MS > 0u &&
-          hal_elapsed_u32(now_ms, client->last_activity_ms,
-                          HAL_NET_CONSOLE_AUTH_IDLE_TIMEOUT_MS);
-      if (first_byte_timeout || auth_timeout || idle_timeout) {
-        close_client(client, true);
-        continue;
-      }
     }
     flush_client_tx(client);
     if (client->state == CLIENT_CLOSING && ring_empty(&client->tx)) {

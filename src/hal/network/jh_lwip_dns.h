@@ -243,7 +243,7 @@ static inline bool jh_lwip_dns_is_new(const hal_net_endpoint_t *found,
                                       size_t count,
                                       const hal_net_endpoint_t *candidate) {
   for (size_t index = 0u; index < count; ++index) {
-    if (jh_net_same_address(&found[index], candidate)) {
+    if (jb_net_same_address(&found[index], candidate)) {
       return false;
     }
   }

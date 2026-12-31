@@ -6,6 +6,7 @@
 #include "network_test_helpers.h"
 #include "utils/unity.h"
 
+#include <stdio.h>
 #include <string.h>
 
 static hal_tcp_socket_t accept_http_client(uint16_t port) {
@@ -42,6 +43,21 @@ static void assert_response_contains(hal_tcp_socket_t socket,
   memcpy(text, hal_mock_tcp_get_last_tx_payload(socket), len);
   text[len] = '\0';
   TEST_ASSERT_NOT_NULL(strstr(text, needle));
+}
+
+/** Check the whole answer and that the server has closed the connection. */
+static void expect_text_answer(hal_tcp_socket_t socket, const char *status,
+                               size_t content_length, const char *body) {
+  char expected[160];
+  snprintf(expected, sizeof(expected),
+           "HTTP/1.1 %s\r\nContent-Type: text/plain\r\n"
+           "Content-Length: %u\r\nConnection: close\r\n\r\n%s",
+           status, (unsigned)content_length, body);
+  const size_t length = strlen(expected);
+  TEST_ASSERT_EQUAL_UINT(length, hal_mock_tcp_get_last_tx_len(socket));
+  TEST_ASSERT_EQUAL_MEMORY(expected, hal_mock_tcp_get_last_tx_payload(socket),
+                           length);
+  TEST_ASSERT_FALSE(hal_tcp_socket_is_connected(socket));
 }
 
 #endif

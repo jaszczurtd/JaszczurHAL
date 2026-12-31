@@ -124,6 +124,18 @@ hal_status_t hal_websocket_server_start_ex(const hal_net_endpoint_t *local,
                                            const char *path);
 void hal_websocket_server_stop(void);
 bool hal_websocket_server_is_running(void);
+
+/**
+ * @brief Service accepts, handshakes and open clients.
+ *
+ * Call regularly from the application loop. A handshake whose last bytes the
+ * server finds after HAL_WEBSOCKET_FIRST_BYTE_TIMEOUT_MS,
+ * HAL_WEBSOCKET_HANDSHAKE_TIMEOUT_MS or HAL_WEBSOCKET_HANDSHAKE_IDLE_TIMEOUT_MS
+ * gets 408; 0 disables each limit.
+ *
+ * A client that has ended its connection before the accept gets no place. One
+ * call accepts at most HAL_WEBSOCKET_MAX_CLIENTS + 1 connections.
+ */
 void hal_websocket_server_poll(void);
 
 size_t hal_websocket_client_count(void);

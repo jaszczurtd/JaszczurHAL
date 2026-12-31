@@ -902,31 +902,50 @@ target_compile_definitions(test_lwip_raw_engines PRIVATE
 jh_enable_host_warnings(test_lwip_raw_engines ERRORS)
 add_test(NAME test_lwip_raw_engines COMMAND test_lwip_raw_engines)
 
-add_executable(test_rp2040_tcp_backend
-    test_rp2040_tcp_backend.cpp
-    fakes/lwip_fake.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/../src/hal/impl/rp2040/hal_tcp.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/../src/hal/network/jh_lwip_tcp.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/../src/utils/unity.c
+# One test drives the socket backends of both CYW43 targets on the fake lwIP.
+function(jh_add_cyw43_socket_backend_test NAME)
+    cmake_parse_arguments(BACKEND "" "" "SOURCES;INCLUDES;DEFINITIONS" ${ARGN})
+    add_executable(${NAME}
+        test_cyw43_socket_backend.cpp
+        fakes/cyw43_wifi_fake.cpp
+        fakes/lwip_fake.cpp
+        ${BACKEND_SOURCES}
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src/hal/network/jh_lwip_tcp.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src/hal/network/jh_lwip_udp.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src/utils/unity.c
+    )
+    target_include_directories(${NAME} PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/fakes
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src/hal/network/cyw43
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src/hal/network/cyw43/vendor/src
+        ${BACKEND_INCLUDES}
+    )
+    target_compile_definitions(${NAME} PRIVATE
+        ${BACKEND_DEFINITIONS}
+        HAL_ENABLE_WIFI=1
+        HAL_ENABLE_TCP=1
+        HAL_ENABLE_UDP=1
+        HAL_ENABLE_UNITY
+        UNITY_INCLUDE_CONFIG_H
+    )
+    jh_enable_host_warnings(${NAME} ERRORS)
+    add_test(NAME ${NAME} COMMAND ${NAME})
+endfunction()
+jh_add_cyw43_socket_backend_test(test_rp2040_socket_backend
+    SOURCES
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src/hal/impl/rp2040/hal_tcp.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src/hal/impl/rp2040/hal_udp.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src/hal/impl/rp2040/rp2040_cyw43_network_backend.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src/hal/impl/rp2040/drivers/rp2040/rp2040_cyw43_provider.cpp
+    DEFINITIONS
+        HAL_TARGET_RP2040=1
+        HAL_BOARD_PROFILE_RP_PICO_W=1
+        HAL_NETWORK_BACKEND_CYW43=1
+        HAL_CYW43_BUS_PICO_PIO=1
+        HAL_CYW43_STACK_LWIP=1
+        HAL_CYW43_MAX_TRANSACTION_BYTES=2048u
 )
-target_include_directories(test_rp2040_tcp_backend PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/fakes
-    ${CMAKE_CURRENT_SOURCE_DIR}/../src
-)
-target_compile_definitions(test_rp2040_tcp_backend PRIVATE
-    HAL_TARGET_RP2040=1
-    HAL_BOARD_PROFILE_RP_PICO_W=1
-    HAL_NETWORK_BACKEND_CYW43=1
-    HAL_CYW43_BUS_PICO_PIO=1
-    HAL_CYW43_STACK_LWIP=1
-    HAL_CYW43_MAX_TRANSACTION_BYTES=2048u
-    HAL_ENABLE_WIFI=1
-    HAL_ENABLE_TCP=1
-    HAL_ENABLE_UNITY
-    UNITY_INCLUDE_CONFIG_H
-)
-jh_enable_host_warnings(test_rp2040_tcp_backend ERRORS)
-add_test(NAME test_rp2040_tcp_backend COMMAND test_rp2040_tcp_backend)
 
 # The lookups of the lwIP backends, on a fake DNS client and on the one of
 # ESP-IDF. The HAL reads the DNS table of the latter, so an SDK update that
@@ -1905,6 +1924,16 @@ jh_generate_hardware_config(
     OUTPUT_ROOT ${CMAKE_BINARY_DIR}
     DEFINES HAL_ENABLE_WIFI HAL_ENABLE_TCP HAL_ENABLE_UDP HAL_ENABLE_BSD_SOCKETS)
 jh_pim730_assembly_arguments(_jh_nucleo_pim730_arguments)
+jh_add_cyw43_socket_backend_test(test_stm32_socket_backend
+    SOURCES
+        ${CMAKE_SOURCE_DIR}/src/hal/impl/stm32g474/drivers/stm32g474/stm32g474_cyw43_network_backend.cpp
+    INCLUDES
+        ${JH_BOARD_GENERATED_DIR}
+    DEFINITIONS
+        HAL_TARGET_STM32G474=1
+        "${JH_HARDWARE_DEFINITION}"
+        ${JH_BOARD_COMPILE_DEFINITIONS}
+)
 set(_jh_pim730_assembly_file
     ${CMAKE_CURRENT_BINARY_DIR}/hardware_config/pim730_assembly_arguments.cmake)
 file(WRITE ${_jh_pim730_assembly_file}
@@ -3200,6 +3229,43 @@ jh_enable_host_warnings(test_hal_tcp_mock_real_time ERRORS)
 add_test(NAME test_hal_tcp_mock_real_time COMMAND test_hal_tcp_mock_real_time)
 add_hal_test(test_hal_http_server)
 add_hal_test(test_hal_http_files)
+# The same tests with other limits, so that no two of them are equal.
+add_executable(test_hal_http_server_limits
+    test_hal_http_server.cpp
+    ${CMAKE_SOURCE_DIR}/src/hal/network/http/hal_http_server.c
+)
+target_compile_definitions(test_hal_http_server_limits PRIVATE
+    HAL_HTTP_SERVER_MAX_ROUTES=4u
+    HAL_HTTP_SERVER_MAX_CLIENTS=3u
+    HAL_HTTP_SERVER_REQUEST_BUFFER_SIZE=128u
+    HAL_HTTP_SERVER_RESPONSE_BUFFER_SIZE=60u
+    HAL_HTTP_SERVER_MAX_REQUEST_HEADERS=5u
+    HAL_HTTP_SERVER_MAX_RESPONSE_HEADERS=1u
+    HAL_HTTP_SERVER_RESPONSE_HEADER_SIZE=150u
+    HAL_HTTP_SERVER_RESPONSE_HEADER_NAME_MAX=12u
+    HAL_HTTP_SERVER_RESPONSE_HEADER_VALUE_MAX=70u
+    HAL_HTTP_SERVER_DEFAULT_BACKLOG=2u
+    HAL_HTTP_SERVER_ROUTE_PATH_MAX=20u
+    HAL_HTTP_SERVER_FIRST_BYTE_TIMEOUT_MS=900u
+    HAL_HTTP_SERVER_REQUEST_TIMEOUT_MS=3000u
+    HAL_HTTP_SERVER_IDLE_TIMEOUT_MS=1200u
+    HAL_HTTP_SERVER_RESPONSE_TIMEOUT_MS=2600u
+)
+add_executable(test_hal_http_files_limits
+    test_hal_http_files.cpp
+    ${CMAKE_SOURCE_DIR}/src/hal/network/http/hal_http_files.c
+)
+target_compile_definitions(test_hal_http_files_limits PRIVATE
+    HAL_HTTP_FILES_MAX_MOUNTS=3u
+    HAL_HTTP_FILES_PATH_MAX=30u
+    HAL_HTTP_FILES_ETAG_MAX=31u
+    HAL_HTTP_FILES_IO_BUFFER_SIZE=16u
+    HAL_HTTP_FILES_DEFAULT_INDEX="start.htm"
+)
+foreach(_test IN ITEMS test_hal_http_server_limits test_hal_http_files_limits)
+    target_link_libraries(${_test} PRIVATE hal_mock)
+    add_test(NAME ${_test} COMMAND ${_test})
+endforeach()
 add_hal_test(test_hal_websocket)
 # The host network backend over the build machine's loopback interface.
 add_executable(test_hal_host_network
@@ -3214,14 +3280,12 @@ target_compile_definitions(test_hal_host_network PRIVATE
 target_link_libraries(test_hal_host_network PRIVATE hal_host_network)
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     # The resolver tests hold getaddrinfo() back, answer test names and refuse
-    # a worker thread; the TCP tests make the system report a socket error and
-    # check the socket from another thread before connect() returns.
+    # a worker thread; the listener test looks at the queue length.
     target_compile_definitions(test_hal_host_network PRIVATE
         JH_TEST_WRAPPED_SYSTEM_CALLS)
     target_link_options(test_hal_host_network PRIVATE
         "-Wl,--wrap=getaddrinfo" "-Wl,--wrap=freeaddrinfo"
-        "-Wl,--wrap=jb_thread_start" "-Wl,--wrap=poll" "-Wl,--wrap=getsockopt"
-        "-Wl,--wrap=connect" "-Wl,--wrap=recv")
+        "-Wl,--wrap=jb_thread_start" "-Wl,--wrap=listen")
 endif()
 jh_enable_host_warnings(test_hal_host_network ERRORS)
 add_test(NAME test_hal_host_network COMMAND test_hal_host_network)
@@ -3456,9 +3520,7 @@ target_link_libraries(test_tools PRIVATE hal_mock)
 add_test(NAME test_tools COMMAND test_tools)
 
 if(JH_ENABLE_FUZZING)
-    add_hal_fuzzer(fuzz_http_server)
     add_hal_fuzzer(fuzz_websocket)
-    add_hal_fuzzer(fuzz_http_multipart)
 endif()
 
 # Every executable of this directory tree gets the memory ceiling of
