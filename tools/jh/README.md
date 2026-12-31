@@ -1436,6 +1436,14 @@ command calls the backend of `jh esp build` and checks the configured
 artifact manifest under the same lock. The dry-run plan shows the equivalent
 standalone commands.
 
+After a firmware build, `jh` prints the selected target, board and CPU. The
+plan takes `cpuArchName` and, for RP targets, `uf2Platform` from the registry.
+Before publishing RP artifacts, `jh` checks the family ID of every flash page
+in `firmware.uf2`, even on an incremental build. The summary includes the
+verified family ID. A malformed image or a family mismatch stops the build
+with exit code 5. The same check applies to a custom RP image before
+`--uf2-copy` writes it. With `--json`, the summary goes to stderr.
+
 `--neutral-identity` builds the selected native RP board with the neutral
 firmware under `vscode/neutral_fw/rp_pico`. It uses the project's build lock and
 places the neutral image in `neutral_identity/` in the artifact directory.
@@ -1494,6 +1502,14 @@ assembly, lists choices by default, and prompts with `--interactive`.
 Both selection commands update `jaszczurhal.local.json` in the
 project's `.vscode` directory.
 
+After saving a board, `select-board` refreshes IntelliSense for the base
+configuration. If the tools are unavailable, it keeps the selection and prints
+a warning. The same happens when `c_cpp_properties.json` has changed since the
+last refresh: its SHA-256 no longer matches `intelliSenseSha256` in
+`jaszczurhal.local.json`, or no checksum is stored.
+Use `--json` with an explicit selection to read `intelliSenseRefreshed`.
+The interactive prompt does not support `--json`.
+
 `jh ide upload --root <path> --project <path>` uses the project's upload
 strategy. RP boards with UF2 or serial upload use a private UF2 copy.
 If the configured `upload.bootselVolume` is missing and no port was selected,
@@ -1540,7 +1556,9 @@ file is normalized from its index blob, so unstaged edits stay untouched.
 ## VS Code and quality tools
 
 `jh ide refresh-intellisense --root <path> --project <path>` prepares the
-compile database and writes `.vscode/c_cpp_properties.json`. Use
+compile database and writes `.vscode/c_cpp_properties.json`, whatever the file
+contains. It stores the checksum of the new file in `jaszczurhal.local.json`
+and writes both under the project lock, so it waits for running builds. Use
 `--assembly <name>` or `--variant <id>` to select the database for that
 configuration. cpptools reads the database directly. CMake builds select
 `gcc-arm`, while ESP-IDF uses the compiler and flags from the database.

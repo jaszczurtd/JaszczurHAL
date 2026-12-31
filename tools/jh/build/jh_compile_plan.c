@@ -1,6 +1,7 @@
 /* The build plan of jh compile: the trees, commands and environment that
  * command_build of vscode/runtime/jh_vscode.py derives from the model, without
  * running them (jh_compile.h). C11. */
+#include "jh_bootsel.h"
 #include "jh_build_support.h"
 #include "jh_compile_internal.h"
 #include "jh_json_check.h"
@@ -25,16 +26,6 @@ static const char *const transient_keys[] = {
     "JH_VARIANT",          "JH_OTA_GENERATION", "JH_OTA_VERSION",
     "JH_USB_MANUFACTURER", "JH_USB_PRODUCT",    "JH_USB_VID",
     "JH_USB_PID"};
-
-static const char *const native_rp_targets[] = {"rp2040", "rp2350-arm",
-                                                "rp2350-riscv"};
-
-static bool native_rp(const char *target) {
-  for (size_t i = 0; i < 3; ++i)
-    if (target != NULL && strcmp(target, native_rp_targets[i]) == 0)
-      return true;
-  return false;
-}
 
 static const char *config_text(jh_compile_ctx_t *c, jb_json_tree_view_t config,
                                const char *key) {
@@ -204,7 +195,7 @@ static bool neutral_config(jh_compile_ctx_t *c, jb_json_tree_t *config) {
   const jb_json_tree_view_t view = cc_root(config);
   const char *toolchain = config_text(c, view, "toolchain");
   if (toolchain == NULL || strcmp(toolchain, "cmake") != 0 ||
-      !native_rp(config_text(c, view, "target")))
+      !jh_bootsel_family(config_text(c, view, "target")))
     return CC_UNSUPPORTED(
         c, jh_span("neutral firmware requires a native RP target"));
   const char *source = cc_path_join(c, c->root, "vscode/neutral_fw/rp_pico");
@@ -579,6 +570,27 @@ static const char *python_executable(jh_compile_ctx_t *c) {
                         "JH_COMPONENT_PYTHON");
 }
 
+static void rp_platform_args(jh_compile_ctx_t *c, jb_json_tree_t *argv) {
+  const char *picotool = cc_environment(c, "JH_PICOTOOL_EXECUTABLE");
+  if (picotool == NULL || picotool[0] == '\0')
+    picotool = host_tool(c, "picotool");
+  if (picotool == NULL)
+    picotool = cc_path_join(c, c->root,
+#ifdef _WIN32
+                            ".build/tools/picotool/picotool.exe"
+#else
+                            ".build/tools/picotool/picotool"
+#endif
+    );
+  if (picotool != NULL)
+    cc_append_text(
+        c, argv,
+        CC_TEXT(c, jh_span("-DJH_PICOTOOL_EXECUTABLE="), jh_span(picotool)));
+  cc_append_text(c, argv,
+                 c->options->upload ? "-DJH_CLI_PUBLISH=OFF"
+                                    : "-DJH_CLI_PUBLISH=ON");
+}
+
 /* platform_cmake_cache_args. */
 static void platform_args(jh_compile_ctx_t *c, jb_json_tree_view_t config,
                           const char *generator, jb_json_tree_t *argv) {
@@ -598,21 +610,6 @@ static void platform_args(jh_compile_ctx_t *c, jb_json_tree_view_t config,
                              jh_span("="), jh_span(cli_value(c, value))));
   }
   const char *ninja = host_tool(c, "ninja");
-  const char *picotool = cc_environment(c, "JH_PICOTOOL_EXECUTABLE");
-  if (picotool == NULL || picotool[0] == '\0')
-    picotool = host_tool(c, "picotool");
-  if (picotool == NULL && native_rp(target))
-    picotool = esp_join(
-        &c->e,
-        esp_join(&c->e,
-                 esp_join(&c->e, esp_join(&c->e, c->root, ".build"), "tools"),
-                 "picotool"),
-#ifdef _WIN32
-        "picotool.exe"
-#else
-        "picotool"
-#endif
-    );
   const char *openocd = host_tool(c, "openocd");
   bool ninja_generator = strlen(generator) == 5;
   for (size_t i = 0; ninja_generator && i < 5; ++i)
@@ -620,10 +617,8 @@ static void platform_args(jh_compile_ctx_t *c, jb_json_tree_view_t config,
   if (ninja != NULL && ninja_generator)
     cc_append_text(
         c, argv, CC_TEXT(c, jh_span("-DCMAKE_MAKE_PROGRAM="), jh_span(ninja)));
-  if (picotool != NULL && native_rp(target))
-    cc_append_text(
-        c, argv,
-        CC_TEXT(c, jh_span("-DJH_PICOTOOL_EXECUTABLE="), jh_span(picotool)));
+  if (jh_bootsel_family(target))
+    rp_platform_args(c, argv);
   if (openocd != NULL && target != NULL && strcmp(target, "stm32g474") == 0)
     cc_append_text(c, argv,
                    CC_TEXT(c, jh_span("-DOPENOCD_BIN="), jh_span(openocd)));
@@ -935,7 +930,7 @@ static bool cmake_plan(jh_compile_ctx_t *c, jb_json_tree_view_t config,
     for (size_t i = 0; i < 4; ++i)
       (void)esp_push(&c->e, &published, jh_span(always[i]));
     const char *target = config_text(c, config, "target");
-    if (native_rp(target)) {
+    if (jh_bootsel_family(target)) {
       (void)esp_push(&c->e, &published, jh_span("firmware.uf2"));
       if (!c->options->neutral_identity &&
           jh_list_contains(&c->resolved_features, jh_span("HAL_ENABLE_OTA")))
@@ -1096,6 +1091,22 @@ static bool esp_plan(jh_compile_ctx_t *c, jb_json_tree_view_t config,
   return cc_ok(c);
 }
 
+static void plan_architecture(jh_compile_ctx_t *c, jb_json_tree_t *plan,
+                              jb_json_tree_view_t config) {
+  const char *id = config_text(c, config, "target");
+  if (!id)
+    return;
+  const jh_board_descriptor_t *target =
+      jh_board_registry_find(&c->e.boards.targets, jh_span(id));
+  if (target) {
+    cc_set(c, plan, "cpuArchName",
+           cc_get(cc_get(target->root, "architecture"), "cpuArchName"));
+    if (jh_bootsel_family(id))
+      cc_set(c, plan, "uf2Platform",
+             cc_get(cc_get(target->root, "build"), "platform"));
+  }
+}
+
 bool cc_plan(jh_compile_ctx_t *c, jb_json_tree_t *config,
              jb_json_tree_t **out) {
   if (!load_host(c))
@@ -1103,6 +1114,7 @@ bool cc_plan(jh_compile_ctx_t *c, jb_json_tree_t *config,
   jb_json_tree_t *plan = cc_object(c);
   const jb_json_tree_view_t root = cc_root(config);
   const char *toolchain = cc_str(c, cc_get(root, "toolchain"));
+  plan_architecture(c, plan, root);
   jb_json_tree_t *debug = cc_bool(c, c->options->debug);
   cc_set(c, plan, "debug", cc_root(debug));
   jb_json_tree_destroy(debug);
@@ -1253,7 +1265,7 @@ static void clean_project(jh_compile_ctx_t *c, jb_json_tree_view_t config) {
                           NULL};
   const char *toolchain = config_text(c, config, "toolchain");
   if (managed_root(c) && toolchain && strcmp(toolchain, "cmake") == 0 &&
-      native_rp(config_text(c, config, "target"))) {
+      jh_bootsel_family(config_text(c, config, "target"))) {
     const char *neutral =
         esp_join(&c->e, managed_cmake_root(c), NEUTRAL_IDENTITY);
     const char *variant = config_text(c, config, "variant");

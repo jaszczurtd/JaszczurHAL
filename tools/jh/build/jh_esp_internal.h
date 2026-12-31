@@ -15,7 +15,7 @@
 #define JH_ESP_MANIFEST "jh_esp_idf_artifacts.json"
 #define JH_ESP_FLASH_LOG "flash.log"
 #define JH_ESP_GENERATED_DIR "generated/jaszczurhal"
-#define JH_ESP_MAX_BYTES (64u * 1024u * 1024u)
+#define JH_ESP_MAX_BYTES ((size_t)64 * 1024 * 1024)
 
 /* The build model of resolve_build_model. Paths are canonical; lists hold
  * jb_string_t. */

@@ -8,6 +8,8 @@
 #include "jh_compile.h"
 #include "jh_esp_internal.h"
 #include "jh_host_tools.h"
+#include "jh_ide_state.h"
+#include "jh_json_digest.h"
 #include "jh_process_support.h"
 #include "jh_python_repr.h"
 #include <jb/filesystem.h>
@@ -18,6 +20,9 @@
 #else
 #include <unistd.h>
 #endif
+
+#define EDITOR_SETTINGS ".vscode/c_cpp_properties.json"
+#define EDITOR_SETTINGS_SHA256 "intelliSenseSha256"
 
 /* The path of this executable, or an empty string when the system cannot
  * name it. */
@@ -71,62 +76,119 @@ const char *jh_cli_executable(jh_cli_t *ctx, const char *root) {
   return self_path(ctx);
 }
 
+static bool editor_settings(jh_cli_t *ctx, jb_json_span_t module,
+                            jb_json_span_t database, bool cmake,
+                            esp_json_t *json) {
+  jh_esp_t writer = {.failure = &ctx->failure};
+  if (esp_json_begin(&writer, json)) {
+    esp_json_array(json, "configurations");
+    esp_json_object(json, NULL);
+    esp_json_string(json, "name", module);
+    esp_json_string(json, "compileCommands", database);
+    esp_json_string(json, "compilerPath", jh_span(""));
+    esp_json_string(json, "cStandard", jh_span("c11"));
+    esp_json_string(json, "cppStandard", jh_span("gnu++17"));
+    if (cmake)
+      esp_json_string(json, "intelliSenseMode", jh_span("gcc-arm"));
+    esp_json_object_end(json);
+    esp_json_array_end(json);
+    esp_json_u64(json, "version", 4);
+  }
+  esp_json_end(json);
+  return jh_cli_ok(ctx, json->status) &&
+         jh_cli_ok(ctx, jh_append(&json->text, "\n"));
+}
+
+/* An automatic refresh replaces only what the last refresh has written, so
+ * a single path that the user has changed stays. */
+static bool may_replace_settings(jh_cli_t *ctx, const char *project,
+                                 const char *path, jb_json_span_t next) {
+  jb_file_data_t file = {0};
+  const hal_status_t status = jb_file_read(path, JH_ESP_MAX_BYTES, &file);
+  if (status != HAL_OK)
+    return status == HAL_ENOENT;
+  const jb_json_span_t current = {(const char *)file.data, file.length};
+  char sha256[65];
+  jh_sha256_data_hex(current.data, current.length, sha256);
+  const bool same = jh_span_equal(current, next);
+  jb_file_release(&file);
+  return same || jh_ide_state_has(ctx, project, EDITOR_SETTINGS_SHA256, sha256);
+}
+
+/* The caller holds the lock of the project. */
+static bool write_settings(jh_cli_t *ctx, const char *project, const char *path,
+                           jb_json_span_t contents, bool automatic,
+                           bool *changed) {
+  if (automatic && !may_replace_settings(ctx, project, path, contents))
+    return jh_cli_require(ctx, HAL_EPERM, 1,
+                          "kept a " EDITOR_SETTINGS
+                          " that the last refresh did not write");
+  if (!jh_cli_ok(ctx,
+                 jh_write_generated(path, contents, changed, &ctx->failure))) {
+    ctx->failure.exit_code = 1;
+    return false;
+  }
+  char sha256[65];
+  jh_sha256_data_hex(contents.data, contents.length, sha256);
+  const jh_ide_state_edit_t edit = {EDITOR_SETTINGS_SHA256, sha256};
+  return jh_ide_state_save_locked(ctx, project, &edit, 1);
+}
+
+static void report_settings(jh_cli_t *ctx, jb_json_span_t database,
+                            const char *path, bool automatic, bool changed) {
+  if (!ctx->json) {
+    (void)jh_cli_stdout(
+        ctx, jh_cli_join(ctx, JH_PARTS(jh_span("Compile database: "), database,
+                                       jh_span("\nWrote "), jh_span(path),
+                                       jh_span("\n"))));
+    return;
+  }
+  if (automatic)
+    return;
+  jh_result_begin(ctx, 6 * (database.length + strlen(path)) + 256, 8);
+  jh_result_text(ctx, "command", "ide.refresh-intellisense");
+  jh_result_text(ctx, "status", "HAL_OK");
+  jh_result_string(ctx, "compileDatabase", database);
+  jh_result_text(ctx, "output", path);
+  jh_result_boolean(ctx, "changed", changed);
+  (void)jh_result_finish(ctx);
+}
+
+/* The caller holds the lock of the project. */
 static void publish_intellisense(jh_cli_t *ctx, jb_json_tree_view_t config,
-                                 jb_json_tree_view_t plan) {
-  jb_json_span_t database = {0}, module = {0}, project = {0}, toolchain = {0};
+                                 jb_json_tree_view_t plan, bool automatic) {
+  jb_json_span_t database = {0}, module = {0}, directory = {0}, toolchain = {0};
   if (!jh_cli_require(
           ctx,
           jh_json_string(jh_json_field(plan, "compileDatabase"), &database) &&
                   jh_json_string(jh_json_field(config, "module"), &module) &&
                   jh_json_string(jh_json_field(config, "_projectDir"),
-                                 &project) &&
+                                 &directory) &&
                   jh_json_string(jh_json_field(config, "toolchain"), &toolchain)
               ? HAL_OK
               : HAL_ECONFIG,
           1, "build did not publish an IntelliSense database"))
     return;
-  const char *path = jh_cli_path(ctx, ".vscode/c_cpp_properties.json",
-                                 jh_cli_text(ctx, JH_PARTS(project)), false);
-  if (ctx->failure.status != HAL_OK)
-    return;
-  jh_esp_t writer = {.failure = &ctx->failure};
-  esp_json_t json;
-  if (esp_json_begin(&writer, &json)) {
-    esp_json_array(&json, "configurations");
-    esp_json_object(&json, NULL);
-    esp_json_string(&json, "name", module);
-    esp_json_string(&json, "compileCommands", database);
-    esp_json_string(&json, "compilerPath", jh_span(""));
-    esp_json_string(&json, "cStandard", jh_span("c11"));
-    esp_json_string(&json, "cppStandard", jh_span("gnu++17"));
-    if (jh_span_equal(toolchain, jh_span("cmake")))
-      esp_json_string(&json, "intelliSenseMode", jh_span("gcc-arm"));
-    esp_json_object_end(&json);
-    esp_json_array_end(&json);
-    esp_json_u64(&json, "version", 4);
-  }
-  esp_json_end(&json);
+  const char *project = jh_cli_text(ctx, JH_PARTS(directory));
+  const char *path = jh_cli_path(ctx, EDITOR_SETTINGS, project, false);
+  esp_json_t json = {0};
   bool changed = false;
-  if (jh_cli_ok(ctx, json.status) &&
-      jh_cli_ok(ctx, jh_append(&json.text, "\n"))) {
-    if (!jh_cli_ok(ctx, jh_write_generated(path, jh_string_span(&json.text),
-                                           &changed, &ctx->failure)))
-      ctx->failure.exit_code = 1;
-    else if (ctx->json) {
-      jh_result_begin(ctx, 6 * (database.length + strlen(path)) + 256, 8);
-      jh_result_text(ctx, "command", "ide.refresh-intellisense");
-      jh_result_text(ctx, "status", "HAL_OK");
-      jh_result_string(ctx, "compileDatabase", database);
-      jh_result_text(ctx, "output", path);
-      jh_result_boolean(ctx, "changed", changed);
-      (void)jh_result_finish(ctx);
-    } else
-      (void)jh_cli_stdout(
-          ctx, jh_cli_join(ctx, JH_PARTS(jh_span("Compile database: "),
-                                         database, jh_span("\nWrote "),
-                                         jh_span(path), jh_span("\n"))));
-  }
+  if (ctx->failure.status == HAL_OK &&
+      editor_settings(ctx, module, database,
+                      jh_span_equal(toolchain, jh_span("cmake")), &json) &&
+      write_settings(ctx, project, path, jh_string_span(&json.text), automatic,
+                     &changed))
+    report_settings(ctx, database, path, automatic, changed);
   jb_string_destroy(&json.text);
+}
+
+static void refresh_intellisense(jh_cli_t *ctx, const char *project,
+                                 jb_json_tree_view_t config,
+                                 jb_json_tree_view_t plan) {
+  jh_process_directory_lock_t *lock = NULL;
+  if (jh_ide_state_lock(ctx, project, &lock))
+    publish_intellisense(ctx, config, plan, false);
+  (void)jh_process_unlock_directory(&lock);
 }
 
 typedef struct {
@@ -203,10 +265,13 @@ static void print_config(jh_cli_t *ctx, jb_json_tree_view_t config) {
   jb_string_destroy(&text);
 }
 
-static void print_selection(jh_cli_t *ctx, jb_json_tree_view_t config) {
+static void print_selection(jh_cli_t *ctx, jb_json_tree_view_t config,
+                            bool refreshed) {
   jh_result_begin(ctx, jh_cli_list_bytes(&ctx->strings) + 1024, 8);
-  jh_result_text(ctx, "command", "ide.resolve-selection");
+  jh_result_text(ctx, "command", ctx->command->name);
   jh_result_text(ctx, "status", "HAL_OK");
+  if (!strcmp(ctx->command->name, "ide.select-board"))
+    jh_result_boolean(ctx, "intelliSenseRefreshed", refreshed);
   const char *keys[] = {"target", "board", "assembly"};
   for (size_t i = 0; i < COUNTOF(keys); ++i) {
     const jb_json_tree_view_t value = jh_json_field(config, keys[i]);
@@ -236,6 +301,91 @@ bool jh_cli_run_build(jh_cli_t *ctx, const jh_compile_options_t *options,
     ctx->failure.exit_code = code == 2 && !esp ? 3 : 5;
   }
   return false;
+}
+
+#ifdef _WIN32
+static const char *editor_python(jh_cli_t *ctx, const char *python) {
+  /* The CMD launcher sets JH_COMPONENT_PYTHON for explicit and managed
+   * interpreters. Try py -3 before falling back to python on PATH. */
+  if (!*python && !*jh_host_env(ctx, "JH_COMPONENT_PYTHON")) {
+    const char *found = jh_windows_py3(ctx, jh_host_program(ctx, "py"));
+    if (found)
+      return found;
+  }
+  return python;
+}
+#endif
+
+static bool same_board(jh_cli_t *ctx, jb_json_tree_view_t selected,
+                       jb_json_tree_view_t current) {
+  const char *keys[] = {"target", "board", "assembly"};
+  for (size_t i = 0; i < COUNTOF(keys); ++i) {
+    jb_json_span_t a = {0}, b = {0};
+    const bool present = jh_json_string(jh_json_field(selected, keys[i]), &a);
+    if (present != jh_json_string(jh_json_field(current, keys[i]), &b) ||
+        (present && !jh_span_equal(a, b)))
+      return jh_cli_require(ctx, HAL_ECONFIG, 3,
+                            "board selection changed during refresh");
+  }
+  return true;
+}
+
+/* A second picker can save a new board between the build and this write. */
+static void publish_selection(jh_cli_t *ctx,
+                              const jh_compile_options_t *options,
+                              jb_json_tree_view_t selected,
+                              const jh_compile_t *compile) {
+  jh_process_directory_lock_t *lock = NULL;
+  jb_json_tree_t *fresh = NULL;
+  jb_json_tree_view_t current = {0}, built = {0}, plan = {0};
+  if (jh_ide_state_lock(ctx, options->project, &lock) &&
+      jh_cli_ok(ctx,
+                jh_compile_config(options, false, &fresh, &ctx->failure)) &&
+      jh_cli_ok(ctx, jb_json_tree_root(fresh, &current)) &&
+      jh_cli_ok(ctx, jb_json_tree_root(compile->config, &built)) &&
+      jh_cli_ok(ctx, jb_json_tree_root(compile->plan, &plan)) &&
+      same_board(ctx, selected, current) && same_board(ctx, selected, built))
+    publish_intellisense(ctx, built, plan, true);
+  jb_json_tree_destroy(fresh);
+  (void)jh_process_unlock_directory(&lock);
+}
+
+void jh_ide_refresh_selection(jh_cli_t *ctx,
+                              const jh_compile_options_t *selection,
+                              jb_json_tree_view_t config) {
+  jh_compile_options_t options = *selection;
+  options.target = options.board = options.assembly = "";
+  options.manifest_only = false;
+  options.compile_db = true;
+  options.log = ctx->json ? stderr : stdout;
+  options.canceled = jh_cli_canceled;
+#ifdef _WIN32
+  options.python = editor_python(ctx, "");
+#endif
+  options.jh = jh_cli_executable(ctx, options.root);
+  jh_compile_t compile;
+  jh_compile_init(&compile);
+  if (ctx->failure.status == HAL_OK &&
+      jh_cli_ok(ctx, jh_compile_plan(&options, &compile, &ctx->failure)) &&
+      jh_cli_run_build(ctx, &options, &compile))
+    publish_selection(ctx, &options, config, &compile);
+  jh_compile_destroy(&compile);
+  const bool refreshed = ctx->failure.status == HAL_OK;
+  if (!refreshed) {
+    if (ctx->failure.status == HAL_ENOMEM || ctx->failure.exit_code == 130)
+      return;
+    fprintf(stderr,
+            "warning: board saved but IntelliSense was not refreshed: %s. "
+            "Run Project: Refresh IntelliSense to retry; it "
+            "replaces " EDITOR_SETTINGS ".\n",
+            jb_string_size(&ctx->failure.message)
+                ? jb_string_data(&ctx->failure.message)
+                : hal_status_to_string(ctx->failure.status));
+    jh_failure_destroy(&ctx->failure);
+    jh_failure_init(&ctx->failure);
+  }
+  if (ctx->json)
+    print_selection(ctx, config, refreshed);
 }
 
 int jh_cli_compile(jh_cli_t *ctx) {
@@ -307,14 +457,8 @@ int jh_cli_compile(jh_cli_t *ctx) {
   options.bootsel_volume = a->values[opt_bootsel_volume];
   options.python = a->values[opt_python];
 #ifdef _WIN32
-  /* The CMD launcher sets JH_COMPONENT_PYTHON for explicit and managed
-   * interpreters. Try py -3 before falling back to python on PATH. */
-  if (editor_build && !model_only && !*options.python &&
-      !*jh_host_env(ctx, "JH_COMPONENT_PYTHON")) {
-    const char *python = jh_windows_py3(ctx, jh_host_program(ctx, "py"));
-    if (python)
-      options.python = python;
-  }
+  if (editor_build && !model_only)
+    options.python = editor_python(ctx, options.python);
 #endif
   options.jh = jh_cli_executable(ctx, root);
   options.verbose = a->present[opt_verbose];
@@ -357,7 +501,7 @@ int jh_cli_compile(jh_cli_t *ctx) {
         else if (list_ports)
           jh_cli_ide_list_ports(ctx, view);
         else
-          print_selection(ctx, view);
+          print_selection(ctx, view, false);
       }
     } else if (ctx->failure.exit_code == 2)
       ctx->failure.exit_code = 3;
@@ -390,7 +534,7 @@ int jh_cli_compile(jh_cli_t *ctx) {
   (void)jb_json_tree_root(compile.config, &config);
   (void)jb_json_tree_root(compile.plan, &plan);
   if (refresh) {
-    publish_intellisense(ctx, config, plan);
+    refresh_intellisense(ctx, options.project, config, plan);
   } else if (ctx->json) {
     /* Room for the paths of the copies. */
     const size_t copy = (compile.uf2 != NULL ? 2 * strlen(compile.uf2) : 0) +

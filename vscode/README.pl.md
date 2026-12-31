@@ -28,12 +28,26 @@ odzyskiwania, znajduje się w
 
 Uruchom `jh-vscode --help`, aby wyświetlić akcje i opcje.
 Także `debug-tools`, `check-hardware --watch`, `--help` i `--version`
-działają przez `jh`. Akcja `select-board` sprawdza poprawność wyboru
-przed zapisem ustawień lokalnych. Narzędzia SDK mogą wymagać Pythona.
+działają przez `jh`. Narzędzia SDK mogą wymagać Pythona.
 Przy natywnych buildach na Windows launcher CMD ustawia `JH_COMPONENT_PYTHON`
 na podstawie `JH_VSCODE_PYTHON`. Gdy obie zmienne są puste, korzysta
 z zarządzanego środowiska, jeśli jest dostępne. W razie braku skonfigurowanego
 interpretera `jh ide` sprawdza najpierw `py -3`, a potem `python` z `PATH`.
+
+Oba zadania `Project: Select board` sprawdzają wybór i zapisują go lokalnie,
+a następnie odświeżają IntelliSense dla podstawowej konfiguracji wybranej
+płytki lub montażu. W natywnych projektach RP CMake generuje bazę poleceń
+kompilacji bez linkowania firmware. ESP-IDF może wykonać pełną kompilację.
+Jeśli odświeżanie się nie uda, wybór pozostaje zapisany, a w terminalu pojawia
+się ostrzeżenie. Po uzupełnieniu brakujących narzędzi lub SDK uruchom
+`Project: Refresh IntelliSense`.
+
+Automatyczne odświeżanie zastępuje plik `.vscode/c_cpp_properties.json` tylko
+wtedy, gdy od ostatniego odświeżenia nic się w nim nie zmieniło. `jh` poznaje
+to po sumie SHA-256 zapisanej w `.vscode/jaszczurhal.local.json`, więc plik
+z jedną zmienioną ścieżką zostaje bez zmian. Gdy sumy brakuje, `jh` uznaje plik
+za własny plik użytkownika. Zadanie ręczne zastępuje go zawsze, a od tej chwili
+automatyczne odświeżanie znów podąża za wybraną płytką.
 
 Generowane pliki `tasks.json` przechowują polecenie uniksowe w `command` oraz
 dodają wariant dla Windows, który odczytuje ustawienie
@@ -508,6 +522,20 @@ dostępny artefakt `firmware.elf`. Zestawienie powstaje na podstawie
 `arm-none-eabi-objdump -h`. Dzieli zaalokowane sekcje na grupy FLASH/XIP, SRAM,
 PSRAM i OTHER oraz pokazuje ich położenie VMA/LMA, rozmiary i krótkie uwagi.
 Dodatkowe dane można wyłączyć przez `JH_VSCODE_MEMORY_OVERVIEW=0`.
+
+W ostatnim wierszu po kompilacji widać target, płytkę i nazwę procesora
+z rejestru targetów. Dla RP narzędzie pokazuje też identyfikator rodziny
+sprawdzony w pliku UF2. Dla płytki Pico komunikat ma postać
+
+```text
+Firmware: rp2040 / pico | ARM Cortex-M0+ | UF2 family verified: rp2040 (0xe48bff56)
+```
+
+Kontrola działa również wtedy, gdy Ninja nie ma nic do zrobienia. Jeśli na
+stronie pamięci flash brakuje identyfikatora rodziny lub jest on niezgodny
+z wybranym targetem, `jh` zatrzymuje build przed udostępnieniem firmware
+i rozpoczęciem wgrywania. Zmiana płytki zachowuje osobne katalogi do
+kompilacji przyrostowej.
 
 Akcje `monitor` uruchamiają `jh monitor` z projektem, jego skonfigurowanym
 portem oraz tożsamością USB projektu, gdy monitor ją śledzi.

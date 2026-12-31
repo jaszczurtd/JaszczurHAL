@@ -176,10 +176,36 @@ done:
   (void)jh_process_unlock_directory(&lock);
 }
 
+bool jh_ide_state_lock(jh_cli_t *ctx, const char *project,
+                       jh_process_directory_lock_t **lock) {
+  const hal_status_t locked = jh_process_lock_directory_mode(
+      project, false, jh_cli_canceled, NULL, NULL, stderr, lock);
+  return jh_cli_require(ctx, locked, locked == HAL_ECANCELED ? 130 : 3,
+                        "cannot lock project settings");
+}
+
+bool jh_ide_state_has(jh_cli_t *ctx, const char *project, const char *key,
+                      const char *text) {
+  jb_json_tree_t *state = NULL;
+  jb_json_tree_view_t view = {0};
+  jb_json_span_t value = {0};
+  bool exists = false;
+  const char *path = jh_cli_path(ctx, LOCAL_STATE, project, false);
+  const bool same =
+      jh_cli_ok(ctx,
+                jh_json_read_settings(&ctx->location, path, LOCAL_STATE_MAX,
+                                      &state, &exists, &ctx->failure)) &&
+      exists && jb_json_tree_root(state, &view) == HAL_OK &&
+      jh_json_string(jh_json_field(view, key), &value) &&
+      jh_span_equal(value, jh_span(text));
+  jb_json_tree_destroy(state);
+  return same;
+}
+
+/* The caller holds the lock of the project. */
 static bool edit_state(jh_cli_t *ctx, const char *project,
                        const jh_ide_state_edit_t *edits, size_t count,
                        bool drop_board) {
-  jh_process_directory_lock_t *lock = NULL;
   jb_json_tree_t *state = NULL, *overlay = NULL;
   jb_json_tree_view_t view = {0};
   jb_string_t text = {0};
@@ -189,13 +215,7 @@ static bool edit_state(jh_cli_t *ctx, const char *project,
   const jb_json_tree_format_t format = {LOCAL_STATE_MAX, 2, false, false};
   const char *settings = jh_cli_path(ctx, ".vscode", project, false);
   const char *path = jh_cli_path(ctx, LOCAL_STATE, project, false);
-  if (!jh_cli_install_cancellation(ctx))
-    return false;
-  const hal_status_t locked = jh_process_lock_directory_mode(
-      project, false, jh_cli_canceled, NULL, NULL, stderr, &lock);
-  if (!jh_cli_require(ctx, locked, locked == HAL_ECANCELED ? 130 : 3,
-                      "cannot lock project settings") ||
-      !jh_cli_ok(ctx,
+  if (!jh_cli_ok(ctx,
                  jh_json_read_settings(&ctx->location, path, LOCAL_STATE_MAX,
                                        &state, &exists, &ctx->failure)))
     goto done;
@@ -270,7 +290,6 @@ static bool edit_state(jh_cli_t *ctx, const char *project,
       !drop_board)
     add_ignore_rule(ctx, project);
 done:
-  (void)jh_process_unlock_directory(&lock);
   if (ctx->failure.status == HAL_OK && *removed)
     fprintf(ctx->json ? stderr : stdout,
             "Removed the board path selection (%s) from " LOCAL_STATE "\n",
@@ -281,12 +300,28 @@ done:
   return ctx->failure.status == HAL_OK;
 }
 
+static bool lock_and_edit_state(jh_cli_t *ctx, const char *project,
+                                const jh_ide_state_edit_t *edits, size_t count,
+                                bool drop_board) {
+  jh_process_directory_lock_t *lock = NULL;
+  const bool saved = jh_cli_install_cancellation(ctx) &&
+                     jh_ide_state_lock(ctx, project, &lock) &&
+                     edit_state(ctx, project, edits, count, drop_board);
+  (void)jh_process_unlock_directory(&lock);
+  return saved;
+}
+
 bool jh_ide_state_save(jh_cli_t *ctx, const char *project,
                        const jh_ide_state_edit_t *edits, size_t count) {
+  return lock_and_edit_state(ctx, project, edits, count, false);
+}
+
+bool jh_ide_state_save_locked(jh_cli_t *ctx, const char *project,
+                              const jh_ide_state_edit_t *edits, size_t count) {
   return edit_state(ctx, project, edits, count, false);
 }
 
 bool jh_ide_state_drop_board(jh_cli_t *ctx, const char *project) {
   const jh_ide_state_edit_t edits[] = {{"target", NULL}, {"board", NULL}};
-  return edit_state(ctx, project, edits, COUNTOF(edits), true);
+  return lock_and_edit_state(ctx, project, edits, COUNTOF(edits), true);
 }

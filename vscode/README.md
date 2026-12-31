@@ -24,12 +24,25 @@ native RP and ESP32-S3 OTA requirements, including firewall and recovery, see
 
 Run `jh-vscode --help` to see the actions and options. The launcher
 uses `jh` for `debug-tools`, `check-hardware --watch`, `--help` and `--version`
-as well as for builds and device actions. `select-board` validates the choice
-before saving it in local settings. SDK tools can still require Python.
+as well as for builds and device actions. SDK tools can still require Python.
 For native builds on Windows, the CMD launcher sets `JH_COMPONENT_PYTHON`
 from `JH_VSCODE_PYTHON` or uses the managed environment if neither variable
 is set. When no interpreter is configured, `jh ide` tries `py -3` before
 `python` on `PATH`.
+
+Both `Project: Select board` tasks validate and save your choice locally, then
+refresh IntelliSense for the base configuration of that board or assembly.
+For native RP projects, CMake generates the compile database without linking
+firmware. ESP-IDF may run a full build. If the refresh fails, the selection
+stays saved and the terminal shows a warning. After resolving a missing SDK or
+tool, run `Project: Refresh IntelliSense` to retry.
+
+The automatic refresh replaces `.vscode/c_cpp_properties.json` only while the
+file is exactly as the last refresh left it. `jh` recognizes it by the
+SHA-256 stored in `.vscode/jaszczurhal.local.json`, so a file with a single
+changed path stays as it is. Without a stored checksum, `jh` treats the file as
+yours. The manual task always replaces the file, and the automatic refresh
+follows the board again from then on.
 
 Generated `tasks.json` files keep the Unix command in `command` and add a
 Windows override that reads `jaszczurhal.vscodeEntryWindows`. Generated
@@ -471,6 +484,19 @@ The overview is derived from `arm-none-eabi-objdump -h`, groups allocated
 sections by FLASH/XIP, SRAM, PSRAM, and OTHER, and shows VMA/LMA placement,
 section sizes, and short notes. Set `JH_VSCODE_MEMORY_OVERVIEW=0` to suppress
 this extra console output.
+
+The final build line identifies the target, board and CPU from the target
+registry. For RP builds, it also shows the family ID checked in the UF2 file.
+For example, a build for Pico prints
+
+```text
+Firmware: rp2040 / pico | ARM Cortex-M0+ | UF2 family verified: rp2040 (0xe48bff56)
+```
+
+The check also runs when Ninja has no work to do. A missing or mismatched
+family ID on a flash page stops the build before `jh` publishes the firmware
+or starts the upload. Switching boards keeps each build directory available
+for incremental builds.
 
 The `monitor` actions run `jh monitor` with the project, its configured port
 and, when the monitor follows the project USB identity, that identity.

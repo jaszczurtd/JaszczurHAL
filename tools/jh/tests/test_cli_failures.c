@@ -20,6 +20,7 @@
 #include "jh_ota_upload.h"
 #include "jh_process_support.h"
 #include "jh_project_config.h"
+#include "jh_test_uf2.h"
 #include "jh_verify.h"
 #include <jb/filesystem.h>
 #include <jb/thread.h>
@@ -128,9 +129,9 @@ hal_status_t jh_test_bootsel_upload(const jh_bootsel_host_t *host,
                       !strcmp(request->port, "rp-alias")) &&
                      request->timeout_ms && request->expected;
   const bool valid = route &&
-                     jb_file_read(request->file, 128, &image) == HAL_OK &&
-                     image.length == strlen(content) &&
-                     !memcmp(image.data, content, image.length);
+                     jb_file_read(request->file, 512, &image) == HAL_OK &&
+                     image.length == 512 &&
+                     !memcmp(image.data + 32, content, strlen(content) + 1);
   jb_file_release(&image);
   if (!valid)
     return jh_fail_text(failure, HAL_ECONFIG, 4,
@@ -1679,14 +1680,18 @@ int main(int argc, char **argv) {
   if (argc == 5 && !strcmp(argv[1], "--build") &&
       !strcmp(argv[4], "firmware")) {
     const char *const names[] = {"firmware.elf", "firmware.hex", "firmware.bin",
-                                 "firmware.map", "firmware.uf2"};
+                                 "firmware.map"};
+    const char *label =
+        strstr(argv[2], "neutral_identity") ? "neutral" : "project";
+    const uint32_t family =
+        strstr(argv[2], "rp2350-arm") ? 0xe48bff59 : 0xe48bff56;
     jb_string_t file = {0};
     bool ok = jb_string_init(&file, jb_heap_allocator()) == HAL_OK;
     for (size_t i = 0; ok && i < COUNTOF(names); ++i)
       ok = join_path(argv[2], names[i], &file) &&
-           write_text(jb_string_data(&file), strstr(argv[2], "neutral_identity")
-                                                 ? "neutral"
-                                                 : "project");
+           write_text(jb_string_data(&file), label);
+    ok = ok && join_path(argv[2], "firmware.uf2", &file) &&
+         write_test_uf2(jb_string_data(&file), family, label);
     jb_string_destroy(&file);
     return ok ? 0 : 1;
   }

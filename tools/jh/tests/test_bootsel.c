@@ -2,24 +2,12 @@
 #include "jh_bootsel.h"
 #include "jh_json_file.h"
 #include "jh_test_support.h"
+#include "jh_test_uf2.h"
 #include <stdio.h>
 #include <string.h>
 
 static const char *artifact;
 static unsigned char image[4 * 512];
-
-static void make_block(unsigned char *block, uint32_t flags, uint32_t family,
-                       uint32_t number, uint32_t declared) {
-  memset(block, 0, 512);
-  jh_store_le32(block, 0x0a324655);
-  jh_store_le32(block + 4, 0x9e5d5157);
-  jh_store_le32(block + 8, flags);
-  jh_store_le32(block + 16, 256);
-  jh_store_le32(block + 20, number);
-  jh_store_le32(block + 24, declared);
-  jh_store_le32(block + 28, family);
-  jh_store_le32(block + 508, 0x0ab16f30);
-}
 
 static bool save(size_t size) {
   bool changed;
@@ -54,6 +42,43 @@ static void make_e10(unsigned char *block) {
   make_block(block, 0xa000, 0xe48bff57, 0, 2);
   memset(block + 32, 0xef, 256);
   jh_store_le32(block + 288, 0x9957e304);
+}
+
+static void check_firmware(size_t size, const char *target, bool accept) {
+  if (!save(size))
+    return;
+  jb_file_data_t contents = {0};
+  jh_failure_t failure = {0};
+  jh_failure_init(&failure);
+  const hal_status_t status = jh_bootsel_firmware(
+      artifact, jh_bootsel_family(target), &contents, &failure);
+  (void)expect(accept ? status == HAL_OK && contents.length == size &&
+                            !memcmp(contents.data, image, size)
+                      : status == HAL_EPROTO && !contents.data,
+               target);
+  jb_file_release(&contents);
+  jh_failure_destroy(&failure);
+}
+
+static void firmware_families(void) {
+  make_block(image, 0x2000, 0xe48bff56, 0, 1);
+  check_firmware(512, "rp2040", true);
+  check_firmware(512, "rp2350-arm", false);
+  make_e10(image);
+  make_block(image + 512, 0x2000, 0xe48bff59, 0, 1);
+  check_firmware(1024, "rp2350-arm", true);
+  check_firmware(1024, "rp2350-riscv", false);
+  make_block(image + 512, 0x2000, 0xe48bff5a, 0, 1);
+  check_firmware(1024, "rp2350-riscv", true);
+  check_firmware(1024, "rp2350-arm", false);
+  make_block(image + 512, 0x2000, 0xe48bff56, 0, 1);
+  check_firmware(1024, "rp2040", false);
+  make_block(image, 0x2000, 0xe48bff59, 0, 1);
+  check_firmware(1024, "rp2350-arm", false);
+  make_block(image, 0, 0xe48bff59, 0, 1);
+  check_firmware(512, "rp2350-arm", false);
+  make_block(image, 0x2000, 0xe48bff5b, 0, 1);
+  check_firmware(512, "rp2350-arm", false);
 }
 
 static void family_order(void) {
@@ -625,6 +650,7 @@ int main(int argc, char **argv) {
              "create artifact path")) {
     artifact = jb_string_data(&path);
     images();
+    firmware_families();
     family_order();
     transfers();
     transfers_by_family();

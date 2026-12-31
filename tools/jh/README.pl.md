@@ -1470,6 +1470,15 @@ krok builda kończy się kodem 5. W projektach ESP-IDF polecenie wywołuje
 backend `jh esp build` i sprawdza skonfigurowany manifest artefaktów pod
 tą samą blokadą. Plan dry-run pokazuje równoważne osobne polecenia.
 
+Po kompilacji firmware `jh` wypisuje wybrany target, płytkę i procesor.
+Plan pobiera z rejestru `cpuArchName`, a dla RP także `uf2Platform`.
+Przed udostępnieniem plików dla RP narzędzie sprawdza identyfikator rodziny
+na każdej stronie pamięci flash w `firmware.uf2`, również po kompilacji
+przyrostowej. Podsumowanie zawiera zweryfikowany identyfikator rodziny.
+Uszkodzony obraz lub niezgodność rodziny kończy build kodem 5. Ta sama
+kontrola obejmuje własny obraz RP przed zapisaniem kopii przez `--uf2-copy`.
+Z opcją `--json` podsumowanie trafia na stderr.
+
 `--neutral-identity` kompiluje firmware z `vscode/neutral_fw/rp_pico` dla
 wybranej płytki RP. Korzysta z blokady projektu i zapisuje obraz w
 `neutral_identity/` w katalogu artefaktów. `--uf2-copy <katalog>` kopiuje
@@ -1527,6 +1536,14 @@ BOOTSEL. `jh ide change-port` przyjmuje `--port` albo pyta o wybór.
 urządzeń, domyślnie wyświetla dostępne opcje i pyta o wybór
 z `--interactive`. Oba polecenia wyboru zapisują ustawienia w pliku
 `.vscode/jaszczurhal.local.json` projektu.
+
+Po zapisaniu płytki `select-board` odświeża IntelliSense dla podstawowej
+konfiguracji. Jeśli brakuje narzędzi, polecenie zachowuje wybór i wypisuje
+ostrzeżenie. Tak samo postępuje, gdy `c_cpp_properties.json` zmienił się od
+ostatniego odświeżenia: jego suma SHA-256 nie zgadza się z polem
+`intelliSenseSha256` w `jaszczurhal.local.json` albo tego pola brakuje.
+Przy jawnym wyborze z opcją `--json` wynik odświeżania podaje pole
+`intelliSenseRefreshed`. Tryb interaktywny nie obsługuje opcji `--json`.
 
 `jh ide upload --root <ścieżka> --project <ścieżka>` korzysta ze strategii
 wgrywania projektu. Dla płytek RP z wgrywaniem przez UF2 lub port szeregowy
@@ -1595,7 +1612,10 @@ argumentami sprawdza aktualność plików. `--dry-run --json` zwraca trzy
 dokumenty bez zapisu.
 
 `jh ide refresh-intellisense --root <ścieżka> --project <ścieżka>`
-przygotowuje bazę kompilacji i zapisuje `.vscode/c_cpp_properties.json`.
+przygotowuje bazę kompilacji i zapisuje `.vscode/c_cpp_properties.json`
+bez względu na jego obecną treść. Sumę nowego pliku zapisuje
+w `jaszczurhal.local.json`, a oba zapisy wykonuje pod blokadą projektu,
+więc czeka na trwające buildy.
 `--assembly <nazwa>` i `--variant <id>` pozwalają wybrać bazę danej
 konfiguracji. cpptools czyta ją bezpośrednio. Dla buildów CMake polecenie
 ustawia `gcc-arm`, a ESP-IDF korzysta z kompilatora i flag z bazy.

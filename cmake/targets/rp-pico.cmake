@@ -46,26 +46,29 @@ target_sources(JaszczurHAL PRIVATE
     "${JH_BOARD_GENERATED_DIR}/jh_link_contract_definition.c")
 target_include_directories(JaszczurHAL PUBLIC "${JH_BOARD_GENERATED_DIR}")
 
-set(_jh_out_dir "${JH_ARTIFACT_DIR}")
-# Post-build steps run in this binary directory. On Windows they share one
-# cmd.exe line of at most 8191 characters with the link, so name the outputs
-# relative to it and copy them with one command.
-set(_jh_outputs firmware.bin firmware.uf2 firmware.hex)
-if(_jh_rp_ota)
-    list(APPEND _jh_outputs firmware.ota)
+# jh checks the UF2 family before publishing the artifacts under its lock.
+# Only a standalone CMake build needs to copy the files itself.
+if(NOT JH_CLI_PUBLISH)
+    set(_jh_out_dir "${JH_ARTIFACT_DIR}")
+    # Keep the link and post-build steps within the Windows cmd.exe limit.
+    set(_jh_outputs firmware.bin firmware.uf2 firmware.hex)
+    if(_jh_rp_ota)
+        list(APPEND _jh_outputs firmware.ota)
+    endif()
+    add_custom_command(TARGET firmware POST_BUILD
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "${_jh_out_dir}"
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+                "$<TARGET_FILE:firmware>" ${_jh_outputs} "${_jh_out_dir}"
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+                firmware.elf.map "${_jh_out_dir}/firmware.map"
+        VERBATIM
+    )
 endif()
-add_custom_command(TARGET firmware POST_BUILD
-    COMMAND "${CMAKE_COMMAND}" -E make_directory "${_jh_out_dir}"
-    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
-            "$<TARGET_FILE:firmware>" ${_jh_outputs} "${_jh_out_dir}"
-    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
-            firmware.elf.map "${_jh_out_dir}/firmware.map"
-    VERBATIM
-)
 
 add_custom_target(firmware_debug DEPENDS firmware)
 add_custom_target(firmware_upload DEPENDS firmware)
-add_custom_target(firmware_compile_db DEPENDS firmware)
+# CMake writes compile_commands.json during generation.
+add_custom_target(firmware_compile_db)
 
 message(STATUS
     "jh-firmware[${JH_TARGET}]: platform=${PICO_PLATFORM} "

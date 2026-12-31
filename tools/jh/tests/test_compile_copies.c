@@ -2,6 +2,7 @@
 #include "jh_compile.h"
 #include "jh_json_file.h"
 #include "jh_process_support.h"
+#include "jh_test_uf2.h"
 #include <stdio.h>
 #include <string.h>
 #ifdef _WIN32
@@ -10,6 +11,12 @@
 #endif
 
 int main(int argc, char **argv) {
+  if (argc == 4 && !strcmp(argv[1], "--uf2"))
+    return write_test_uf2(argv[2],
+                          !strcmp(argv[3], "rp2350") ? 0xe48bff59 : 0xe48bff56,
+                          argv[3])
+               ? 0
+               : 1;
   /* check_compile.cmake also puts this executable on PATH as py.exe. */
   if (argc > 1) {
 #ifdef _WIN32

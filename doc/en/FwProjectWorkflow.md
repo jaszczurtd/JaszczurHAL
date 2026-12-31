@@ -32,8 +32,15 @@ my-device/
 `ms-vscode.vscode-serial-monitor` alongside the `jh-vscode` monitor actions.
 VS Code offers to install missing entries when the folder is opened.
 
-IntelliSense reads the compile database that `Project: Refresh IntelliSense`
-writes for the selected board or assembly. `settings.json` leaves
+When you select a board or assembly, `Project: Select board` refreshes the
+IntelliSense compile database for the base configuration. The GUI picker
+does the same. If the refresh fails, the board stays selected. The automatic
+refresh leaves `.vscode/c_cpp_properties.json` alone once anything in it has
+changed since the last refresh. Check the warning before you retry with
+`Project: Refresh IntelliSense`, which replaces the file even if you
+customized it.
+
+`settings.json` leaves
 `C_Cpp.default.configurationProvider` empty, so CMake Tools never replaces
 that database with a `CMakeLists.txt` it configured on its own, such as the
 project's host tests. `C_Cpp.default.compileCommands` applies until the first
@@ -89,7 +96,8 @@ Automation can use `--install --yes` after obtaining consent.
 - **Variant**: a named build configuration declared in the project header; it
   adds definitions to the base configuration.
 - **Local state**: gitignored `.vscode/jaszczurhal.local.json`, containing a
-  developer's selected target, board, and serial port.
+  developer's selected target, board, and serial port, and the checksum of the
+  last generated `c_cpp_properties.json`.
 - **Target**: stable build ID: `rp2040`, `rp2350-arm`, `rp2350-riscv`,
   `stm32g474`, `esp32`, `esp32s3`, or `mock`.
 - **Board**: stable physical profile ID such as `pico`, `picow`, `pico2`,
@@ -540,7 +548,12 @@ Native Windows places the CMake tree under the short path prepared during setup:
 <BuildRoot>/<project-name>-<path-hash>/cmake/<target>/<board or assembly>/
 ```
 
-`Project: Refresh IntelliSense` makes the selected build's `compile_commands.json` available in `buildDir`. Debug and Release publish firmware artifacts to the same `buildDir`. A successful build refreshes those artifacts even when Ninja has nothing to rebuild.
+Refreshing IntelliSense puts `compile_commands.json` in `buildDir`. Native RP
+projects generate this file without compiling firmware. Debug and Release
+publish firmware artifacts to the same `buildDir`. Before publishing RP
+firmware, `jh` checks the UF2 family against the selected target, even when
+Ninja has nothing to rebuild. The build summary shows the board, CPU and
+verified UF2 family.
 
 `jh-vscode` records manifest-managed cache keys in `.jh-vscode-cache-keys.json`. Removing a key from the manifest removes it from the cache on the next configure. Changing the CMake source directory recreates a stale cache if that cache is inside the managed artifact directory.
 

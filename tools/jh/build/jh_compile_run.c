@@ -6,6 +6,7 @@
 #if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
 #define _POSIX_C_SOURCE 200809L
 #endif
+#include "jh_bootsel.h"
 #include "jh_build_support.h"
 #include "jh_compile_internal.h"
 #include "jh_json_check.h"
@@ -922,7 +923,7 @@ done:
 /* ---- Publication ---- */
 
 /* The size limit of one published artifact. */
-#define ARTIFACT_LIMIT (1024u * 1024u * 1024u)
+#define ARTIFACT_LIMIT ((size_t)1024 * 1024 * 1024)
 
 static bool sync_fail(jh_compile_ctx_t *c, const char *what, const char *path,
                       hal_status_t status) {
@@ -937,14 +938,8 @@ static bool sync_fail(jh_compile_ctx_t *c, const char *what, const char *path,
 /* Use the compare-and-write API on a withdrawn artifact when the build did
  * not publish a new copy. Identical content keeps its timestamp, and only
  * the verified content is renamed back into the public directory. */
-static bool copy_artifact(jh_compile_ctx_t *c, const char *source,
+static bool copy_artifact(jh_compile_ctx_t *c, const jb_file_data_t *data,
                           const char *destination, const char *previous) {
-  jb_file_data_t data = {0};
-  const hal_status_t status = jb_file_read(source, ARTIFACT_LIMIT, &data);
-  if (status != HAL_OK) {
-    jb_file_release(&data);
-    return sync_fail(c, "cannot read ", source, status);
-  }
   jh_failure_t error;
   jh_failure_init(&error);
   bool changed = false;
@@ -952,7 +947,7 @@ static bool copy_artifact(jh_compile_ctx_t *c, const char *source,
       previous != NULL && esp_is_file(previous) && !esp_is_file(destination);
   const char *output = use_previous ? previous : destination;
   if (jh_project_build_write(
-          output, (jb_json_span_t){(const char *)data.data, data.length},
+          output, (jb_json_span_t){(const char *)data->data, data->length},
           &changed, &error) != HAL_OK)
     (void)sync_fail(c, "cannot write ", destination, error.status);
   if (cc_ok(c) && use_previous) {
@@ -961,8 +956,51 @@ static bool copy_artifact(jh_compile_ctx_t *c, const char *source,
       (void)sync_fail(c, "cannot publish ", destination, renamed);
   }
   jh_failure_destroy(&error);
-  jb_file_release(&data);
   return cc_ok(c);
+}
+
+static hal_status_t read_artifact(jh_compile_ctx_t *c, const char *source,
+                                  uint32_t family, jb_file_data_t *data) {
+  if (!family)
+    return jb_file_read(source, ARTIFACT_LIMIT, data);
+  const hal_status_t status =
+      jh_bootsel_firmware(source, family, data, c->e.failure);
+  if (status != HAL_OK)
+    c->e.failure->exit_code = BUILD_FAILED;
+  return status;
+}
+
+/* Check the image before publishing any file. Publish the exact snapshot
+ * checked here, including when Ninja found no work to do. */
+static void publish_files(jh_compile_ctx_t *c, const jb_vector_t *sources,
+                          const jb_vector_t *names, const char *artifacts,
+                          const char *saved, const char *tree,
+                          uint32_t family) {
+  jb_file_data_t uf2 = {0};
+  if (family) {
+    const char *path = esp_join(&c->e, tree, "firmware.uf2");
+    if (!cc_ok(c) || read_artifact(c, path, family, &uf2) != HAL_OK)
+      return;
+  }
+  for (size_t i = 0; i < jb_vector_size(sources) && cc_ok(c); ++i) {
+    const char *source = esp_at(sources, i);
+    const char *name = esp_at(names, i);
+    const char *destination = esp_join(&c->e, artifacts, name);
+    const char *previous = saved != NULL ? esp_join(&c->e, saved, name) : NULL;
+    if (!cc_ok(c) || cc_same_path(esp_resolve(&c->e, source, c->base),
+                                  esp_resolve(&c->e, destination, c->base)))
+      continue;
+    jb_file_data_t data = {0};
+    const bool verified = family && !strcmp(name, "firmware.uf2");
+    const hal_status_t status =
+        verified ? HAL_OK : jb_file_read(source, ARTIFACT_LIMIT, &data);
+    if (status == HAL_OK)
+      (void)copy_artifact(c, verified ? &uf2 : &data, destination, previous);
+    else
+      (void)sync_fail(c, "cannot read ", source, status);
+    jb_file_release(&data);
+  }
+  jb_file_release(&uf2);
 }
 
 /* synchronize_cmake_firmware_artifacts: every published file of the plan
@@ -1001,15 +1039,9 @@ static bool publish(jh_compile_ctx_t *c, jb_json_tree_view_t config,
     (void)esp_push(&c->e, &sources, jh_span(source));
     (void)esp_push(&c->e, &names, jh_span(name));
   }
-  for (size_t i = 0; i < jb_vector_size(&sources) && cc_ok(c); ++i) {
-    const char *source = esp_at(&sources, i);
-    const char *name = esp_at(&names, i);
-    const char *destination = esp_join(&c->e, artifacts, name);
-    const char *previous = saved != NULL ? esp_join(&c->e, saved, name) : NULL;
-    if (cc_ok(c) && !cc_same_path(esp_resolve(&c->e, source, c->base),
-                                  esp_resolve(&c->e, destination, c->base)))
-      (void)copy_artifact(c, source, destination, previous);
-  }
+  if (cc_ok(c))
+    publish_files(c, &sources, &names, artifacts, saved, tree,
+                  jh_bootsel_family(cc_str(c, target)));
   static const char *const optional[] = {"firmware.uf2", "firmware.ota"};
   for (size_t i = 0; i < COUNTOF(optional) && cc_ok(c); ++i) {
     const char *stale = esp_join(&c->e, artifacts, optional[i]);
@@ -1064,6 +1096,7 @@ static const char *image_path(jh_compile_ctx_t *c, const char *path) {
 typedef struct {
   const char *kind, *source, *directory, *destination;
   char **out;
+  uint32_t family;
 } image_copy_t;
 
 /* Both final files may still be missing. Compare their existing directories
@@ -1274,7 +1307,7 @@ static bool write_image(jh_compile_ctx_t *c, const image_copy_t *image,
                         uint64_t expected_size, const char *expected_sha256,
                         const char *other, copy_rollback_t *undo) {
   jb_file_data_t data = {0};
-  hal_status_t status = jb_file_read(image->source, ARTIFACT_LIMIT, &data);
+  hal_status_t status = read_artifact(c, image->source, image->family, &data);
   if (status == HAL_OK && expected_sha256) {
     char digest[65];
     jh_sha256_data_hex(data.data, data.length, digest);
@@ -1319,7 +1352,7 @@ static bool keep_esp_application(jh_compile_ctx_t *c, jb_json_tree_view_t plan,
                                  const char *source, const char *directory,
                                  char **out, uint64_t expected_size,
                                  const char *expected_sha256) {
-  image_copy_t copy = {"OTA", source, directory, NULL, out};
+  image_copy_t copy = {"OTA", source, directory, NULL, out, 0};
   return prepare_copy(c, plan, &copy) &&
          distinct_image(c, copy.destination, copy.source) &&
          write_image(c, &copy, expected_size, expected_sha256, NULL, NULL);
@@ -1538,8 +1571,9 @@ static const char *ota_fallback(jh_compile_ctx_t *c, jb_json_tree_view_t plan,
 static bool keep_images(jh_compile_ctx_t *c, jb_json_tree_view_t config,
                         jb_json_tree_view_t plan, jh_compile_t *compile) {
   image_copy_t images[] = {
-      {"UF2", NULL, c->options->uf2_copy, NULL, &compile->uf2},
-      {"OTA", NULL, c->options->ota_copy, NULL, &compile->ota}};
+      {"UF2", NULL, c->options->uf2_copy, NULL, &compile->uf2,
+       jh_bootsel_family(plan_text(c, config, "target"))},
+      {"OTA", NULL, c->options->ota_copy, NULL, &compile->ota, 0}};
   const char *directory = plan_text(c, plan, "artifactDir");
   for (size_t i = 0; i < COUNTOF(images) && cc_ok(c); ++i) {
     image_copy_t *image = &images[i];
@@ -1632,6 +1666,27 @@ static void transfer(jh_compile_ctx_t *c, jb_json_tree_view_t config,
   if (!cc_ok(c) && c->e.failure->exit_code != 130 &&
       c->e.failure->exit_code != 4)
     c->e.failure->exit_code = 6;
+}
+
+static void report_firmware(jh_compile_ctx_t *c, jb_json_tree_view_t config,
+                            jb_json_tree_view_t plan, bool build,
+                            bool published) {
+  if (!build || c->options->compile_db || !cc_ok(c))
+    return;
+  const char *target = plan_text(c, config, "target");
+  const char *board = plan_text(c, config, "board");
+  const char *cpu = plan_text(c, plan, "cpuArchName");
+  const char *platform = plan_text(c, plan, "uf2Platform");
+  const uint32_t family = published ? jh_bootsel_family(target) : 0;
+  if (!cc_ok(c) || !*cpu)
+    return;
+  FILE *log = c->e.log;
+  bool failed = fprintf(log, "Firmware: %s / %s | %s", target, board, cpu) < 0;
+  if (family)
+    failed |= fprintf(log, " | UF2 family verified: %s (0x%08" PRIx32 ")",
+                      platform, family) < 0;
+  if (failed || fputc('\n', log) == EOF || fflush(log) != 0)
+    (void)jh_fail_text(c->e.failure, HAL_EIO, 3, "cannot write the log");
 }
 
 static hal_status_t run(const jh_compile_options_t *options,
@@ -1794,6 +1849,7 @@ static hal_status_t run(const jh_compile_options_t *options,
   /* A project script may acquire these locks itself, e.g. via jh esp flash. */
   if (project_runner && cc_ok(&c))
     transfer(&c, config, plan, compile->esp_flash_manifest_sha256);
+  report_firmware(&c, config, plan, build, published);
   jh_list_destroy(&c.e.strings);
   jh_hardware_registry_destroy(&c.e.hardware);
   jh_feature_registry_destroy(&c.e.features);

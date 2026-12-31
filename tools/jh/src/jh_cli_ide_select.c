@@ -244,17 +244,8 @@ static bool apply_choice(jh_cli_t *ctx, bool tree, const char *answer,
   return ctx->failure.status == HAL_OK;
 }
 
-static void persist(jh_cli_t *ctx, const jh_compile_options_t *options,
-                    jb_json_tree_view_t config, bool tree) {
-  const char *target = field(ctx, config, "target");
-  const char *board = field(ctx, config, "board");
-  const char *assembly = field(ctx, config, "assembly");
-  const jh_ide_state_edit_t edits[] = {
-      {"target", tree ? NULL : target},
-      {"board", tree || !*options->board ? NULL : board},
-      {"assembly", assembly}};
-  if (!jh_ide_state_save(ctx, options->project, edits, tree ? 3 : 2))
-    return;
+static void print_choice(jh_cli_t *ctx, const char *target, const char *board,
+                         const char *assembly, bool tree) {
   if (tree)
     (void)jh_cli_stdout(
         ctx,
@@ -280,10 +271,35 @@ static void persist(jh_cli_t *ctx, const jh_compile_options_t *options,
                              "manifest).\n"))));
 }
 
+static void persist(jh_cli_t *ctx, const jh_compile_options_t *options,
+                    jb_json_tree_view_t config, bool tree) {
+  const char *target = field(ctx, config, "target");
+  const char *board = field(ctx, config, "board");
+  const char *assembly = field(ctx, config, "assembly");
+  const jh_ide_state_edit_t edits[] = {
+      {"target", tree ? NULL : target},
+      {"board", tree || !*options->board ? NULL : board},
+      {"assembly", assembly}};
+  if (!jh_ide_state_save(ctx, options->project, edits, tree ? 3 : 2))
+    return;
+  if (!ctx->json)
+    print_choice(ctx, target, board, assembly, tree);
+  if (ctx->failure.status == HAL_OK)
+    jh_ide_refresh_selection(ctx, options, config);
+}
+
+static bool selector_options(jh_cli_t *ctx) {
+  return jh_cli_value(ctx, opt_root, "select-board requires --root") &&
+         jh_cli_require(ctx,
+                        ctx->json && ctx->args.present[opt_interactive]
+                            ? HAL_EINVAL
+                            : HAL_OK,
+                        2, "--interactive and --json cannot be combined");
+}
+
 int jh_cli_ide_select_board(jh_cli_t *ctx) {
   const char *project = jh_ide_project_directory(ctx);
-  if (project == NULL ||
-      !jh_cli_value(ctx, opt_root, "select-board requires --root"))
+  if (project == NULL || !selector_options(ctx))
     return 0;
   const char *hal = jh_cli_checkout(ctx);
   const char *tree_path = jh_cli_path(ctx, "device_tree.json", project, false);

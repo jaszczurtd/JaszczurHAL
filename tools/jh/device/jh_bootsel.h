@@ -14,7 +14,7 @@ extern "C" {
 
 /** Default UF2 snapshot budget, twice the size of a 32 MiB flash image in
  * 512-byte UF2 blocks carrying 256 bytes each. */
-#define JH_BOOTSEL_MAX_BYTES (128u * 1024u * 1024u)
+#define JH_BOOTSEL_MAX_BYTES ((size_t)128 * 1024 * 1024)
 
 /** Read and validate a complete UF2 with at least one block for main flash.
  * Blocks marked NOT_MAIN_FLASH, FILE_CONTAINER or RP2-ignore do not count.
@@ -22,6 +22,17 @@ extern "C" {
  * jb_file_release. */
 hal_status_t jh_bootsel_image(const char *file, size_t max_bytes,
                               jb_file_data_t *image, jh_failure_t *failure);
+
+/** Expected UF2 family ID of a firmware target, or zero for NULL and
+ * targets that do not produce RP firmware. */
+uint32_t jh_bootsel_family(const char *target);
+
+/** Read the UF2 at file and require every programmable page to belong to
+ * the given nonzero family ID. On success release image with jb_file_release.
+ * All pointers are required. Invalid images return HAL_EPROTO with a
+ * diagnostic in failure. Standalone BOOTSEL uploads may use universal UF2s. */
+hal_status_t jh_bootsel_firmware(const char *file, uint32_t family,
+                                 jb_file_data_t *image, jh_failure_t *failure);
 
 /** Borrowed volume indices in display order, and owned candidate names. */
 typedef struct {

@@ -32,8 +32,16 @@ pliki projektu:
 `jh-vscode`.
 VS Code proponuje instalację brakujących pozycji przy otwarciu folderu.
 
-IntelliSense korzysta z bazy poleceń kompilacji, którą `Project: Refresh
-IntelliSense` zapisuje dla wybranej płytki albo montażu. W `settings.json`
+Po wyborze płytki albo montażu zadanie `Project: Select board` odświeża
+bazę poleceń kompilacji IntelliSense dla podstawowej konfiguracji. Tak samo
+działa wybór z menu graficznego. Jeśli odświeżanie się nie uda, wybór
+pozostaje zapisany. Automatyczne odświeżanie pomija plik
+`.vscode/c_cpp_properties.json`, gdy od ostatniego odświeżenia cokolwiek się
+w nim zmieniło. Sprawdź ostrzeżenie przed ponowieniem operacji przez
+`Project: Refresh IntelliSense`. To zadanie zastępuje plik, nawet jeśli
+zawiera własne ustawienia.
+
+W `settings.json`
 pole `C_Cpp.default.configurationProvider` jest puste, więc CMake Tools nie
 podmienia tej bazy konfiguracją `CMakeLists.txt`, który skonfigurował na
 własną rękę, na przykład projektu testów hostowych. Do pierwszego odświeżenia
@@ -80,7 +88,7 @@ Opcja `--install` wymaga potwierdzenia przed instalacją brakujących rozszerze�
 - **Nagłówek projektu**: `hal_project_config.h`, cała konfiguracja HAL projektu: funkcje, wartości odczytywane przez kompilację, platformy i warianty.
 - **Manifest**: plik `.vscode/jaszczurhal.project.json` przechowywany w Git, z ustawieniami narzędzi: ścieżkami, platformą, płytką, wgrywaniem, OTA, tożsamością USB i hookami.
 - **Wariant**: nazwana konfiguracja kompilacji zadeklarowana w nagłówku projektu; dodaje własne definicje do konfiguracji bazowej.
-- **Stan lokalny**: ignorowany przez Git plik `.vscode/jaszczurhal.local.json`, zawierający wybrane lokalnie platformę, płytkę i port szeregowy.
+- **Stan lokalny**: ignorowany przez Git plik `.vscode/jaszczurhal.local.json`, zawierający wybrane lokalnie platformę, płytkę i port szeregowy oraz sumę kontrolną ostatnio wygenerowanego `c_cpp_properties.json`.
 - **Platforma docelowa (target)**: stały identyfikator konfiguracji kompilacji: `rp2040`, `rp2350-arm`, `rp2350-riscv`, `stm32g474`, `esp32`, `esp32s3` lub `mock`.
 - **Płytka (board)**: stały identyfikator profilu sprzętu, np. `pico`, `picow`, `pico2`, `pico2w`, `rp2040-zero`, `rp2040-plus-4mb`, `rp2350-plus-4mb`, `rp2350-zero`, `nucleo-g474re`, `esp32-devkitc-v4` lub `waveshare-esp32-s3-zero`.
 - **Rejestr płytek**: generowane dane dla narzędzi w `boards/targets/*.json`, `boards/profiles/*.json` i `boards/capabilities.json`.
@@ -539,7 +547,12 @@ konfiguracji środowiska:
 <BuildRoot>/<project-name>-<path-hash>/cmake/<target>/<board albo assembly>/
 ```
 
-`Project: Refresh IntelliSense` udostępnia w `buildDir` plik `compile_commands.json` wybranej konfiguracji. Debug i Release publikują pliki firmware do tego samego `buildDir`. Po udanej kompilacji narzędzie odświeża te pliki również wtedy, gdy Ninja nie musi ponownie kompilować źródeł.
+Odświeżanie IntelliSense zapisuje w `buildDir` plik `compile_commands.json`.
+Natywne projekty RP generują go bez kompilacji firmware. Debug i Release
+publikują pliki firmware w tym samym katalogu `buildDir`. Przed udostępnieniem
+firmware dla RP narzędzie `jh` sprawdza zgodność rodziny UF2 z wybranym
+targetem, również wtedy, gdy Ninja nie musi ponownie kompilować źródeł.
+Podsumowanie zawiera nazwę płytki, procesor i zweryfikowaną rodzinę UF2.
 
 `jh-vscode` zapisuje klucze pamięci podręcznej zarządzane przez manifest w `.jh-vscode-cache-keys.json`. Usunięcie klucza z manifestu powoduje jego usunięcie z pamięci podręcznej przy następnej konfiguracji. Zmiana katalogu źródłowego CMake powoduje odtworzenie nieaktualnej pamięci podręcznej, jeśli znajduje się ona w zarządzanym katalogu wynikowym.
 

@@ -12,6 +12,19 @@
 
 enum { FLAG_NOT_MAIN_FLASH = 0x1, FLAG_FILE_CONTAINER = 0x1000 };
 #define NO_FAMILY UINT64_MAX
+#define RP2040_FAMILY UINT32_C(0xe48bff56)
+
+uint32_t jh_bootsel_family(const char *target) {
+  if (!target)
+    return 0;
+  if (!strcmp(target, "rp2040"))
+    return RP2040_FAMILY;
+  if (!strcmp(target, "rp2350-arm"))
+    return UINT32_C(0xe48bff59);
+  if (!strcmp(target, "rp2350-riscv"))
+    return UINT32_C(0xe48bff5a);
+  return 0;
+}
 
 typedef struct {
   uint64_t family;
@@ -30,6 +43,7 @@ typedef struct {
   jb_map_t seen;
   group_t groups[GROUP_COUNT];
   unsigned chips;
+  uint32_t expected_family;
   bool programmable;
   bool has_e10;
   char detail[144];
@@ -47,8 +61,8 @@ static int compare_sequence(const void *left, const void *right,
 static jh_bootsel_chip_t uf2_chip(uint32_t family) {
   /* RP2040 accepts only its own family. RP2350 also handles ABSOLUTE,
    * DATA and additional IDs by consulting its flash partition table. */
-  return family == UINT32_C(0xe48bff56) ? JH_BOOTSEL_CHIP_RP2040
-                                        : JH_BOOTSEL_CHIP_RP2350;
+  return family == RP2040_FAMILY ? JH_BOOTSEL_CHIP_RP2040
+                                 : JH_BOOTSEL_CHIP_RP2350;
 }
 
 static hal_status_t invalid_image(jh_failure_t *failure, const char *file,
@@ -106,7 +120,10 @@ static hal_status_t record_sequence(uf2_scan_t *scan, const sequence_t *key,
 
 static void check_ignore(uf2_scan_t *scan, const uint8_t *block, size_t index,
                          uint32_t number, uint32_t declared) {
-  if (!jh_uf2_rp2350_e10(block))
+  if (scan->expected_family == RP2040_FAMILY)
+    (void)snprintf(scan->detail, sizeof scan->detail,
+                   "unexpected RP2-ignore block in RP2040 firmware");
+  else if (!jh_uf2_rp2350_e10(block))
     (void)snprintf(scan->detail, sizeof scan->detail,
                    "unsupported RP2-ignore block at index %zu", index);
   else if (number != 0u || declared != 2u)
@@ -123,6 +140,22 @@ static void check_ignore(uf2_scan_t *scan, const uint8_t *block, size_t index,
                    "multiple RP2350-E10 blocks");
   else
     scan->has_e10 = true;
+}
+
+static void check_page(uf2_scan_t *scan, uint64_t family, uint32_t payload,
+                       size_t index) {
+  scan->programmable = true;
+  if (family != NO_FAMILY && payload == JH_UF2_RP_PAGE_SIZE)
+    scan->chips |= (unsigned)uf2_chip((uint32_t)family);
+  if (!scan->expected_family)
+    return;
+  if (family == NO_FAMILY || payload != JH_UF2_RP_PAGE_SIZE)
+    (void)snprintf(scan->detail, sizeof scan->detail,
+                   "block %zu is not a family-tagged RP flash page", index);
+  else if (family != scan->expected_family)
+    (void)snprintf(scan->detail, sizeof scan->detail,
+                   "block %zu has UF2 family 0x%08lx, expected 0x%08lx", index,
+                   (unsigned long)family, (unsigned long)scan->expected_family);
 }
 
 static hal_status_t validate_block(uf2_scan_t *scan, const uint8_t *block,
@@ -149,11 +182,10 @@ static hal_status_t validate_block(uf2_scan_t *scan, const uint8_t *block,
     const sequence_t key = {.family =
                                 flags & JH_UF2_FLAG_FAMILY ? family : NO_FAMILY,
                             .number = number};
-    if (!(flags & (FLAG_NOT_MAIN_FLASH | FLAG_FILE_CONTAINER))) {
-      scan->programmable = true;
-      if ((flags & JH_UF2_FLAG_FAMILY) && payload == JH_UF2_RP_PAGE_SIZE)
-        scan->chips |= (unsigned)uf2_chip(family);
-    }
+    if (!(flags & (FLAG_NOT_MAIN_FLASH | FLAG_FILE_CONTAINER)))
+      check_page(scan, key.family, payload, index);
+    if (*scan->detail)
+      return HAL_OK;
     return record_sequence(scan, &key, declared, index);
   }
   return HAL_OK;
@@ -161,8 +193,9 @@ static hal_status_t validate_block(uf2_scan_t *scan, const uint8_t *block,
 
 static hal_status_t validate_blocks(const char *file,
                                     const jb_file_data_t *image,
-                                    unsigned *chips, jh_failure_t *failure) {
-  uf2_scan_t scan = {0};
+                                    unsigned *chips, uint32_t expected_family,
+                                    jh_failure_t *failure) {
+  uf2_scan_t scan = {.expected_family = expected_family};
   const size_t count = image->length / JH_UF2_BLOCK_SIZE;
   hal_status_t status =
       jb_map_init(&scan.seen, sizeof(sequence_t), sizeof(bool),
@@ -187,6 +220,7 @@ static hal_status_t validate_blocks(const char *file,
 
 static hal_status_t read_image(const char *file, size_t max_bytes,
                                jb_file_data_t *image, unsigned *chips,
+                               uint32_t expected_family,
                                jh_failure_t *failure) {
   jb_fs_info_t info;
   hal_status_t status = jb_fs_status(file, true, &info);
@@ -220,7 +254,7 @@ static hal_status_t read_image(const char *file, size_t max_bytes,
     return jh_fail(
         failure, status, 6,
         JH_PARTS(jh_span("cannot read UF2 artifact "), jh_span(file)));
-  status = validate_blocks(file, image, chips, failure);
+  status = validate_blocks(file, image, chips, expected_family, failure);
   if (status != HAL_OK)
     jb_file_release(image);
   return status;
@@ -228,7 +262,14 @@ static hal_status_t read_image(const char *file, size_t max_bytes,
 
 hal_status_t jh_bootsel_image(const char *file, size_t max_bytes,
                               jb_file_data_t *image, jh_failure_t *failure) {
-  return read_image(file, max_bytes, image, NULL, failure);
+  return read_image(file, max_bytes, image, NULL, 0, failure);
+}
+
+hal_status_t jh_bootsel_firmware(const char *file, uint32_t family,
+                                 jb_file_data_t *image, jh_failure_t *failure) {
+  if (!family || !file || !image || !failure)
+    return jh_fail_arguments(failure);
+  return read_image(file, JH_BOOTSEL_MAX_BYTES, image, NULL, family, failure);
 }
 
 typedef struct {
@@ -658,7 +699,7 @@ hal_status_t jh_bootsel_upload(const jh_bootsel_host_t *host,
           : read_image(options->file,
                        options->max_bytes ? options->max_bytes
                                           : JH_BOOTSEL_MAX_BYTES,
-                       &image, &chips, failure);
+                       &image, &chips, 0, failure);
   if (status == HAL_OK)
     status = jb_string_init(&name, jb_heap_allocator());
   if (status == HAL_OK)
