@@ -511,6 +511,11 @@ if(BUILD_TESTING)
     jh_settings_compat jh_config jh_c_layer jh_cli_failures jh_library_api PROPERTIES TIMEOUT 120)
   # jh_clocks under Valgrind in the gate took 117.7 s of the former 120 s.
   set_tests_properties(jh_clocks PROPERTIES TIMEOUT 300)
+  if(JH_ENABLE_SANITIZERS)
+    # Took about 90 s under ASan/UBSan on an idle machine and ran past 120 s
+    # in the gate.
+    set_tests_properties(jh_cli_failures PROPERTIES TIMEOUT 300)
+  endif()
   if(JH_TEST_VALGRIND)
     # The in-process ESP-IDF manifest and Credentials configure cases took
     # jh_library_api past 120 s under Valgrind in CI; locally it took 63 s.
