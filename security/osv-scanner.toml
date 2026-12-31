@@ -97,4 +97,4 @@ reason = "2026-12-31: Bluetooth Mesh, compiled on no target; not_affected"
 
 [[IgnoredVulns]]
 id = "CVE-2026-162576"
-reason = "2026-12-31: SDP records of the HAL cannot fill the response buffer; not_affected"
+reason = "2026-12-31: fixed in the pinned BTstack fork 706823f; Pico SDK lib/btstack compiled on no target"

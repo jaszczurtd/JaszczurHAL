@@ -942,9 +942,9 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:btstack@6c27e47476",
+      "bom-ref": "pkg:btstack@706823f2b7",
       "name": "BTstack",
-      "version": "6c27e47476",
+      "version": "706823f2b7",
       "scope": "optional",
       "licenses": [
         {
@@ -954,7 +954,7 @@
       "supplier": {
         "name": "BlueKitchen GmbH"
       },
-      "purl": "pkg:github/jaszczurtd/btstack@6c27e47476f17e46190def9043a3e60b1178f044",
+      "purl": "pkg:github/jaszczurtd/btstack@706823f2b7b60d023668b44316faf0a29056bf56",
       "externalReferences": [
         {
           "type": "website",
@@ -989,11 +989,11 @@
       "properties": [
         {
           "name": "jaszczurhal:commit",
-          "value": "6c27e47476f17e46190def9043a3e60b1178f044"
+          "value": "706823f2b7b60d023668b44316faf0a29056bf56"
         },
         {
           "name": "jaszczurhal:notes",
-          "value": "Exact revision of the project-maintained BlueKitchen BTstack fork, including the reviewed Classic incoming/outgoing connection collision fix and BlueDroid SBC undefined-behavior hardening. JaszczurHAL compiles it directly without local source patches. The standard BlueKitchen grant is limited to personal, non-commercial use and imposes notice conditions. A separate Raspberry Pi grant permits a Customer to use and distribute BTstack only with the Products and Customer Products defined in src/hal/bluetooth/LICENSE.RP; it is not a general CYW43 permission. The applicable grant and notice obligations depend on the hardware and distribution. The separately inventoried Bluedroid SBC codec bundled in this revision retains Apache-2.0 terms."
+          "value": "Exact revision of the project-maintained BlueKitchen BTstack fork, including the reviewed Classic incoming/outgoing connection collision fix, BlueDroid SBC undefined-behavior hardening and the upstream SDP server fix for CVE-2026-162576. JaszczurHAL compiles it directly without local source patches. The standard BlueKitchen grant is limited to personal, non-commercial use and imposes notice conditions. A separate Raspberry Pi grant permits a Customer to use and distribute BTstack only with the Products and Customer Products defined in src/hal/bluetooth/LICENSE.RP; it is not a general CYW43 permission. The applicable grant and notice obligations depend on the hardware and distribution. The separately inventoried Bluedroid SBC codec bundled in this revision retains Apache-2.0 terms."
         },
         {
           "name": "jaszczurhal:pin",
@@ -1011,9 +1011,9 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:bluedroid-sbc-codec@BTstack-6c27e47476",
+      "bom-ref": "pkg:bluedroid-sbc-codec@BTstack-706823f2b7",
       "name": "Bluedroid SBC codec",
-      "version": "BTstack-6c27e47476",
+      "version": "BTstack-706823f2b7",
       "scope": "optional",
       "licenses": [
         {
@@ -2624,5 +2624,5 @@
       ]
     }
   ],
-  "serialNumber": "urn:uuid:5f0b811b-4baa-e1bf-9610-447643ba0129"
+  "serialNumber": "urn:uuid:43f471e2-6f92-a250-ce14-03b92e5e2c86"
 }
