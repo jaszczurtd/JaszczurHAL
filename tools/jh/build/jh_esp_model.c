@@ -1117,6 +1117,11 @@ const char *esp_sdkconfig_defaults_text(jh_esp_t *e) {
     line(&out, &status, "CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y");
   else if (strcmp(m->idf_target, "esp32") == 0)
     line(&out, &status, "CONFIG_ESP_CONSOLE_UART_DEFAULT=y");
+  /* The tables of ESP-IDF give a single application 1 or 1.5 MiB of any
+   * flash; cmake/esp-idf/project/partitions.csv needs 4 MiB. */
+  if (flash >= 4 * mib &&
+      !jh_list_contains(&m->resolved, jh_span("HAL_ENABLE_OTA")))
+    line(&out, &status, "CONFIG_PARTITION_TABLE_CUSTOM=y");
   static const struct {
     const char *feature;
     const char *lines[7];

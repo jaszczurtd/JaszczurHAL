@@ -483,9 +483,10 @@ header, repeatable `--define` arguments are meant for static library builds,
 the project. `--idf-dir` or `JH_ESP_IDF_DIR` selects an externally managed
 checkout only after its exact pin and tools pass verification.
 
-The runner generates board-derived flash/PSRAM `sdkconfig` defaults, builds the
-project sources with a small JaszczurHAL integration component, and validates
-the result before publishing `jh_esp_idf_artifacts.json`. The manifest contains
+The runner generates board-derived flash/PSRAM `sdkconfig` defaults, selects the
+[partition table](FwProjectWorkflow.md#esp32-partitions), builds the project
+sources with a small JaszczurHAL integration component, and validates the
+result before publishing `jh_esp_idf_artifacts.json`. The manifest contains
 relative paths for the ELF, MAP, application BIN, bootloader, partition table,
 compile database, generated board/link metadata, and logs. Its ordered
 `flashImages` retain each offset, size, and SHA-256. Configuration provenance

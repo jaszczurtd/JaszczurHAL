@@ -486,8 +486,9 @@ projektu. Opcja `--idf-dir` lub zmienna
 zweryfikowaniu jego dokładnej wersji i narzędzi.
 
 Skrypt generuje na podstawie profilu płytki domyślne wartości `sdkconfig` dla
-pamięci flash i PSRAM, buduje źródła projektu z niewielkim komponentem
-integracyjnym JaszczurHAL i waliduje wynik przed opublikowaniem
+pamięci flash i PSRAM, wybiera
+[tabelę partycji](FwProjectWorkflow.md#partycje-esp32), buduje źródła projektu
+z niewielkim komponentem integracyjnym JaszczurHAL i waliduje wynik przed opublikowaniem
 `jh_esp_idf_artifacts.json`. Manifest zawiera względne ścieżki do ELF,
 MAP, BIN aplikacji, bootloadera, tabeli partycji, bazy poleceń kompilacji,
 wygenerowanych metadanych płytki i linkowania oraz logów. Pole `flashImages`

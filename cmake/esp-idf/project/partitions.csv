@@ -1,0 +1,5 @@
+# One application without OTA on 4 MB flash; the 448 KiB behind it stay free.
+# Name,   Type, SubType, Offset, Size
+nvs,      data, nvs,     ,       0x6000
+phy_init, data, phy,     ,       0x1000
+factory,  app,  factory, ,       3584K

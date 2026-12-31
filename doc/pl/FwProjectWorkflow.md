@@ -545,6 +545,12 @@ konfiguracji środowiska:
 
 W projektach ESP-IDF `buildDir` jest bezpośrednio katalogiem kompilacji IDF, przy `device_tree.json` katalogiem danego montażu. Musi znajdować się w `.build` projektu lub repozytorium JaszczurHAL, ewentualnie w podkatalogu jednej z tych lokalizacji. Skrypt zarządza tam wygenerowaną konfiguracją projektu i SDK; nie tworzy drugiego rejestru płytek.
 
+<a id="partycje-esp32"></a>
+
+Na płytkach ESP32 z co najmniej 4 MB pamięci flash projekt bez OTA dostaje jedną partycję aplikacji o rozmiarze 3,5 MiB z tabeli `cmake/esp-idf/project/partitions.csv`. Projekt z `HAL_ENABLE_OTA` używa tabeli ESP-IDF z dwiema partycjami aplikacji po 1700 KiB. Gdy w partycji aplikacji zostaje mniej niż 5% wolnego miejsca, ESP-IDF wypisuje ostrzeżenie, a `jh` kończy wtedy build błędem.
+
+Inną tabelę wybierz opcjami `CONFIG_PARTITION_TABLE_*` w pliku `sdkconfig.defaults` w katalogu projektu. ESP-IDF czyta go po ustawieniach wygenerowanych. Własny plik CSV wymaga `CONFIG_PARTITION_TABLE_CUSTOM=y` oraz `CONFIG_PARTITION_TABLE_CUSTOM_FILENAME` ze ścieżką bezwzględną albo liczoną od `cmake/esp-idf/project`.
+
 Generowane pliki obejmują:
 
 - pliki CMake, nagłówki i JSON wygenerowane dla płytki oraz jednostki

@@ -546,6 +546,12 @@ Native Windows places the CMake tree under the short path prepared during setup:
 
 For ESP-IDF projects, `buildDir` is the IDF build tree itself, with `device_tree.json` the assembly's own one. It must be inside the project's or JaszczurHAL repository's `.build` directory, or one of their subdirectories. The runner manages generated project and SDK settings there without creating a second board registry.
 
+<a id="esp32-partitions"></a>
+
+On ESP32 boards with 4 MB of flash or more, a project without OTA gets one 3.5 MiB application partition from `cmake/esp-idf/project/partitions.csv`. A project with `HAL_ENABLE_OTA` uses the ESP-IDF table with two 1700 KiB application partitions. ESP-IDF warns when less than 5% of the application partition is free, and `jh` treats that warning as a build error.
+
+To choose another table, set the `CONFIG_PARTITION_TABLE_*` options in an `sdkconfig.defaults` file in the project directory. ESP-IDF reads it after the generated defaults. Your own CSV file needs `CONFIG_PARTITION_TABLE_CUSTOM=y` and `CONFIG_PARTITION_TABLE_CUSTOM_FILENAME` with a path that is absolute or relative to `cmake/esp-idf/project`.
+
 Generated outputs include:
 
 - resolved board CMake/header/JSON and link-signature translation units;
