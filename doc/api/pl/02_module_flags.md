@@ -91,7 +91,7 @@ Ochronę stosu włączają dwie niezależne opcje:
 | `HAL_ENABLE_TCP` | `hal_tcp.h` | `hal_tcp.cpp` | Transport klienta i serwera nasłuchującego TCP (propaguje WIFI) |
 | `HAL_ENABLE_HTTP_SERVER` | `hal_http_server.h` | `hal/network/http/hal_http_server.c` | Mały, sterowany odpytywaniem serwer HTTP/1.1 w formie jawnego tekstu przez HAL TCP (propaguje TCP + WIFI); brak API serwera HTTPS |
 | `HAL_ENABLE_HTTP_FILES` | `hal_http_files.h` | `hal/network/http/hal_http_files.c` | Serwowanie plików oparte na callbackach i ETag oraz funkcje pomocnicze do wysyłania plików przez trasy HAL HTTP (propaguje HTTP_SERVER + TCP + WIFI) |
-| `HAL_ENABLE_WEBSOCKET` | `hal_websocket.h` | `hal/network/websocket/hal_websocket.cpp` | Mały, sterowany odpytywaniem serwer WebSocket w formie jawnego tekstu przez HAL TCP (propaguje TCP + WIFI); brak WSS ani API klienta WebSocket |
+| `HAL_ENABLE_WEBSOCKET` | `hal_websocket.h` | `hal/network/websocket/hal_websocket.c` | Jeden serwer WebSocket z jhbase działa przez HAL TCP. Flaga włącza TCP i WIFI. Brak WSS i API klienta. |
 | `HAL_ENABLE_NET_CONSOLE` | `hal_net_console.h` | `hal/network/net_console/hal_net_console.cpp` | Chronione hasłem przekazywanie wyjścia serial/debug oraz strumień komend przez HAL TCP (propaguje TCP + WIFI) |
 | `HAL_ENABLE_NET_COMMANDS` | `hal_net_commands.h` | `hal/network/net_commands/hal_net_commands.cpp` | Adapter text/JSON HTTP i WebSocket oparty na cJSON, działający na współdzielonym domyślnym routerze (propaguje COMMAND_ROUTER + HTTP_SERVER + WEBSOCKET + CJSON + TCP + WIFI) |
 | `HAL_ENABLE_NOTIFY` | `hal_notify.h` | `hal/network/notify/hal_notify.cpp` | Fasada przekazująca powiadomienia do backendu; uchwyty kanałów są sprawdzane przy użyciu numeru generacji |

@@ -126,7 +126,7 @@ require_text(stage_sanitizer_fuzz [=["${SCRIPT_DIR}/scripts/run_sanitizer_fuzz.s
 require_text(stage_sanitizer_fuzz [=["${GATE_BUILD_ROOT}/sanitizer-fuzz"]=])
 foreach(fragment IN ITEMS "-DJH_ENABLE_SANITIZERS=ON" "-DJH_ENABLE_FUZZING=ON"
         "UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1" "ASAN_OPTIONS=detect_leaks=1:strict_string_checks=1"
-        [=["${BUILD_DIR}/tests/fuzz_websocket"]=]
+        [=["${BUILD_DIR}/tests/fuzz_websocket_adapter"]=]
         [=[cmake -S "${REPO_ROOT}/tools/jh" -B "${JH_BUILD_DIR}"]=]
         "-DJH_ENABLE_THREAD_SANITIZER=ON" "TSAN_OPTIONS=halt_on_error=1")
     require_text(sanitizer "${fragment}")

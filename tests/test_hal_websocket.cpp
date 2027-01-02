@@ -84,8 +84,7 @@ static void install_callbacks(void) {
                         hal_websocket_server_set_callbacks(&callbacks, NULL));
 }
 
-static hal_tcp_socket_t connect_client(uint16_t port, const char *path) {
-  TEST_ASSERT_EQUAL_INT(HAL_OK, hal_websocket_server_start(port, path));
+static hal_tcp_socket_t inject_client(uint16_t port) {
   hal_tcp_listener_t listener = hal_mock_tcp_listener_find_by_port(port);
   TEST_ASSERT_NOT_NULL(listener);
 
@@ -96,6 +95,24 @@ static hal_tcp_socket_t connect_client(uint16_t port, const char *path) {
   hal_tcp_socket_t socket = hal_mock_tcp_get_last_accepted_socket();
   TEST_ASSERT_NOT_NULL(socket);
   return socket;
+}
+
+static hal_tcp_socket_t connect_client(uint16_t port, const char *path) {
+  TEST_ASSERT_EQUAL_INT(HAL_OK, hal_websocket_server_start(port, path));
+  return inject_client(port);
+}
+
+/* Each injection replaces the mock receive buffer. Poll before adding more. */
+static void deliver_bytes(hal_tcp_socket_t socket, const uint8_t *data,
+                          size_t length) {
+  const size_t chunk_size = 256u;
+  while (length > 0u) {
+    const size_t count = length < chunk_size ? length : chunk_size;
+    hal_mock_tcp_inject_rx(socket, data, (uint16_t)count);
+    hal_websocket_server_poll();
+    data += count;
+    length -= count;
+  }
 }
 
 static void send_handshake(hal_tcp_socket_t socket, const char *path,
@@ -112,9 +129,7 @@ static void send_handshake(hal_tcp_socket_t socket, const char *path,
   TEST_ASSERT_GREATER_THAN(0, written);
   TEST_ASSERT_LESS_THAN((int)sizeof(request), written);
 
-  hal_mock_tcp_inject_rx(socket, (const uint8_t *)request,
-                         (uint16_t)strlen(request));
-  hal_websocket_server_poll();
+  deliver_bytes(socket, (const uint8_t *)request, (size_t)written);
 }
 
 static hal_tcp_socket_t accept_client(uint16_t port, const char *path,
@@ -156,6 +171,27 @@ static void assert_tx_contains(hal_tcp_socket_t socket, const char *needle) {
   TEST_ASSERT_NOT_NULL(strstr(text, needle));
 }
 
+void test_request_buffer_reserves_two_bytes(void) {
+  static const char prefix[] =
+      "GET /ws HTTP/1.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+      "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+      "Sec-WebSocket-Version: 13\r\nX-Pad: ";
+  static uint8_t request[HAL_WEBSOCKET_REQUEST_BUFFER_SIZE];
+  TEST_ASSERT_GREATER_OR_EQUAL_UINT(sizeof(prefix) - 1u + 6u, sizeof(request));
+  memcpy(request, prefix, sizeof(prefix) - 1u);
+  for (size_t spare = 2u; spare > 0u; --spare) {
+    hal_tcp_socket_t socket = connect_client(8106u, "/ws");
+    const size_t length = sizeof(request) - spare;
+    memset(request + sizeof(prefix) - 1u, 'x',
+           length - (sizeof(prefix) - 1u) - 4u);
+    memcpy(request + length - 4u, "\r\n\r\n", 4u);
+    deliver_bytes(socket, request, length);
+    assert_tx_contains(socket, spare == 2u ? "HTTP/1.1 101 " : "HTTP/1.1 413 ");
+    TEST_ASSERT_EQUAL_UINT(spare == 2u ? 1u : 0u, hal_websocket_client_count());
+    hal_websocket_server_stop();
+  }
+}
+
 void test_handshake_accepts_upgrade_and_calls_connect(void) {
   install_callbacks();
   hal_tcp_socket_t socket =
@@ -178,8 +214,7 @@ void test_text_frame_is_unmasked_and_delivered(void) {
   size_t frame_len =
       make_masked_frame(0x1u, payload, sizeof(payload), frame, sizeof(frame));
 
-  hal_mock_tcp_inject_rx(socket, frame, (uint16_t)frame_len);
-  hal_websocket_server_poll();
+  deliver_bytes(socket, frame, frame_len);
 
   TEST_ASSERT_EQUAL_UINT(s_connected[0], s_last_message_client);
   TEST_ASSERT_EQUAL_INT(HAL_WEBSOCKET_MESSAGE_TEXT, s_last_message_type);
@@ -208,61 +243,6 @@ void test_broadcast_text_sends_frame_to_all_open_clients(void) {
                          hal_mock_tcp_get_last_tx_len(second));
   TEST_ASSERT_EQUAL_UINT8_ARRAY(
       expected, hal_mock_tcp_get_last_tx_payload(second), sizeof(expected));
-}
-
-void test_ping_gets_pong_with_same_payload(void) {
-  hal_tcp_socket_t socket =
-      accept_client(8093u, "/ws", "dGhlIHNhbXBsZSBub25jZQ==");
-  uint8_t frame[32];
-  const uint8_t payload[] = {'o', 'k'};
-  size_t frame_len =
-      make_masked_frame(0x9u, payload, sizeof(payload), frame, sizeof(frame));
-
-  hal_mock_tcp_inject_rx(socket, frame, (uint16_t)frame_len);
-  hal_websocket_server_poll();
-
-  const uint8_t expected[] = {0x8au, 0x02u, 'o', 'k'};
-  TEST_ASSERT_EQUAL_UINT(sizeof(expected),
-                         hal_mock_tcp_get_last_tx_len(socket));
-  TEST_ASSERT_EQUAL_UINT8_ARRAY(
-      expected, hal_mock_tcp_get_last_tx_payload(socket), sizeof(expected));
-}
-
-void test_close_frame_disconnects_and_reports_code(void) {
-  install_callbacks();
-  hal_tcp_socket_t socket =
-      accept_client(8094u, "/ws", "dGhlIHNhbXBsZSBub25jZQ==");
-  uint8_t frame[32];
-  const uint8_t payload[] = {0x03u, 0xe8u};
-  size_t frame_len =
-      make_masked_frame(0x8u, payload, sizeof(payload), frame, sizeof(frame));
-
-  hal_mock_tcp_inject_rx(socket, frame, (uint16_t)frame_len);
-  hal_websocket_server_poll();
-
-  TEST_ASSERT_EQUAL_UINT(s_connected[0], s_last_disconnect_client);
-  TEST_ASSERT_EQUAL_UINT16(1000u, s_last_disconnect_code);
-  TEST_ASSERT_FALSE(hal_websocket_client_is_connected(s_connected[0]));
-  TEST_ASSERT_EQUAL_UINT(0u, hal_websocket_client_count());
-}
-
-void test_invalid_handshake_returns_bad_request(void) {
-  TEST_ASSERT_EQUAL_INT(HAL_OK, hal_websocket_server_start(8095u, "/ws"));
-  hal_tcp_listener_t listener = hal_mock_tcp_listener_find_by_port(8095u);
-  TEST_ASSERT_NOT_NULL(listener);
-
-  hal_net_endpoint_t remote = make_endpoint(192u, 168u, 1u, 61u, 52001u);
-  TEST_ASSERT_TRUE(hal_mock_tcp_listener_inject_client(listener, &remote));
-  hal_websocket_server_poll();
-
-  hal_tcp_socket_t socket = hal_mock_tcp_get_last_accepted_socket();
-  TEST_ASSERT_NOT_NULL(socket);
-  const char request[] = "GET /ws HTTP/1.1\r\nHost: unit\r\n\r\n";
-  hal_mock_tcp_inject_rx(socket, (const uint8_t *)request,
-                         (uint16_t)strlen(request));
-  hal_websocket_server_poll();
-
-  assert_tx_contains(socket, "HTTP/1.1 400 Bad Request\r\n");
 }
 
 void test_api_rejects_invalid_configuration(void) {
@@ -295,8 +275,7 @@ void test_message_callback_may_close_client_without_corrupting_frame_state(
   size_t frame_len =
       make_masked_frame(0x1u, payload, sizeof(payload), frame, sizeof(frame));
 
-  hal_mock_tcp_inject_rx(socket, frame, (uint16_t)frame_len);
-  hal_websocket_server_poll();
+  deliver_bytes(socket, frame, frame_len);
 
   TEST_ASSERT_EQUAL_UINT(sizeof(payload), s_last_message_len);
   TEST_ASSERT_EQUAL_UINT(0u, hal_websocket_client_count());
@@ -314,8 +293,7 @@ void test_message_callback_may_stop_server_without_corrupting_frame_state(
   size_t frame_len =
       make_masked_frame(0x1u, payload, sizeof(payload), frame, sizeof(frame));
 
-  hal_mock_tcp_inject_rx(socket, frame, (uint16_t)frame_len);
-  hal_websocket_server_poll();
+  deliver_bytes(socket, frame, frame_len);
 
   TEST_ASSERT_FALSE(hal_websocket_server_is_running());
   TEST_ASSERT_EQUAL_UINT(0u, hal_websocket_client_count());
@@ -325,17 +303,20 @@ void test_maximum_payload_fits_frame_buffer_and_is_delivered(void) {
   install_callbacks();
   hal_tcp_socket_t socket =
       accept_client(8099u, "/ws", "dGhlIHNhbXBsZSBub25jZQ==");
-  uint8_t payload[HAL_WEBSOCKET_MAX_PAYLOAD_SIZE];
-  uint8_t frame[HAL_WEBSOCKET_FRAME_BUFFER_SIZE];
+  static uint8_t payload[HAL_WEBSOCKET_MAX_PAYLOAD_SIZE > UINT16_MAX
+                             ? UINT16_MAX
+                             : HAL_WEBSOCKET_MAX_PAYLOAD_SIZE];
+  static uint8_t frame[HAL_WEBSOCKET_FRAME_BUFFER_SIZE];
   for (size_t i = 0u; i < sizeof(payload); ++i) {
     payload[i] = (uint8_t)i;
   }
   size_t frame_len =
       make_masked_frame(0x2u, payload, sizeof(payload), frame, sizeof(frame));
-  TEST_ASSERT_EQUAL_UINT(sizeof(frame), frame_len);
+  const size_t overhead = sizeof(payload) <= 125u ? 6u : 8u;
+  TEST_ASSERT_EQUAL_UINT(sizeof(payload) + overhead, frame_len);
+  TEST_ASSERT_LESS_OR_EQUAL_UINT(sizeof(frame), frame_len);
 
-  hal_mock_tcp_inject_rx(socket, frame, (uint16_t)frame_len);
-  hal_websocket_server_poll();
+  deliver_bytes(socket, frame, frame_len);
 
   TEST_ASSERT_EQUAL_UINT(sizeof(payload), s_last_message_len);
   TEST_ASSERT_EQUAL_UINT8_ARRAY(payload, s_last_message, sizeof(payload));
@@ -348,7 +329,7 @@ void test_server_owns_path_after_start(void) {
   path[1] = 'x';
   install_callbacks();
 
-  (void)accept_client(8100u, "/owned", "dGhlIHNhbXBsZSBub25jZQ==");
+  send_handshake(inject_client(8100u), "/owned", "dGhlIHNhbXBsZSBub25jZQ==");
   TEST_ASSERT_EQUAL_UINT(1u, s_connected_count);
 }
 
@@ -483,6 +464,10 @@ void test_start_ex_binds_the_requested_address(void) {
   hal_net_endpoint_t other = make_endpoint(127u, 0u, 0u, 1u, 8197u);
   TEST_ASSERT_EQUAL_INT(HAL_OK, hal_websocket_server_start_ex(&other, "/x"));
   TEST_ASSERT_NULL(hal_mock_tcp_listener_find_by_port(8197u));
+  hal_tcp_socket_t socket = inject_client(8196u);
+  send_handshake(socket, "/ws", "dGhlIHNhbXBsZSBub25jZQ==");
+  assert_tx_contains(socket, "HTTP/1.1 101 ");
+  TEST_ASSERT_EQUAL_UINT(1u, hal_websocket_client_count());
   hal_websocket_server_stop();
 
   TEST_ASSERT_EQUAL_INT(HAL_OK, hal_websocket_server_start(8198u, "/ws"));
@@ -610,38 +595,39 @@ void test_socket_send_error_closes_client(void) {
   TEST_ASSERT_EQUAL_UINT16(1006u, s_last_disconnect_code);
 }
 
-/* PONG goes through the same path: a half-written PONG closes the client,
- * a PONG that found no room at all is dropped and the client stays open. */
-void test_partial_pong_closes_client_and_unsent_pong_is_dropped(void) {
-  install_callbacks();
-  uint8_t frame[32];
-  const uint8_t payload[] = {'o', 'k'};
-  const size_t frame_len =
-      make_masked_frame(0x9u, payload, sizeof(payload), frame, sizeof(frame));
-
-  hal_tcp_socket_t socket =
-      accept_client(8105u, "/ws", "dGhlIHNhbXBsZSBub25jZQ==");
-  const hal_websocket_client_t client = s_connected[0];
-  TEST_ASSERT_EQUAL_INT(HAL_OK, hal_mock_tcp_set_send_capacity(socket, 0u));
-  hal_mock_tcp_inject_rx(socket, frame, (uint16_t)frame_len);
-  hal_websocket_server_poll();
-  TEST_ASSERT_TRUE(hal_websocket_client_is_connected(client));
-
-  TEST_ASSERT_EQUAL_INT(HAL_OK, hal_mock_tcp_set_send_capacity(socket, 1u));
-  hal_mock_tcp_inject_rx(socket, frame, (uint16_t)frame_len);
-  hal_websocket_server_poll();
+static void stop_from_disconnect(hal_websocket_client_t client, uint16_t code,
+                                 void *user) {
+  size_t *count = static_cast<size_t *>(user);
+  ++*count;
+  TEST_ASSERT_EQUAL_UINT16(1000u, code);
   TEST_ASSERT_FALSE(hal_websocket_client_is_connected(client));
-  TEST_ASSERT_EQUAL_UINT16(1006u, s_last_disconnect_code);
+  hal_websocket_server_stop();
+  TEST_ASSERT_FALSE(hal_websocket_server_is_running());
+  TEST_ASSERT_EQUAL_UINT(0u, hal_websocket_client_count());
+  TEST_ASSERT_EQUAL_UINT(2u, *count);
+  TEST_ASSERT_EQUAL_INT(HAL_ENOENT, hal_websocket_send_text(1u, "x"));
+}
+
+void test_stop_from_disconnect_closes_remaining_clients(void) {
+  static size_t count;
+  count = 0u;
+  hal_websocket_callbacks_t callbacks = {};
+  callbacks.on_disconnect = stop_from_disconnect;
+  TEST_ASSERT_EQUAL_INT(HAL_OK,
+                        hal_websocket_server_set_callbacks(&callbacks, &count));
+  accept_client(8105u, "/ws", "dGhlIHNhbXBsZSBub25jZQ==");
+  accept_client(8105u, "/ws", "bW9jay1rZXktMTIzNDU2Nzg5MA==");
+  TEST_ASSERT_EQUAL_UINT(2u, hal_websocket_client_count());
+  hal_websocket_server_stop();
+  TEST_ASSERT_EQUAL_UINT(2u, count);
 }
 
 int main(void) {
   UNITY_BEGIN();
   RUN_TEST(test_handshake_accepts_upgrade_and_calls_connect);
+  RUN_TEST(test_request_buffer_reserves_two_bytes);
   RUN_TEST(test_text_frame_is_unmasked_and_delivered);
   RUN_TEST(test_broadcast_text_sends_frame_to_all_open_clients);
-  RUN_TEST(test_ping_gets_pong_with_same_payload);
-  RUN_TEST(test_close_frame_disconnects_and_reports_code);
-  RUN_TEST(test_invalid_handshake_returns_bad_request);
   RUN_TEST(test_api_rejects_invalid_configuration);
   RUN_TEST(test_start_ex_binds_the_requested_address);
   RUN_TEST(test_start_ex_rejects_invalid_endpoints);
@@ -659,6 +645,6 @@ int main(void) {
   RUN_TEST(test_partial_frame_write_closes_client);
   RUN_TEST(test_send_without_tcp_room_keeps_client_open);
   RUN_TEST(test_socket_send_error_closes_client);
-  RUN_TEST(test_partial_pong_closes_client_and_unsent_pong_is_dropped);
+  RUN_TEST(test_stop_from_disconnect_closes_remaining_clients);
   return UNITY_END();
 }

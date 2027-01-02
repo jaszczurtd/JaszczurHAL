@@ -3520,7 +3520,7 @@ target_link_libraries(test_tools PRIVATE hal_mock)
 add_test(NAME test_tools COMMAND test_tools)
 
 if(JH_ENABLE_FUZZING)
-    add_hal_fuzzer(fuzz_websocket)
+    add_hal_fuzzer(fuzz_websocket_adapter)
 endif()
 
 # Every executable of this directory tree gets the memory ceiling of

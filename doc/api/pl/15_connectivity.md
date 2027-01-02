@@ -1119,15 +1119,19 @@ Domyślne limity statyczne można nadpisać przed dołączeniem nagłówków HAL
 
 ## `hal_websocket` - serwer WebSocket  *(opt-in - `HAL_ENABLE_WEBSOCKET`)*
 
-Przyjmowanie połączeń WebSocket i wymiana ramek z klientami. Serwer działa bezpośrednio na `hal_tcp` i wymaga regularnego wywoływania funkcji obsługi. `HAL_ENABLE_WEBSOCKET` włącza `HAL_ENABLE_TCP`, a w obecnych konfiguracjach sieciowych także `HAL_ENABLE_WIFI`.
+Serwer WebSocket przyjmuje połączenia i wymienia wiadomości z klientami.
+HAL uruchamia jedną instancję serwera z jhbase przez `hal_tcp`. Wywołuj
+`hal_websocket_server_poll()` regularnie z tego samego zadania, które wysyła
+wiadomości. `HAL_ENABLE_WEBSOCKET` włącza `HAL_ENABLE_TCP`, a w obecnych
+konfiguracjach sieciowych także `HAL_ENABLE_WIFI`.
 
 Po przyjęciu połączenia TCP serwer wykonuje uzgodnienie HTTP Upgrade dla jednej skonfigurowanej ścieżki. Następnie odczytuje ramki WebSocket z tego samego gniazda. Obsługiwany zakres obejmuje:
 
 - handshake `Sec-WebSocket-Accept` zgodny z RFC 6455,
 - maskowane ramki klienta i niemaskowane ramki serwera,
 - wiadomości tekstowe i binarne mieszczące się w jednej ramce,
-- automatyczna odpowiedź pong na ping,
-- obsługa ramki zamknięcia z callbackiem rozłączenia,
+- automatyczną odpowiedź pong na ping (serwer pomija ją bez ponowienia, jeśli w buforze TCP nie ma miejsca na pierwszy bajt),
+- obsługę ramki zamknięcia z callbackiem rozłączenia,
 - funkcje pomocnicze do wysyłania danych do jednego klienta lub do wszystkich
   klientów (`broadcast`),
 - kooperacyjna pętla obsługi `hal_websocket_server_poll()`.
@@ -1140,24 +1144,11 @@ gniazdo.
 ```c
 #include <hal/network/websocket/hal_websocket.h>
 
-typedef uint8_t hal_websocket_client_t;
-
-typedef enum {
-  HAL_WEBSOCKET_MESSAGE_TEXT = 1,
-  HAL_WEBSOCKET_MESSAGE_BINARY = 2
-} hal_websocket_message_type_t;
-
-typedef struct {
-  void (*on_connect)(hal_websocket_client_t client, void *user);
-  void (*on_message)(hal_websocket_client_t client,
-                     hal_websocket_message_type_t type,
-                     const uint8_t *data,
-                     size_t len,
-                     void *user);
-  void (*on_disconnect)(hal_websocket_client_t client,
-                        uint16_t close_code,
-                        void *user);
-} hal_websocket_callbacks_t;
+typedef jb_websocket_client_t hal_websocket_client_t;
+typedef jb_websocket_message_type_t hal_websocket_message_type_t;
+typedef jb_websocket_callbacks_t hal_websocket_callbacks_t;
+#define HAL_WEBSOCKET_MESSAGE_TEXT JB_WEBSOCKET_MESSAGE_TEXT
+#define HAL_WEBSOCKET_MESSAGE_BINARY JB_WEBSOCKET_MESSAGE_BINARY
 
 hal_status_t hal_websocket_server_set_callbacks(
     const hal_websocket_callbacks_t *callbacks,
@@ -1221,9 +1212,15 @@ wcale. `HAL_EAGAIN` znaczy, że TCP nie miał miejsca i nie przyjął ani bajtu:
 klient zostaje połączony, a tę samą wiadomość można wysłać później. Gdy TCP
 przyjmie tylko część ramki, reszty nie da się już dosłać bez zepsucia
 strumienia, więc serwer zamyka klienta, wywołuje `on_disconnect` z kodem 1006
-i zwraca `HAL_EIO`. Tak samo kończy się błąd gniazda. Każdy slot klienta ma
-własny bufor ramki wychodzącej, więc wysyłanie nie kładzie ramki na stosie
-wywołującego.
+i zwraca `HAL_EIO`. Tak samo kończy się błąd gniazda. Serwer korzysta z jednego
+statycznego bufora nadawczego i osobnego bufora odbiorczego dla każdego klienta.
+
+Serwer kopiuje tablicę callbacków i przekazuje im wskaźnik `user`. Zachowaj
+wskazany obiekt do czasu zmiany lub wyrejestrowania callbacków. Zatrzymanie
+serwera pozostawia je zarejestrowane. W callbacku możesz wysłać odpowiedź,
+zamknąć połączenie lub zatrzymać serwer. Jeśli potrzebujesz treści wiadomości
+po powrocie z `on_message`, skopiuj ją. Po rozłączeniu serwer może przydzielić
+ten sam numer innemu klientowi.
 
 Rozgłaszanie telemetrii:
 
@@ -1234,12 +1231,21 @@ snprintf(msg, sizeof(msg), "uptime=%lu", (unsigned long)hal_millis());
 hal_websocket_broadcast_text(msg, &sent_count);
 ```
 
-Domyślne limity statyczne można nadpisać przed dołączeniem nagłówków HAL:
+Ustaw limity przy kompilacji HAL i użyj tych samych definicji w aplikacji.
+Domyślnie serwer obsługuje dwóch klientów. Ścieżka może mieć do 127 bajtów,
+a żądanie Upgrade do 510 bajtów. W buforze żądania jeden bajt służy do
+wykrycia przekroczenia limitu, a drugi mieści znak końca napisu. W buforze
+ramki musi się zmieścić ładunek i osiem dodatkowych bajtów.
+Limit ładunku obejmuje także ramki sterujące. Na kod zamknięcia potrzeba
+co najmniej dwóch bajtów. Przy limicie jednego bajtu serwer zamyka gniazdo
+bez wysyłania ramki zamknięcia.
 
 ```c
 #define HAL_WEBSOCKET_MAX_CLIENTS 2u
 #define HAL_WEBSOCKET_REQUEST_BUFFER_SIZE 512u
-#define HAL_WEBSOCKET_FRAME_BUFFER_SIZE 256u
+#define HAL_WEBSOCKET_MAX_PAYLOAD_SIZE 256u
+#define HAL_WEBSOCKET_FRAME_BUFFER_SIZE (HAL_WEBSOCKET_MAX_PAYLOAD_SIZE + 8u)
+#define HAL_WEBSOCKET_PATH_MAX 128u
 #define HAL_WEBSOCKET_DEFAULT_BACKLOG 2u
 #define HAL_WEBSOCKET_FIRST_BYTE_TIMEOUT_MS 5000u
 #define HAL_WEBSOCKET_HANDSHAKE_TIMEOUT_MS 15000u
@@ -1251,7 +1257,9 @@ Handshake, który serwer zastanie w całości dopiero po limicie, dostaje odpowi
 408. Wartość zero wyłącza dany limit. Tak jak w `hal_http_server` połączenie, które
 klient zakończył przed przyjęciem go przez serwer, nie zajmuje miejsca.
 
-- **Wspólna implementacja modułu:** `hal/network/websocket/hal_websocket.cpp`.
+- `hal/network/websocket/hal_websocket.c` udostępnia serwerowi gniazdo
+  nasłuchujące i bufory. HTTP i WebSocket korzystają z tych samych operacji
+  TCP w `hal/network/jh_tcp_transport.c`.
 - **impl/.mock:** `test_hal_websocket` korzysta z testowego backendu
   nasłuchiwacza i gniazda TCP; `test_hal_host_network` wykonuje handshake
   i rozgłoszenie przez backend hostowy na `127.0.0.1`.

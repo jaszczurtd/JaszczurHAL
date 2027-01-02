@@ -1065,14 +1065,17 @@ Default static limits can be overridden before including HAL headers:
 
 ## `hal_websocket` - WebSocket server  *(opt-in - `HAL_ENABLE_WEBSOCKET`)*
 
-Accept WebSocket connections and exchange frames with clients. The server uses `hal_tcp` directly and requires regular polling. `HAL_ENABLE_WEBSOCKET` enables `HAL_ENABLE_TCP` and, in current network configurations, `HAL_ENABLE_WIFI`.
+Accept WebSocket connections and exchange messages with clients. HAL runs one
+jhbase server over `hal_tcp`. Call `hal_websocket_server_poll()` regularly from
+the same task that sends messages. `HAL_ENABLE_WEBSOCKET` enables
+`HAL_ENABLE_TCP` and, in current network configurations, `HAL_ENABLE_WIFI`.
 
 After accepting a TCP connection, the server performs the HTTP Upgrade handshake for one configured path. It then reads WebSocket frames from that socket. Supported behavior includes:
 
 - RFC 6455 `Sec-WebSocket-Accept` handshake,
 - masked client frames and unmasked server frames,
 - single-frame text/binary messages,
-- automatic pong response to ping,
+- automatic pong response to ping (skipped without retry if TCP has no room for the first byte),
 - close frame handling with disconnect callback,
 - per-client send helpers and broadcast helpers,
 - cooperative `hal_websocket_server_poll()` service loop.
@@ -1084,24 +1087,11 @@ application protocol or in the HTTP page that opens the socket.
 ```c
 #include <hal/network/websocket/hal_websocket.h>
 
-typedef uint8_t hal_websocket_client_t;
-
-typedef enum {
-  HAL_WEBSOCKET_MESSAGE_TEXT = 1,
-  HAL_WEBSOCKET_MESSAGE_BINARY = 2
-} hal_websocket_message_type_t;
-
-typedef struct {
-  void (*on_connect)(hal_websocket_client_t client, void *user);
-  void (*on_message)(hal_websocket_client_t client,
-                     hal_websocket_message_type_t type,
-                     const uint8_t *data,
-                     size_t len,
-                     void *user);
-  void (*on_disconnect)(hal_websocket_client_t client,
-                        uint16_t close_code,
-                        void *user);
-} hal_websocket_callbacks_t;
+typedef jb_websocket_client_t hal_websocket_client_t;
+typedef jb_websocket_message_type_t hal_websocket_message_type_t;
+typedef jb_websocket_callbacks_t hal_websocket_callbacks_t;
+#define HAL_WEBSOCKET_MESSAGE_TEXT JB_WEBSOCKET_MESSAGE_TEXT
+#define HAL_WEBSOCKET_MESSAGE_BINARY JB_WEBSOCKET_MESSAGE_BINARY
 
 hal_status_t hal_websocket_server_set_callbacks(
     const hal_websocket_callbacks_t *callbacks,
@@ -1165,8 +1155,14 @@ at all. `HAL_EAGAIN` means TCP had no room and took no byte: the client stays
 open and the same message can be sent again later. When TCP takes only part of
 a frame, the rest cannot follow without breaking the stream, so the server
 closes the client, calls `on_disconnect` with code 1006 and returns `HAL_EIO`.
-A socket error ends the same way. Each client slot holds its own outgoing
-frame buffer, so sending does not put the frame on the caller's stack.
+A socket error ends the same way. The server uses one static transmit buffer
+and a separate receive buffer for each client.
+
+The server copies the callbacks and passes them the supplied `user` pointer.
+Keep that context alive until you replace or clear the callbacks. Stopping
+the server keeps the callbacks installed. A callback may send a reply, close
+a client or stop the server. Copy any message bytes you need after
+`on_message` returns. The server can reuse a client index after disconnect.
 
 Broadcasting telemetry:
 
@@ -1177,12 +1173,20 @@ snprintf(msg, sizeof(msg), "uptime=%lu", (unsigned long)hal_millis());
 hal_websocket_broadcast_text(msg, &sent_count);
 ```
 
-Default static limits can be overridden before including HAL headers:
+Set these limits when building HAL and use the same definitions in the
+application. The defaults allow two clients, a path of up to 127 bytes and
+an Upgrade request of up to 510 bytes. The request buffer reserves one byte
+to detect overflow and one for the terminator. The frame buffer must hold
+the payload and eight bytes of overhead.
+The payload limit includes control frames. Use at least two bytes for a close
+code. With a one-byte limit the server closes the socket without a close frame.
 
 ```c
 #define HAL_WEBSOCKET_MAX_CLIENTS 2u
 #define HAL_WEBSOCKET_REQUEST_BUFFER_SIZE 512u
-#define HAL_WEBSOCKET_FRAME_BUFFER_SIZE 256u
+#define HAL_WEBSOCKET_MAX_PAYLOAD_SIZE 256u
+#define HAL_WEBSOCKET_FRAME_BUFFER_SIZE (HAL_WEBSOCKET_MAX_PAYLOAD_SIZE + 8u)
+#define HAL_WEBSOCKET_PATH_MAX 128u
 #define HAL_WEBSOCKET_DEFAULT_BACKLOG 2u
 #define HAL_WEBSOCKET_FIRST_BYTE_TIMEOUT_MS 5000u
 #define HAL_WEBSOCKET_HANDSHAKE_TIMEOUT_MS 15000u
@@ -1194,7 +1198,8 @@ The timeouts limit the handshake in the same way as a request of
 gets 408. Zero disables a limit. As in `hal_http_server`, a connection that its
 client has ended before the server accepts it takes no place.
 
-- **shared thematic implementation:** `hal/network/websocket/hal_websocket.cpp`.
+- `hal/network/websocket/hal_websocket.c` supplies the listener and buffers.
+  HTTP and WebSocket use the same TCP operations in `hal/network/jh_tcp_transport.c`.
 - **impl/.mock:** covered through the mock TCP listener/socket backend and
   `test_hal_websocket`; `test_hal_host_network` completes a handshake and a
   broadcast over the host backend on `127.0.0.1`.

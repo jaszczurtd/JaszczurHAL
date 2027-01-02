@@ -171,7 +171,7 @@ cmake -E env "${SANITIZER_ENV[@]}" \
 FUZZ_ARTIFACTS="${BUILD_DIR}/fuzz-artifacts/"
 mkdir -p "${FUZZ_ARTIFACTS}"
 cmake -E env "${SANITIZER_ENV[@]}" \
-    "${BUILD_DIR}/tests/fuzz_websocket" \
+    "${BUILD_DIR}/tests/fuzz_websocket_adapter" \
     "-runs=${FUZZ_RUNS}" -max_len=1024 "-artifact_prefix=${FUZZ_ARTIFACTS}"
 
 # The jh host CLI is its own CMake project. Cover its native tests and the

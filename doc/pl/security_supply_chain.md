@@ -227,7 +227,7 @@ SBOM są zgodne:
 scripts/jh release check --root .
 ```
 
-Utwórz tag dopiero po włączeniu commitu wydania do `main`. CI uruchamiane przez tag sprawdza jego nazwę oraz to, czy wskazany commit jest przodkiem `origin/main`; odrzuca tag z rozbieżnej gałęzi wydania. CI na hoście uruchamia również pełny zestaw testów z ASan/UBSan, testy natywne z ThreadSanitizerem oraz krótkie testy fuzzingowe parserów HTTP, WebSocket i przesyłania multipart.
+Utwórz tag dopiero po włączeniu commitu wydania do `main`. CI uruchamiane przez tag sprawdza jego nazwę oraz to, czy wskazany commit jest przodkiem `origin/main`; odrzuca tag z rozbieżnej gałęzi wydania. CI na hoście uruchamia również pełny zestaw testów z ASan/UBSan, testy natywne z ThreadSanitizerem oraz krótki test adaptera WebSocket za pomocą libFuzzera. Testy jhbase sprawdzają w ten sposób parsery HTTP, multipart i WebSocket.
 
 ## Aktualizowanie komponentu
 

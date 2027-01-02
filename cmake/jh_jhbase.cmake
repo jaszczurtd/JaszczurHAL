@@ -81,11 +81,11 @@ endfunction()
 # targets; firmware links no jhbase library. A group names a list
 # JHBASE_<group>_SOURCES of cmake/sources.cmake in jhbase. Without a group the
 # result holds the ones every HAL library needs: the SHA-256 core behind
-# hal_sha256_* and HMAC, the HTTP server and its file service.
+# hal_sha256_* and HMAC, the HTTP and WebSocket servers and the HTTP file service.
 function(jh_jhbase_sources OUT_SOURCES)
     set(_jh_jb_groups ${ARGN})
     if(NOT _jh_jb_groups)
-        set(_jh_jb_groups SHA256 HTTP_SERVER HTTP_FILES)
+        set(_jh_jb_groups SHA256 HTTP_SERVER HTTP_FILES WEBSOCKET)
     endif()
     jh_jhbase_dir(_jh_jb_dir)
     include("${_jh_jb_dir}/cmake/sources.cmake" OPTIONAL)

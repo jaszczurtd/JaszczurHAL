@@ -21,7 +21,7 @@ Uruchamiaj polecenia z katalogu głównego repozytorium, chyba że instrukcja ws
 | Odświeżenie wszystkich wersjonowanych plików generowanych | `scripts/jh generate all --root . --write` | Uruchamia generatory funkcji, płytek, wartości domyślnych urządzeń, przykładów, głównego VS Code oraz SBOM i wypisuje każdy plik zmieniony podczas synchronizacji. |
 | Weryfikacja wszystkich wersjonowanych plików generowanych | `scripts/jh generate all --root . --check` | Uruchamia każdy generator w trybie weryfikacji tylko do odczytu i zgłasza błąd, gdy pliku wynikowego brakuje lub jest on nieaktualny. |
 | Pełna kontrola jakości repozytorium | `./runalltests.sh`; przed wysłaniem zmian `./runalltests.sh --commit` | Czyści katalogi robocze bramki i uruchamia wszystkie etapy: testy, kontrole Clang ASan/UBSan/TSan/libFuzzer, Valgrind, analizę statyczną, CPD, kompilacje targetów, bibliotek i przykładów oraz skan podatności. Linuksowe CI wykonuje te same etapy poza kompilacją przykładów. |
-| Testy z sanitizerami i fuzzingiem | `scripts/run_sanitizer_fuzz.sh` | Odtwarza konfigurację testów na komputerze i CLI jh z instrumentacją Clang, uruchamia wszystkie testy hosta i natywne testy CLI jh pod ASan/UBSan, natywne testy hosta pod TSan i wykonuje krótkie fuzzowanie parserów sieciowych. |
+| Testy z sanitizerami i fuzzingiem | `scripts/run_sanitizer_fuzz.sh` | Odtwarza konfigurację testów na komputerze i CLI jh z instrumentacją Clang, uruchamia wszystkie testy hosta i natywne testy CLI jh pod ASan/UBSan, natywne testy hosta pod TSan i sprawdza adapter WebSocket za pomocą libFuzzera. |
 | Obsługa projektu firmware | `vscode/entry/jh-vscode <action> --project <dir>` w Uniksie lub `vscode/entry/jh-vscode.cmd ...` w Windows | Udostępnia stały interfejs poleceń do kompilacji, wgrywania, monitorowania, wyboru płytki, konfiguracji IntelliSense i czyszczenia używany przez projekty VS Code. |
 | Plan kompilacji firmware | `scripts/jh compile --root . --project <dir> --dry-run` (`--json` dla pełnego wyniku) | Wypisuje polecenia configure i build, które uruchomiłby `jh-vscode build`; `--json` dodaje model projektu (pola `config-dump`), drzewa CMake i klucze cache. Polecenie niczego nie uruchamia i nie zmienia plików. |
 | Configure kompilacji firmware | `scripts/jh compile --root . --project <dir> --configure-only` | Uruchamia configure CMake, od którego zaczyna `jh-vscode build`, i kończy przed buildem: czyści nieaktualny cache w projekcie albo w `.build` checkoutu, przekazuje zaplanowane środowisko i zapisuje klucze cache dla następnego configure. |
@@ -316,8 +316,8 @@ lokalnie i w CI. Wyszukuje dostępny toolchain Clang, z numerem wersji w nazwie
 lub bez niego, odtwarza konfigurację kompilacji w `.build/`, włącza ASan, UBSan i libFuzzer oraz uruchamia
 kompletny zestaw CTest hosta z wykrywaniem wycieków i natychmiastowym
 zatrzymaniem po wykryciu niezdefiniowanego zachowania, a następnie wykonuje
-krótkie testy fuzz dla parserów HTTP, WebSocket i multipart. Wejście, na
-którym któryś z nich zakończy się błędem, trafia do
+losowe sekwencje połączeń TCP, rozgłaszania wiadomości, zamykania połączeń
+i ponownego uruchamiania serwera WebSocket. Wejście, które wywoła błąd, trafia do
 `<build-dir>/fuzz-artifacts/`. Druga kompilacja
 obok pierwszej (`<build-dir>-tsan`) uruchamia natywne testy C/C++ pod
 ThreadSanitizerem i zatrzymuje się na pierwszym zgłoszonym wyścigu. Trzecia

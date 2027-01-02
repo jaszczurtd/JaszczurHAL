@@ -236,7 +236,7 @@ version agree:
 scripts/jh release check --root .
 ```
 
-Create the release tag only after its commit has been merged into `main`. Tag-triggered CI checks the tag name and verifies that the tagged commit is an ancestor of `origin/main`; it rejects a tag from a divergent release branch. Host CI also runs the complete test suite with ASan/UBSan, the native tests with ThreadSanitizer, and short fuzzing runs for the HTTP, WebSocket, and multipart upload parsers.
+Create the release tag only after its commit has been merged into `main`. Tag-triggered CI checks the tag name and verifies that the tagged commit is an ancestor of `origin/main`; it rejects a tag from a divergent release branch. Host CI also runs the complete test suite with ASan/UBSan, the native tests with ThreadSanitizer, and a short fuzzing run for the WebSocket adapter. The jhbase fuzz tests cover the HTTP, multipart and WebSocket parsers.
 
 ## Updating a component
 

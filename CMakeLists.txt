@@ -8,7 +8,7 @@ set(CMAKE_C_STANDARD 11)
 
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/jh_sanitizers.cmake")
 option(JH_ENABLE_FUZZING
-    "Build Clang libFuzzer targets for network parsers"
+    "Build the Clang libFuzzer target for the WebSocket adapter"
     OFF)
 if(JH_ENABLE_FUZZING)
     if(NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")
@@ -148,9 +148,10 @@ set(UTIL_SOURCES
     ${SRC}/hal/gps/gps_nmea_parser.cpp
     ${SRC}/hal/gps/hal_gps_nmea_utils.cpp
     ${SRC}/hal/gps/hal_gps_core.cpp
+    ${SRC}/hal/network/jh_tcp_transport.c
     ${SRC}/hal/network/http/hal_http_server.c
     ${SRC}/hal/network/http/hal_http_files.c
-    ${SRC}/hal/network/websocket/hal_websocket.cpp
+    ${SRC}/hal/network/websocket/hal_websocket.c
     ${SRC}/hal/network/net_console/hal_net_console.cpp
     ${SRC}/hal/network/net_commands/hal_net_commands.cpp
     ${SRC}/hal/network/notify/hal_notify.cpp

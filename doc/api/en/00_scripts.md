@@ -21,7 +21,7 @@ Run commands from the repository root unless a section states otherwise. Use `--
 | Refresh all tracked generated files | `scripts/jh generate all --root . --write` | Runs the feature, board, device default, example, root VS Code, and SBOM generators and lists every file changed during synchronization. |
 | Verify all tracked generated files | `scripts/jh generate all --root . --check` | Runs every generator in read-only verification mode and fails on missing or stale output. |
 | Run the complete repository gate | `./runalltests.sh`; before a push `./runalltests.sh --commit` | Cleans managed gate outputs and runs every stage: tests, Clang ASan/UBSan/TSan/libFuzzer checks, Valgrind, static analysis, CPD, target, library and example builds, and the vulnerability scan. Linux CI runs the same stages except the example builds. |
-| Run the sanitizer/fuzz gate | `scripts/run_sanitizer_fuzz.sh` | Recreates Clang-instrumented host and jh CLI builds, runs all host tests and the native jh CLI tests under ASan/UBSan and the native host tests under TSan, and smoke-fuzzes the network parsers. |
+| Run the sanitizer/fuzz gate | `scripts/run_sanitizer_fuzz.sh` | Recreates Clang-instrumented host and jh CLI builds, runs all host tests and the native jh CLI tests under ASan/UBSan and the native host tests under TSan, and fuzzes the WebSocket adapter. |
 | Operate a firmware project | `vscode/entry/jh-vscode <action> --project <dir>` on Unix or `vscode/entry/jh-vscode.cmd ...` on Windows | Provides the stable build, upload, monitor, board-selection, IntelliSense, and clean CLI used by VS Code projects. |
 | Plan a firmware build | `scripts/jh compile --root . --project <dir> --dry-run` (`--json` for the full result) | Prints the configure and build commands `jh-vscode build` would run; `--json` adds the project model (the `config-dump` members), the CMake trees and the cache keys. The command runs nothing and changes no file. |
 | Configure a firmware build | `scripts/jh compile --root . --project <dir> --configure-only` | Runs the CMake configure that `jh-vscode build` starts and stops before the build: resets a stale cache inside the project or the checkout's `.build`, passes the planned environment and records the configured cache keys for the next configure. |
@@ -293,8 +293,8 @@ The shared Linux sanitizer runner of the `sanitizer-fuzz` gate stage,
 locally and in CI. It resolves an unversioned or versioned Clang toolchain,
 recreates a build below `.build/`, enables ASan, UBSan and libFuzzer, runs the
 complete host CTest suite with leak detection and fail-fast undefined-behavior
-reporting, then executes bounded smoke runs for the HTTP, WebSocket and
-multipart fuzz targets. An input that fails one of them is saved in
+reporting, then fuzzes the WebSocket adapter with sequences of TCP connections,
+broadcasts, closes and restarts. It saves any failing input in
 `<build-dir>/fuzz-artifacts/`. A second build next to the first (`<build-dir>-tsan`)
 runs the native C/C++ tests under ThreadSanitizer and stops at the first
 reported race. A third build (`<build-dir>-jh`) runs the native tests of the

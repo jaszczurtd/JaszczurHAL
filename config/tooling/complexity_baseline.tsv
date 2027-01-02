@@ -44,8 +44,6 @@ cognitive	src/hal/network/jh_network_backend.cpp	jh_network_backend_validate	26
 cognitive	src/hal/network/notify/hal_notify_telegram.cpp	append_metadata	29
 cognitive	src/hal/network/notify/hal_notify_telegram.cpp	telegram_send	30
 cognitive	src/hal/network/tls/BearSSL/jh_bearssl_engine.cpp	engine_poll_with_ops	56
-cognitive	src/hal/network/websocket/hal_websocket.cpp	copy_header_value	30
-cognitive	src/hal/network/websocket/hal_websocket.cpp	parse_frame	33
 cognitive	src/hal/nfc/mfrc522/mfrc522.cpp	MIFARE_SetUid	32
 cognitive	src/hal/nfc/mfrc522/mfrc522.cpp	PCD_CommunicateWithPICC	29
 cognitive	src/hal/nfc/mfrc522/mfrc522.cpp	PICC_Select	82
@@ -441,9 +439,6 @@ cyclomatic	src/hal/network/net_commands/hal_net_commands.cpp	execute_json_data	1
 cyclomatic	src/hal/network/notify/hal_notify_telegram.cpp	telegram_send	24
 cyclomatic	src/hal/network/ota/jh_ota_protocol.cpp	jh_ota_format_auth_transcript	16
 cyclomatic	src/hal/network/tls/BearSSL/jh_bearssl_engine.cpp	engine_poll_with_ops	43
-cyclomatic	src/hal/network/websocket/hal_websocket.cpp	copy_header_value	20
-cyclomatic	src/hal/network/websocket/hal_websocket.cpp	parse_frame	26
-cyclomatic	src/hal/network/websocket/hal_websocket.cpp	process_handshake	17
 cyclomatic	src/hal/nfc/mfrc522/mfrc522.cpp	MIFARE_SetUid	18
 cyclomatic	src/hal/nfc/mfrc522/mfrc522.cpp	PCD_CommunicateWithPICC	22
 cyclomatic	src/hal/nfc/mfrc522/mfrc522.cpp	PICC_Select	35

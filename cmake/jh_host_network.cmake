@@ -23,9 +23,10 @@ function(jh_host_network_sources output)
     src/hal/network/jh_network_backend.cpp
     src/hal/network/jh_network_handle_pool.cpp
     src/hal/network/native_sockets/jh_native_sockets.c
+    src/hal/network/jh_tcp_transport.c
     src/hal/network/http/hal_http_server.c
     src/hal/network/http/hal_http_files.c
-    src/hal/network/websocket/hal_websocket.cpp PARENT_SCOPE)
+    src/hal/network/websocket/hal_websocket.c PARENT_SCOPE)
 endfunction()
 
 # Static HAL library for host programs and tools: the mock target with

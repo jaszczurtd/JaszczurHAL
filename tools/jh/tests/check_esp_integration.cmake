@@ -119,11 +119,11 @@ assert_entries(integrationSources
   src/hal/impl/esp32/hal_rgb_led.cpp src/hal/impl/esp32/jh_esp32_fault.cpp
   src/hal/impl/esp32/jh_esp32_ledc.cpp src/hal/impl/esp32/esp32_network_backend.cpp
   src/hal/network/native_sockets/jh_native_sockets.c src/hal/impl/esp32/esp32_lwip_extension_port.cpp
-  src/hal/network/hal_net.cpp src/hal/network/hal_tcp.cpp src/hal/network/hal_udp.cpp
+  src/hal/network/hal_net.cpp src/hal/network/hal_tcp.cpp src/hal/network/jh_tcp_transport.c src/hal/network/hal_udp.cpp
   src/hal/network/hal_wifi.cpp src/hal/impl/esp32/esp32_secure_random.cpp src/hal/impl/esp32/hal_ota.cpp
   src/hal/impl/esp32/hal_time.cpp src/hal/network/http/hal_http_client.cpp src/hal/network/http/hal_http_server.c
   src/hal/network/mqtt/hal_mqtt.cpp src/hal/network/ota/jh_ota_protocol.cpp
-  src/hal/network/tls/BearSSL/jh_bearssl_provider.cpp src/hal/network/websocket/hal_websocket.cpp
+  src/hal/network/tls/BearSSL/jh_bearssl_provider.cpp src/hal/network/websocket/hal_websocket.c
   src/hal/network/wireguard/core/wireguardif.c)
 foreach(excluded IN ITEMS src/hal/network/adapters/bsd/hal_bsd_sockets.cpp
     src/hal/network/jh_public_network_backend_adapter.cpp)

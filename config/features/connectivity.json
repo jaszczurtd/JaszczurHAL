@@ -230,7 +230,7 @@
     },
     "HAL_ENABLE_TCP": {
       "buildEffects": {
-        "portableSources": ["src/hal/network/hal_tcp.cpp"]
+        "portableSources": ["src/hal/network/hal_tcp.cpp", "src/hal/network/jh_tcp_transport.c"]
       },
       "implies": ["HAL_ENABLE_NETWORK_CORE", "HAL_ENABLE_WIFI"]
     },
@@ -269,7 +269,7 @@
     },
     "HAL_ENABLE_WEBSOCKET": {
       "buildEffects": {
-        "portableSources": ["src/hal/network/websocket/hal_websocket.cpp"]
+        "portableSources": ["src/hal/network/websocket/hal_websocket.c"]
       },
       "implies": ["HAL_ENABLE_NETWORK_CORE", "HAL_ENABLE_TCP"]
     },
